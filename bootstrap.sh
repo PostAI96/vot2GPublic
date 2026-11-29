@@ -1,0 +1,232 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-3.0-or-later
+# VOT2G bootstrap: from a blank macOS or Linux machine (Windows through WSL) to a VoiceOver payload
+# for the original iPhone, ready for a Legacy iOS Kit IPSW build (--vot2g) or a live install.
+#
+#   ./bootstrap.sh [options]
+#
+# Steps (each one is skipped when its result is already there; --force-firmware redoes the firmware):
+#   1. dependencies       scripts/vot2g/deps.sh: package manager (Homebrew installed if none),
+#                         git, curl, Python + .venv-vot2g, LLVM, JDK 21, Ghidra 12.1.4
+#   2. Legacy iOS Kit     clone or update the latest LukeZGD/Legacy-iOS-Kit, add the VOT2G hooks
+#                         to its restore.sh (scripts/vot2g/patch_restore.py) and verify them
+#   3. firmware           scripts/vot2g/firmware.sh: Apple's 3GS and 2G 3.1.3 IPSWs, decrypted and
+#                         extracted (vot/, tmp_rootfs/; never committed)
+#   4. binaries           scripts/vot2g/build_all.sh: every VOT2G armv6 binary built from src/
+#                         here (macOS with an armv6 linker)
+#   5. decompilation      Ghidra headless over the 49 3GS binaries into build/ghidra (the build may
+#                         already have done it; compared with analysis/ghidra where that exists)
+#   6. optional parts     Touch Typing (y/n; not implemented yet)
+#   7. payload            scripts/vot2g/payload.py: build/ipsw/vot2g.tar, every language by default
+#   8. hand-off           the tar goes to <Legacy iOS Kit>/build/ipsw/vot2g.tar; prints what to run
+#
+# Options:
+#   --lik-dir DIR          Legacy iOS Kit checkout (default: ./Legacy-iOS-Kit here)
+#   --no-update-lik        do not git pull an existing Legacy iOS Kit checkout
+#   --ipsw-3gs FILE        your own iPhone2,1_3.1.3_7E18_Restore.ipsw (SHA-1 checked)
+#   --ipsw-2g FILE         your own iPhone1,1_3.1.3_7E18_Restore.ipsw (SHA-1 checked)
+#   --ipsw-dir DIR         where downloaded IPSWs go (default: vot/ipsw)
+#   --force-firmware       decrypt and extract again
+#   --skip-decompile       skip step 5 (it needs Ghidra and takes a while)
+#   --decompile-jobs N     parallel Ghidra workers (default 4)
+#   --english-only         payload with English only (about 9 MiB instead of 48 MiB)
+#   --lproj LIST / --tts LIST   choose languages: .lproj names (English,French,...) and voices (en-US,fr-FR,...)
+#   --touch-typing yes|no  answer the Touch Typing question up front
+#   --measure              also measure the partition's free space with the real merge (scripts/vot2g/measure_partition.sh)
+#   --skip-deps            do not install anything (you manage the tools yourself)
+#   --yes                  take the default answer to every question (non-interactive)
+#   --dry-run              print what would run; change nothing
+#   -h, --help
+set -uo pipefail
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+for f in scripts/vot2g/lib.sh scripts/vot2g/deps.sh scripts/vot2g/firmware.sh scripts/vot2g/firmware.conf \
+         scripts/vot2g/payload.py scripts/vot2g/patch_restore.py scripts/vot2g/restore_hooks.sh; do
+    [[ -f $HERE/$f ]] || { echo "STOPPED: $f is missing; this VOT2G checkout is incomplete (git pull, or use the branch that has scripts/vot2g/)." >&2; exit 1; }
+done
+export VOT2G_REPO="$HERE"
+# shellcheck source=scripts/vot2g/lib.sh
+source "$HERE/scripts/vot2g/lib.sh"
+
+LIK_DIR="$HERE/Legacy-iOS-Kit"; UPDATE_LIK=1; IPSW_3GS=""; IPSW_2G=""; IPSW_DIR="$HERE/vot/ipsw"; FORCE_FW=0
+DECOMPILE=1; JOBS=4; PAYLOAD_ARGS=(); TOUCH_TYPING=""; MEASURE=0; SKIP_DEPS=0
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --lik-dir) LIK_DIR="$2"; shift 2 ;;
+        --no-update-lik) UPDATE_LIK=0; shift ;;
+        --ipsw-3gs) IPSW_3GS="$2"; shift 2 ;;
+        --ipsw-2g) IPSW_2G="$2"; shift 2 ;;
+        --ipsw-dir) IPSW_DIR="$2"; shift 2 ;;
+        --force-firmware) FORCE_FW=1; shift ;;
+        --skip-decompile) DECOMPILE=0; shift ;;
+        --decompile-jobs) JOBS="$2"; shift 2 ;;
+        --english-only) PAYLOAD_ARGS+=(--english-only); shift ;;
+        --lproj) PAYLOAD_ARGS+=(--lproj "$2"); shift 2 ;;
+        --tts) PAYLOAD_ARGS+=(--tts "$2"); shift 2 ;;
+        --touch-typing) TOUCH_TYPING="$2"; shift 2 ;;
+        --measure) MEASURE=1; shift ;;
+        --skip-deps) SKIP_DEPS=1; shift ;;
+        --yes|-y) VOT2G_ASSUME_YES=1; shift ;;
+        --dry-run) VOT2G_DRY_RUN=1; shift ;;
+        -h|--help) sed -n '2,/^set -uo pipefail/p' "$0" | grep -v -e '^set -uo' -e 'SPDX-License-Identifier' -e '^# VOT2G-[A-Z]*-[BE][EN][GD]' | sed -e 's/^# //' -e 's/^#$//'; exit 0 ;;
+        *) die "unknown option $1 (./bootstrap.sh --help)" ;;
+    esac
+done
+case "$TOUCH_TYPING" in ""|yes|no) ;; *) die "--touch-typing takes yes or no" ;; esac
+[[ $JOBS =~ ^[1-9][0-9]*$ ]] || die "--decompile-jobs takes a number"
+export VOT2G_DRY_RUN VOT2G_ASSUME_YES
+[[ $LIK_DIR == /* ]] || LIK_DIR="$PWD/$LIK_DIR"
+LOGS="$HERE/build/bootstrap"; [[ $VOT2G_DRY_RUN == 1 ]] || mkdir -p "$LOGS"
+detect_platform
+START=$(date +%s)
+echo "VOT2G bootstrap on $VOT2G_OS $VOT2G_ARCH$([[ $VOT2G_WSL == 1 ]] && echo ' (WSL)'), $(date)$([[ $VOT2G_DRY_RUN == 1 ]] && echo ', DRY RUN: nothing will change')"
+echo "  VOT2G repo:     $HERE ($(git -C "$HERE" log --oneline -1 2>/dev/null || echo 'not a git checkout'))"
+echo "  Legacy iOS Kit: $LIK_DIR"
+
+# A step's log goes to build/bootstrap/<name>.log; on failure the end of it is shown.
+logged() { # <name> <cmd...>
+    local name="$1"; shift
+    if [[ $VOT2G_DRY_RUN == 1 ]]; then run "$@"; return 0; fi
+    if "$@" > "$LOGS/$name.log" 2>&1; then return 0; fi
+    echo "---- last lines of build/bootstrap/$name.log:"; tail -25 "$LOGS/$name.log"; return 1
+}
+
+# ---------------------------------------------------------------- 1. dependencies
+step "1/8 Dependencies"
+if (( SKIP_DEPS )); then
+    info "skipped (--skip-deps)"
+else
+    deps_args=()
+    [[ $VOT2G_ASSUME_YES == 1 ]] && deps_args+=(--yes)
+    # Ghidra is needed for step 5, and for the build when the repository does not carry the
+    # decompiled files (the public one does not).
+    (( DECOMPILE )) || [[ ! -f $HERE/analysis/emu/voiced.c || ! -d $HERE/analysis/ghidra ]] || deps_args+=(--no-ghidra)
+    bash "$HERE/scripts/vot2g/deps.sh" ${deps_args[@]+"${deps_args[@]}"} || die "installing the dependencies failed (see above)"
+fi
+# Tool locations found by deps.sh (JAVA_HOME, GHIDRA_HEADLESS, LLVM_OBJDUMP, VOT2G_PYTHON).
+# shellcheck disable=SC1091
+[[ -f $HERE/build/vot2g-env.sh ]] && source "$HERE/build/vot2g-env.sh"
+for t in git curl python3; do
+    have "$t" || [[ $VOT2G_DRY_RUN == 1 ]] || die "$t is not installed (run without --skip-deps, or install it)"
+done
+python3_ok || [[ $VOT2G_DRY_RUN == 1 ]] || die "Python 3.8 or newer is needed"
+
+# ---------------------------------------------------------------- 2. Legacy iOS Kit
+step "2/8 Legacy iOS Kit (latest, with the VOT2G hooks)"
+if [[ -d $LIK_DIR/.git ]]; then
+    if py "$HERE/scripts/vot2g/patch_restore.py" --check "$LIK_DIR/restore.sh" > /dev/null 2>&1; then
+        run py "$HERE/scripts/vot2g/patch_restore.py" --unpatch "$LIK_DIR/restore.sh" > /dev/null
+    fi
+    if (( UPDATE_LIK )); then
+        if [[ -n "$(git -C "$LIK_DIR" status --porcelain --untracked-files=no 2>/dev/null)" ]]; then
+            warn "$LIK_DIR has local changes; not updating it (--no-update-lik to silence this)"
+        else
+            info "updating Legacy iOS Kit (git pull)"
+            run git -C "$LIK_DIR" pull --ff-only || warn "git pull failed; continuing with the current Legacy iOS Kit"
+        fi
+    fi
+elif [[ -f $LIK_DIR/restore.sh ]]; then
+    warn "$LIK_DIR is a Legacy iOS Kit without git; using it as it is (Legacy iOS Kit itself prefers a git clone)"
+else
+    info "cloning https://github.com/LukeZGD/Legacy-iOS-Kit (Legacy iOS Kit's own recommended way: git clone --filter=blob:none)"
+    run git clone --filter=blob:none https://github.com/LukeZGD/Legacy-iOS-Kit "$LIK_DIR" || die "git clone of Legacy iOS Kit failed"
+fi
+run mkdir -p "$LIK_DIR/scripts/vot2g" "$LIK_DIR/build/ipsw"
+run cp -f "$HERE/scripts/vot2g/restore_hooks.sh" "$LIK_DIR/scripts/vot2g/restore_hooks.sh"
+if [[ $VOT2G_DRY_RUN == 1 ]]; then
+    run py "$HERE/scripts/vot2g/patch_restore.py" "$LIK_DIR/restore.sh"
+else
+    py "$HERE/scripts/vot2g/patch_restore.py" "$LIK_DIR/restore.sh" \
+        || die "the VOT2G hooks do not fit this Legacy iOS Kit's restore.sh (it changed upstream). Report it with the message above; meanwhile --no-update-lik keeps an older checkout."
+    py "$HERE/scripts/vot2g/patch_restore.py" --check "$LIK_DIR/restore.sh" > /dev/null && bash -n "$LIK_DIR/restore.sh" \
+        || die "$LIK_DIR/restore.sh is not usable after patching"
+    ok "restore.sh patched and verified ($(git -C "$LIK_DIR" log --oneline -1 2>/dev/null || echo 'no git'))"
+    [[ -x "$(lik_bin_dir "$LIK_DIR")/hfsplus" ]] || die "Legacy iOS Kit's tools are missing in $(lik_bin_dir "$LIK_DIR")"
+fi
+LIK_BIN="$(lik_bin_dir "$LIK_DIR")"
+export LDID="${LDID:-$LIK_BIN/ldid}"
+
+# ---------------------------------------------------------------- 3. firmware
+step "3/8 Apple firmware (decrypted and extracted locally; never committed)"
+fw_args=(--lik "$LIK_DIR" --ipsw-dir "$IPSW_DIR")
+[[ -n $IPSW_3GS ]] && fw_args+=(--ipsw-3gs "$IPSW_3GS")
+[[ -n $IPSW_2G ]] && fw_args+=(--ipsw-2g "$IPSW_2G")
+(( FORCE_FW )) && fw_args+=(--force)
+[[ $VOT2G_DRY_RUN == 1 ]] && fw_args+=(--dry-run)
+bash "$HERE/scripts/vot2g/firmware.sh" "${fw_args[@]}" || die "the firmware step failed (see above)"
+
+# ---------------------------------------------------------------- 4. binaries
+step "4/8 VOT2G's armv6 binaries"
+# The public repository always builds from source (Stephen, 2026-11-29): no VOT2G binary is handed
+# out prebuilt, and build_all.sh's stamp makes payload.py refuse anything this run did not build.
+export LDID VOT2G_PYTHON="${VOT2G_PYTHON:-$HERE/.venv-vot2g/bin/python}" VOT2G_DECOMPILE_JOBS="$JOBS"
+MODE=source
+if [[ $MODE == source ]]; then
+    if [[ $VOT2G_DRY_RUN == 1 ]]; then
+        bash "$HERE/scripts/vot2g/build_all.sh" --dry-run || die "the build step failed"
+    else
+        bash "$HERE/scripts/vot2g/build_all.sh" || die "building VOT2G from source failed (see above; logs in build/bootstrap/)"
+    fi
+fi
+
+# ---------------------------------------------------------------- 5. decompilation
+step "5/8 Decompilation (Ghidra headless)"
+if (( ! DECOMPILE )); then
+    info "skipped (--skip-decompile)"
+elif [[ $VOT2G_DRY_RUN != 1 && -s $HERE/build/ghidra/INDEX.txt && $FORCE_FW == 0 ]]; then
+    ok "already done: build/ghidra/INDEX.txt ($(sed -n 's/^Targets succeeded: *//p' "$HERE/build/ghidra/INDEX.txt") targets)"
+else
+    info "49 binaries, $JOBS parallel workers, into build/ghidra (log: build/bootstrap/decompile.log); this takes a while"
+    VO2G_ROOT="$HERE" VOT2G_GHIDRA_OUT="$HERE/build/ghidra" logged decompile py "$HERE/scripts/decompile_all.py" "$JOBS" \
+        || die "the decompilation failed (Ghidra and JDK 21 from step 1; --skip-decompile to leave it out)"
+    [[ $VOT2G_DRY_RUN == 1 ]] || tail -1 "$LOGS/decompile.log" | sed 's/^/    /'
+    if [[ $VOT2G_DRY_RUN != 1 && -d $HERE/analysis/ghidra ]]; then   # only the private repository has a committed copy
+        same=0; total=0
+        while IFS= read -r f; do
+            total=$((total + 1)); cmp -s "$f" "$HERE/analysis/ghidra/${f#"$HERE"/build/ghidra/}" && same=$((same + 1))
+        done < <(find "$HERE/build/ghidra" -name '*.c')
+        info "$same of $total decompiled files are identical to the committed analysis/ghidra"
+    fi
+fi
+
+# ---------------------------------------------------------------- 6. optional parts
+step "6/8 Optional parts"
+for c in "$HERE"/scripts/vot2g/components/*.sh; do
+    [[ -f $c ]] || continue
+    name="$(basename "$c" .sh)"; desc="$(bash "$c" describe)"
+    want=""
+    if [[ $name == touchtyping && -n $TOUCH_TYPING ]]; then want="$TOUCH_TYPING"
+    elif ask "Add $desc?" 0; then want=yes; else want=no; fi
+    if [[ $want == yes ]]; then
+        VOT2G_LIK_DIR="$LIK_DIR" VOT2G_IPSW_DIR="$IPSW_DIR" bash "$c" run; rc=$?
+        case $rc in
+            0) ok "$name added" ;;
+            2) info "$name: not implemented yet, continuing without it" ;;
+            *) die "$name failed (exit $rc)" ;;
+        esac
+    else
+        info "$name: no"
+    fi
+done
+
+# ---------------------------------------------------------------- 7. payload
+step "7/8 Payload tar (${PAYLOAD_ARGS[*]:-every language})"
+TAR="$HERE/build/ipsw/vot2g.tar"
+logged payload-report py "$HERE/scripts/vot2g/payload.py" report -v ${PAYLOAD_ARGS[@]+"${PAYLOAD_ARGS[@]}"} || die "payload.py report failed"
+[[ $VOT2G_DRY_RUN == 1 ]] || sed -n '1,8p' "$LOGS/payload-report.log" | sed 's/^/    /'
+run py "$HERE/scripts/vot2g/payload.py" tar --out "$TAR" ${PAYLOAD_ARGS[@]+"${PAYLOAD_ARGS[@]}"} || die "payload.py tar failed"
+
+# ---------------------------------------------------------------- 8. hand-off
+step "8/8 Hand-off to Legacy iOS Kit"
+run cp -f "$TAR" "$LIK_DIR/build/ipsw/vot2g.tar"
+ok "payload at $LIK_DIR/build/ipsw/vot2g.tar (where restore.sh --vot2g looks)"
+if (( MEASURE )); then
+    bash "$HERE/scripts/vot2g/measure_partition.sh" --lik "$LIK_DIR" --tar "$TAR" | grep -E 'Measuring|RESULT|STOPPED' | sed 's/^/    /'
+fi
+echo
+echo "BOOTSTRAP DONE in $(( $(date +%s) - START )) s. Next, with the iPhone 2G connected:"
+echo "  IPSW route (restores the phone, erasing it):"
+echo "      scripts/vot2g/run_restore.sh"
+echo "    then in Legacy iOS Kit: Restore/Downgrade, iOS 3.1.3, and answer Y to the jailbreak option."
+echo "    It builds ...CustomJ...-VOT2G-<hash>.ipsw with the payload (and Legacy iOS Kit's usual partition expansion)."
+echo "  Live route (phone already restored and jailbroken by Legacy iOS Kit, OpenSSH on):"
+echo "      iproxy 2222 22 &   then   scripts/vot2g/live_install.sh --respring"

@@ -1,0 +1,495 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""VOT2G payload: which files go onto the iPhone 2G, where each one comes from, and the tar.
+
+Two sources, never mixed up:
+  * VOT2G's own armv6 builds (the executables) from stage/rootfs/, built from source on this
+    machine by scripts/vot2g/build_all.sh (with a build stamp, tar packs only what it lists);
+  * Apple's resources (plists, .lproj string tables, sounds, images, Vocalizer voices) from the
+    USER'S OWN extracted iPhone 3GS (iPhone2,1) iPhone OS 3.1.3 (7E18) root filesystem. Apple's
+    files are never committed; this script reads them from the firmware the user extracted.
+
+Every firmware path below is relative to the root of that 3GS root filesystem. The executables
+named for each component are skipped there (they are armv7 and VOT2G replaces them).
+
+Commands:
+  payload.py list    [--rootfs DIR]           print the firmware paths the payload reads
+  payload.py report  --rootfs DIR [filters]   sizes: per component, per language, totals
+  payload.py stage   --rootfs DIR [filters]   copy the Apple resources into stage/rootfs
+  payload.py tar     --rootfs DIR --out FILE [filters]   write the payload tar (GNU format)
+  payload.py stamp   --newer-than FILE --out FILE   after a build: check every VOT2G executable was
+                                                  written after FILE, record their SHA-256
+
+Filters (default: every language):
+  --lproj all|English,French,...   .lproj folders kept (English.lproj is always kept: it is the
+                                    development region every bundle falls back to)
+  --tts   all|en-US,fr-FR,...      TTSResources voice folders kept (common/ and en-US/ always:
+                                    VoiceServices falls back to en-US)
+  --english-only                   shorthand for --lproj English --tts en-US
+
+The tar is written for two consumers: xpwn's hfs_untar (Legacy iOS Kit's ipsw tool, which merges
+it into the custom IPSW's root filesystem) and tar on the phone (a live install). hfs_untar reads
+only ustar/GNU headers (no pax 'x' records), needs every parent directory before its files, and
+takes mode/uid/gid from the header, so: GNU format, sorted, explicit directories, root:wheel.
+"""
+
+import argparse
+import hashlib
+import io
+import os
+import plistlib
+import stat
+import struct
+import sys
+import tarfile
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+DEFAULT_ROOT = os.path.abspath(os.path.join(HERE, "..", ".."))
+
+AXB = "System/Library/AccessibilityBundles"
+# 3GS-only hardware bundles VOT2G does not port (no compass, Nike+ or camera stack on the 2G).
+SKIP_AXBUNDLES = {"Compass", "Nike", "VictoriaSettings", "SportsTrainerFramework"}
+M68AP = "System/Library/CoreServices/SpringBoard.app/M68AP.plist"
+
+
+class Component:
+    """A firmware directory (bundle) or single file, plus the VOT2G executables that replace
+    Apple's binaries inside it."""
+
+    def __init__(self, path, exes=(), kind="bundle", skip_dirs=(), note=""):
+        self.path = path          # relative to the 3GS rootfs (and to the 2G's / once installed)
+        self.exes = list(exes)    # relative to self.path; taken from stage/rootfs, not firmware
+        self.kind = kind          # "bundle" (directory), "file" (Apple file), "exe" (VOT2G file)
+        self.skip_dirs = list(skip_dirs)
+        self.note = note
+
+
+def components(stage_root):
+    """The full VOT2G component list. Accessibility bundles follow what is built in stage/rootfs,
+    so a bundle appears here exactly when its armv6 executable exists."""
+    comps = [
+        Component("usr/lib/libAccessibility.dylib", kind="exe", note="M1.1"),
+        Component("System/Library/PrivateFrameworks/AXRuntime.framework", ["AXRuntime"], note="M1.3"),
+        Component("System/Library/PrivateFrameworks/ScreenReaderCore.framework", ["ScreenReaderCore"], note="M1.2"),
+        Component("System/Library/PrivateFrameworks/UIAccessibility.framework", ["UIAccessibility"], note="M3"),
+        # VoiceServices: the speech half only. RecognitionResources/ (Voice Control, 5.4 MB) is
+        # not ported (VSRecognitionStubs.c), so it stays out of the payload.
+        Component("System/Library/PrivateFrameworks/VoiceServices.framework",
+                  ["VoiceServices", "Support/voiced"], skip_dirs=["RecognitionResources"],
+                  note="M2: TTSResources/<locale>/ are the Vocalizer voices"),
+        Component("System/Library/CoreServices/VoiceOverTouch.app", ["vot"], note="M4/M5"),
+        Component("System/Library/PreferenceBundles/AccessibilitySettings.bundle", ["AccessibilitySettings"], note="M3"),
+        Component(AXB + "/AccessibilitySettingsLoader.bundle", ["AccessibilitySettingsLoader"], note="M3"),
+    ]
+    stage_axb = os.path.join(stage_root, AXB)
+    names = []
+    if os.path.isdir(stage_axb):
+        for d in os.listdir(stage_axb):
+            if d.endswith(".axbundle"):
+                b = d[: -len(".axbundle")]
+                if b not in SKIP_AXBUNDLES and os.path.isfile(os.path.join(stage_axb, d, b)):
+                    names.append(b)
+    for b in sorted(names, key=str.lower):
+        comps.append(Component(AXB + "/" + b + ".axbundle", [b], note="M5/M6"))
+    comps += [
+        Component("System/Library/LaunchDaemons/com.apple.VoiceOverTouch.plist", kind="file", note="M3"),
+        Component("System/Library/LaunchDaemons/com.apple.voiced.plist", kind="file", note="M2"),
+        Component(M68AP, kind="file",
+                  note="patched: capabilities/accessibility = true (Settings shows the Accessibility pane)"),
+    ]
+    return comps
+
+
+def parse_filter(value, always):
+    if value is None or value == "all":
+        return None
+    keep = {v.strip().replace(".lproj", "") for v in value.split(",") if v.strip()}
+    keep |= set(always)
+    return keep
+
+
+def lproj_of(relpath):
+    for part in relpath.split("/"):
+        if part.endswith(".lproj"):
+            return part[: -len(".lproj")]
+    return None
+
+
+def tts_of(comp_path, relpath):
+    if not comp_path.endswith("VoiceServices.framework"):
+        return None
+    parts = relpath.split("/")
+    if len(parts) >= 3 and parts[0] == "TTSResources":
+        return parts[1]
+    return None
+
+
+class Entry:
+    def __init__(self, dest, src=None, data=None, mode=0o644, origin="apple", component="", lang=None, tts=None):
+        self.dest = dest          # path on the phone, relative to /
+        self.src = src            # file to read, or None when data is given
+        self.data = data
+        self.mode = mode
+        self.origin = origin      # "apple" (from the user's firmware) or "vot2g" (our build)
+        self.component = component
+        self.lang = lang
+        self.tts = tts
+
+    def size(self):
+        return len(self.data) if self.data is not None else os.path.getsize(self.src)
+
+
+def is_armv6_macho(path):
+    """True when path is a thin 32-bit ARM (armv6) Mach-O with an LC_CODE_SIGNATURE."""
+    try:
+        with open(path, "rb") as f:
+            hdr = f.read(28)
+            if len(hdr) < 28:
+                return False, "too short"
+            magic, cputype, cpusub, _ftype, ncmds, sizeofcmds, _flags = struct.unpack("<7I", hdr)
+            if magic != 0xFEEDFACE:
+                return False, "not a thin 32-bit Mach-O (magic 0x%08x)" % magic
+            if cputype != 12 or (cpusub & 0x00FFFFFF) != 6:
+                return False, "not armv6 (cputype %d, subtype %d)" % (cputype, cpusub & 0x00FFFFFF)
+            cmds = f.read(sizeofcmds)
+        off = 0
+        for _ in range(ncmds):
+            cmd, size = struct.unpack_from("<2I", cmds, off)
+            if cmd == 0x1D:  # LC_CODE_SIGNATURE
+                return True, "armv6, signed"
+            off += size
+        return False, "armv6 but not signed (run ldid -S)"
+    except OSError as e:
+        return False, str(e)
+
+
+def patched_m68ap(src):
+    with open(src, "rb") as f:
+        pl = plistlib.load(f)
+    caps = pl.setdefault("capabilities", {})
+    caps["accessibility"] = True
+    return plistlib.dumps(pl, fmt=plistlib.FMT_BINARY)
+
+
+def plan(rootfs, stage_root, lproj_keep, tts_keep, need_rootfs=True):
+    """Every file of the payload, in no particular order. Raises SystemExit with a clear message
+    when a required source is missing."""
+    entries, missing = [], []
+    for comp in components(stage_root):
+        if comp.kind == "exe":
+            src = os.path.join(stage_root, comp.path)
+            if os.path.isfile(src):
+                entries.append(Entry(comp.path, src, mode=0o755, origin="vot2g", component=comp.path))
+            else:
+                missing.append("VOT2G build: stage/rootfs/" + comp.path)
+            continue
+        if comp.kind == "file":
+            src = os.path.join(rootfs, comp.path) if rootfs else None
+            if not src or not os.path.isfile(src):
+                missing.append("firmware: " + comp.path)
+                continue
+            if comp.path == M68AP:
+                entries.append(Entry(comp.path, data=patched_m68ap(src), component=comp.path))
+            else:
+                entries.append(Entry(comp.path, src, component=comp.path))
+            continue
+        # bundle
+        for exe in comp.exes:
+            src = os.path.join(stage_root, comp.path, exe)
+            if os.path.isfile(src):
+                entries.append(Entry(comp.path + "/" + exe, src, mode=0o755, origin="vot2g", component=comp.path))
+            else:
+                missing.append("VOT2G build: stage/rootfs/" + comp.path + "/" + exe)
+        fw_dir = os.path.join(rootfs, comp.path) if rootfs else None
+        if not fw_dir or not os.path.isdir(fw_dir):
+            missing.append("firmware: " + comp.path + "/")
+            continue
+        for dirpath, dirnames, filenames in os.walk(fw_dir):
+            rel_dir = os.path.relpath(dirpath, fw_dir)
+            rel_dir = "" if rel_dir == "." else rel_dir.replace(os.sep, "/")
+            if rel_dir == "":
+                dirnames[:] = [d for d in dirnames if d not in comp.skip_dirs]
+            dirnames.sort()
+            for fn in sorted(filenames):
+                rel = (rel_dir + "/" + fn) if rel_dir else fn
+                if rel in comp.exes or fn == ".DS_Store" or fn.startswith("._"):
+                    continue
+                src = os.path.join(dirpath, fn)
+                if os.path.islink(src) or not os.path.isfile(src):
+                    continue
+                lang, tts = lproj_of(rel), tts_of(comp.path, rel)
+                if lang is not None and lproj_keep is not None and lang not in lproj_keep:
+                    continue
+                if tts is not None and tts_keep is not None and tts not in tts_keep:
+                    continue
+                entries.append(Entry(comp.path + "/" + rel, src, component=comp.path, lang=lang, tts=tts))
+    if missing and need_rootfs:
+        msg = ["the payload is incomplete; missing:"] + ["  " + m for m in missing]
+        msg.append("Firmware paths come from scripts/vot2g/firmware.sh (extract); VOT2G builds from "
+                   "source by scripts/vot2g/build_all.sh.")
+        raise SystemExit("\n".join(msg))
+    return entries, missing
+
+
+def tar_bytes(n):
+    return 512 + (n + 511) // 512 * 512
+
+
+def blocks4k(n):
+    return max(1, (n + 4095) // 4096) * 4096 if n else 0
+
+
+def mib(n):
+    return "%.2f MiB" % (n / 1048576.0)
+
+
+def cmd_report(args, entries):
+    by_comp, by_lang, by_tts = {}, {}, {}
+    tot = {"apple": 0, "vot2g": 0}
+    tot_tar = 1024
+    tot_4k = 0
+    dirs = set()
+    for e in entries:
+        n = e.size()
+        tot[e.origin] += n
+        tot_tar += tar_bytes(n)
+        tot_4k += blocks4k(n)
+        by_comp.setdefault(e.component, [0, 0])
+        by_comp[e.component][0] += n
+        by_comp[e.component][1] += 1
+        if e.lang:
+            by_lang[e.lang] = by_lang.get(e.lang, 0) + n
+        if e.tts:
+            by_tts[e.tts] = by_tts.get(e.tts, 0) + n
+        d = os.path.dirname(e.dest)
+        while d and d not in dirs:
+            dirs.add(d)
+            d = os.path.dirname(d)
+    tot_tar += 512 * len(dirs)
+    print("VOT2G payload: %d files in %d directories" % (len(entries), len(dirs)))
+    print("  VOT2G armv6 builds:          %12d bytes (%s)" % (tot["vot2g"], mib(tot["vot2g"])))
+    print("  Apple resources (firmware):  %12d bytes (%s)" % (tot["apple"], mib(tot["apple"])))
+    print("  file bytes total:            %12d bytes (%s)" % (tot["apple"] + tot["vot2g"], mib(tot["apple"] + tot["vot2g"])))
+    print("  tar size:                    %12d bytes (%s)" % (tot_tar, mib(tot_tar)))
+    print("  on HFS+ at 4 KiB blocks:     %12d bytes (%s, files only; directories add a little)" % (tot_4k, mib(tot_4k)))
+    lsum = sum(by_lang.values())
+    print("  .lproj folders (%d languages): %d bytes (%s); English.lproj alone %d bytes"
+          % (len(by_lang), lsum, mib(lsum), by_lang.get("English", 0)))
+    tsum = sum(by_tts.values())
+    print("  TTSResources voices (%d folders incl. common): %d bytes (%s); common + en-US %d bytes"
+          % (len(by_tts), tsum, mib(tsum), by_tts.get("common", 0) + by_tts.get("en-US", 0)))
+    if args.verbose:
+        print("\nPer component (bytes, files):")
+        for c in sorted(by_comp):
+            print("  %10d %5d  %s" % (by_comp[c][0], by_comp[c][1], c))
+        print("\nPer TTS voice folder:")
+        for t in sorted(by_tts):
+            print("  %10d  %s" % (by_tts[t], t))
+        print("\nPer .lproj language:")
+        for l in sorted(by_lang):
+            print("  %10d  %s.lproj" % (by_lang[l], l))
+
+
+def cmd_stage(args, entries):
+    n = 0
+    for e in entries:
+        if e.origin != "apple":
+            continue
+        dest = os.path.join(args.stage, e.dest)
+        os.makedirs(os.path.dirname(dest), exist_ok=True)
+        data = e.data if e.data is not None else open(e.src, "rb").read()
+        if os.path.isfile(dest):
+            with open(dest, "rb") as f:
+                if f.read() == data:
+                    continue
+        with open(dest, "wb") as f:
+            f.write(data)
+        os.chmod(dest, e.mode)
+        n += 1
+    print("staged %d Apple resource files into %s (%d already up to date)"
+          % (n, args.stage, sum(1 for e in entries if e.origin == "apple") - n))
+
+
+def sha256_of(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def vot2g_executables(stage_root):
+    """(phone path, file in stage/rootfs) of every VOT2G executable in the payload."""
+    out = []
+    for comp in components(stage_root):
+        if comp.kind == "exe":
+            out.append((comp.path, os.path.join(stage_root, comp.path)))
+        elif comp.kind == "bundle":
+            for exe in comp.exes:
+                out.append((comp.path + "/" + exe, os.path.join(stage_root, comp.path, exe)))
+    return out
+
+
+def cmd_stamp(args):
+    """VOT2G's binaries are never shipped prebuilt: after scripts/vot2g/build_all.sh, every
+    executable must have been written by that run; their hashes go into the stamp tar requires."""
+    if not args.newer_than or not args.out:
+        raise SystemExit("stamp needs --newer-than FILE and --out FILE")
+    since = os.path.getmtime(args.newer_than)
+    lines, bad = [], []
+    for dest, src in vot2g_executables(args.stage):
+        if not os.path.isfile(src):
+            bad.append("%s: missing" % dest)
+            continue
+        ok, why = is_armv6_macho(src)
+        if not ok:
+            bad.append("%s: %s" % (dest, why))
+        elif os.path.getmtime(src) < since:
+            bad.append("%s: not rebuilt by this build (older than %s)" % (dest, args.newer_than))
+        else:
+            lines.append("%s  %s" % (sha256_of(src), dest))
+    if bad:
+        raise SystemExit("not stamped:\n  " + "\n  ".join(bad))
+    os.makedirs(os.path.dirname(os.path.abspath(args.out)), exist_ok=True)
+    with open(args.out, "w") as f:
+        f.write("# VOT2G executables built from source by scripts/vot2g/build_all.sh; payload.py tar packs only these.\n")
+        f.write("\n".join(sorted(lines, key=lambda l: l.split("  ", 1)[1])) + "\n")
+    print("stamped %d VOT2G executables, all built by this run: %s" % (len(lines), args.out))
+
+
+# The public repository packs only binaries built from source on the user's machine (the build
+# stamp). The private repository may also pack the committed prebuilt ones when no stamp exists.
+REQUIRE_STAMP = True
+
+
+def cmd_tar(args, entries):
+    bad = []
+    stamp = None
+    if os.path.isfile(args.stamp):
+        stamp = {}
+        for line in open(args.stamp):
+            if line.strip() and not line.startswith("#"):
+                h, dest = line.rstrip("\n").split("  ", 1)
+                stamp[dest] = h
+    elif REQUIRE_STAMP or args.require_stamp:
+        raise SystemExit("refusing to pack: no build stamp at %s. VOT2G's binaries are only packed after "
+                         "they are built from source here (scripts/vot2g/build_all.sh, or bootstrap.sh)." % args.stamp)
+    else:
+        print("note: no build stamp; packing the binaries in %s as they are (prebuilt)" % args.stage)
+    for e in entries:
+        if e.origin == "vot2g":
+            ok, why = is_armv6_macho(e.src)
+            if not ok:
+                bad.append("%s: %s" % (e.dest, why))
+            elif stamp is not None and stamp.get(e.dest) != sha256_of(e.src):
+                bad.append("%s: not the binary scripts/vot2g/build_all.sh built (rebuild)" % e.dest)
+    if bad:
+        raise SystemExit("refusing to pack:\n  " + "\n  ".join(bad))
+    dirs = set()
+    for e in entries:
+        d = os.path.dirname(e.dest)
+        while d:
+            dirs.add(d)
+            d = os.path.dirname(d)
+    out = os.path.abspath(args.out)
+    os.makedirs(os.path.dirname(out), exist_ok=True)
+    tmp = out + ".part"
+    mtime = int(args.mtime)
+
+    def info(name, typ, mode, size=0):
+        ti = tarfile.TarInfo(name)
+        ti.type = typ
+        ti.mode = mode
+        ti.uid = ti.gid = 0
+        ti.uname, ti.gname = "root", "wheel"
+        ti.mtime = mtime
+        ti.size = size
+        return ti
+
+    with tarfile.open(tmp, "w", format=tarfile.GNU_FORMAT) as tf:
+        # Parents before children: sort by path depth, then name.
+        for d in sorted(dirs, key=lambda p: (p.count("/"), p)):
+            tf.addfile(info(d, tarfile.DIRTYPE, 0o755))
+        for e in sorted(entries, key=lambda x: x.dest):
+            data = e.data if e.data is not None else open(e.src, "rb").read()
+            tf.addfile(info(e.dest, tarfile.REGTYPE, e.mode, len(data)), io.BytesIO(data))
+    os.replace(tmp, out)
+    # Self-check: every member is a plain ustar/GNU record (no pax), owned by root:wheel.
+    with tarfile.open(out, "r") as tf:
+        members = tf.getmembers()
+        if any(m.pax_headers for m in members):
+            raise SystemExit("internal error: pax headers in %s" % out)
+        if any(m.uid or m.gid for m in members):
+            raise SystemExit("internal error: non-root owner in %s" % out)
+    size = os.path.getsize(out)
+    print("wrote %s: %d entries (%d directories, %d files), %d bytes (%s)"
+          % (out, len(members), len(dirs), len(entries), size, mib(size)))
+
+
+def cmd_list(args):
+    print("Firmware paths (inside the iPhone2,1 3.1.3 7E18 root filesystem) read by the VOT2G payload.")
+    print("Executables listed in brackets are VOT2G's own armv6 builds and are NOT taken from the firmware.")
+    for comp in components(args.stage):
+        if comp.kind == "exe":
+            print("  [%s]  (VOT2G build)  %s" % (comp.path, comp.note))
+        elif comp.kind == "file":
+            print("  %s  %s" % (comp.path, comp.note))
+        else:
+            extra = ("; skips " + ", ".join(d + "/" for d in comp.skip_dirs)) if comp.skip_dirs else ""
+            print("  %s/  [%s]  %s%s" % (comp.path, ", ".join(comp.exes), comp.note, extra))
+    print("Multilingual parts: every <Language>.lproj/ inside the folders above, and")
+    print("  System/Library/PrivateFrameworks/VoiceServices.framework/TTSResources/<locale>/ (33 voices),")
+    print("  TTSResources/common/ and TTSResources/language_fallbacks.plist.")
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("command", choices=["list", "report", "stage", "tar", "stamp"])
+    ap.add_argument("--root", default=os.environ.get("VO2G_ROOT", DEFAULT_ROOT), help="VOT2G repo (default: this checkout)")
+    ap.add_argument("--rootfs", help="extracted 3GS 3.1.3 root filesystem (default: <root>/vot/3gs_3.1.3)")
+    ap.add_argument("--stage", help="VOT2G stage tree (default: <root>/stage/rootfs)")
+    ap.add_argument("--out", help="tar to write (tar), stamp to write (stamp)")
+    ap.add_argument("--stamp", help="build stamp tar requires (default <root>/build/vot2g-build-stamp.txt)")
+    ap.add_argument("--newer-than", help="stamp: a file touched just before the build started")
+    ap.add_argument("--require-stamp", action="store_true", help="tar: refuse to pack without a build stamp")
+    ap.add_argument("--lproj", default="all")
+    ap.add_argument("--tts", default="all")
+    ap.add_argument("--english-only", action="store_true")
+    ap.add_argument("--mtime", default=os.environ.get("SOURCE_DATE_EPOCH", "1261180800"),
+                    help="mtime for every tar entry (default 2009-12-19, so the tar is reproducible)")
+    ap.add_argument("--allow-missing", action="store_true", help="report: show sizes even if sources are missing")
+    ap.add_argument("-v", "--verbose", action="store_true")
+    args = ap.parse_args()
+    args.stage = args.stage or os.path.join(args.root, "stage", "rootfs")
+    args.rootfs = args.rootfs or os.path.join(args.root, "vot", "3gs_3.1.3")
+    if args.english_only:
+        args.lproj, args.tts = "English", "en-US"
+    args.stamp = args.stamp or os.path.join(args.root, "build", "vot2g-build-stamp.txt")
+    if args.command == "list":
+        cmd_list(args)
+        return
+    if args.command == "stamp":
+        cmd_stamp(args)
+        return
+    if not os.path.isdir(args.rootfs):
+        raise SystemExit("no extracted 3GS root filesystem at %s (run scripts/vot2g/firmware.sh first)" % args.rootfs)
+    lproj_keep = parse_filter(args.lproj, ["English"])
+    tts_keep = parse_filter(args.tts, ["common", "en-US"])
+    need = not (args.command == "report" and args.allow_missing)
+    entries, missing = plan(args.rootfs, args.stage, lproj_keep, tts_keep, need_rootfs=need)
+    if missing:
+        print("WARNING: %d sources missing (sizes below leave them out):" % len(missing))
+        for m in missing:
+            print("  " + m)
+    if args.command == "report":
+        cmd_report(args, entries)
+    elif args.command == "stage":
+        cmd_stage(args, entries)
+    elif args.command == "tar":
+        if not args.out:
+            raise SystemExit("tar needs --out FILE")
+        cmd_tar(args, entries)
+
+
+if __name__ == "__main__":
+    main()
