@@ -2,14 +2,17 @@
 # Makes the 2G reference material for the Milestone 6 Tier B app bundle and Tier A framework bundle
 # checks in build/m6/tierb_ref2g/ (scratch, untracked):
 #  - apps/<App>.app/<App> + Info.plist: the 2G executables, copied read-only out of
-#    vot/incoming/2g_3.1.3_root.dmg (mounted -readonly -nobrowse, detached afterwards; skipped when
-#    already copied, and refused while the image is mounted elsewhere);
+#    vot/incoming/2g_3.1.3_root.dmg with Legacy iOS Kit's hfsplus (any platform; HFSPLUS, found by
+#    scripts/tool_paths.sh), or on macOS without it by mounting the image -readonly -nobrowse
+#    (detached afterwards; refused while the image is mounted elsewhere); skipped when already copied;
 #  - <App>.h: macho_objc_dump.py --headers of each 2G app;
 #  - fw_<Framework>.h: macho_objc_dump.py --headers --cache-image of the 2G dyld cache frameworks the
 #    bundles' categories target.
 set -uo pipefail
 ROOT="${VO2G_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)}"
 export PYTHONDONTWRITEBYTECODE=1
+# shellcheck source=scripts/tool_paths.sh
+source "$(dirname "${BASH_SOURCE[0]}")/../tool_paths.sh"   # HFSPLUS
 S="$ROOT/build/m6/tierb_ref2g"
 DMG="$ROOT/vot/incoming/2g_3.1.3_root.dmg"
 DSC="$ROOT/vot/incoming/2g_dyld_shared_cache_armv6"
@@ -24,7 +27,22 @@ mkdir -p "$S/apps" "$S/bundles"
 need=0
 for a in $APPS; do [[ -f "$S/apps/$a.app/$a" ]] || need=1; done
 while IFS='|' read -r src dst hdr; do [[ -f "$S/bundles/$dst" ]] || need=1; done <<< "$PLUGINS"
-if [[ $need -eq 1 ]]; then
+plist_exe() { python3 -I -c 'import plistlib, sys; print(plistlib.load(open(sys.argv[1], "rb"))["CFBundleExecutable"])' "$1"; }
+if [[ $need -eq 1 && -n "${HFSPLUS:-}" && -x "${HFSPLUS:-}" ]]; then
+  # Legacy iOS Kit's hfsplus reads the image directly: no mounting, works on Linux too.
+  for a in $APPS; do
+    mkdir -p "$S/apps/$a.app"
+    "$HFSPLUS" "$DMG" extract "/Applications/$a.app/Info.plist" "$S/apps/$a.app/Info.plist" >/dev/null 2>&1 \
+      || { echo "make_ref2g_tierb.sh: could not read /Applications/$a.app from $DMG" >&2; exit 1; }
+    ex="$(plist_exe "$S/apps/$a.app/Info.plist")"
+    "$HFSPLUS" "$DMG" extract "/Applications/$a.app/$ex" "$S/apps/$a.app/$ex" >/dev/null 2>&1
+  done
+  while IFS='|' read -r src dst hdr; do
+    mkdir -p "$S/bundles/$(dirname "$dst")"
+    "$HFSPLUS" "$DMG" extract "/$src" "$S/bundles/$dst" >/dev/null 2>&1
+  done <<< "$PLUGINS"
+elif [[ $need -eq 1 ]]; then
+  command -v hdiutil >/dev/null 2>&1 || { echo "make_ref2g_tierb.sh: no hfsplus (Legacy iOS Kit's) and no hdiutil" >&2; exit 1; }
   if hdiutil info | grep -q "2g_3.1.3_root.dmg"; then
     echo "make_ref2g_tierb.sh: $DMG is mounted elsewhere; retry later" >&2
     exit 1
@@ -33,7 +51,7 @@ if [[ $need -eq 1 ]]; then
   hdiutil attach -readonly -nobrowse -mountpoint "$S/mnt" "$DMG" >/dev/null
   for a in $APPS; do
     d="$S/mnt/Applications/$a.app"
-    ex=$(/usr/libexec/PlistBuddy -c "Print :CFBundleExecutable" "$d/Info.plist")
+    ex="$(plist_exe "$d/Info.plist")"
     mkdir -p "$S/apps/$a.app"
     cp "$d/$ex" "$d/Info.plist" "$S/apps/$a.app/"
   done

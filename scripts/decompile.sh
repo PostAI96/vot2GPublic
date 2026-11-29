@@ -44,6 +44,19 @@ fi
 # Ghidra keeps per-version settings (and the JDK it should use) under ghidra_<version>_PUBLIC.
 GHIDRA_VER="$(sed -n 's/^application.version=//p' "$(dirname "$GHIDRA_HEADLESS")/../Ghidra/application.properties" 2>/dev/null | head -1)"
 GHIDRA_VER="${GHIDRA_VER:-12.1.4}"
+# Ghidra's decompiler is a native program. Without one for this platform Ghidra still "succeeds",
+# writing C files with no functions in them, so refuse up front. (Platform names as in deps.sh.)
+case "$(uname -s)-$(uname -m)" in
+  Darwin-arm64) GPLAT=mac_arm_64 ;; Darwin-x86_64) GPLAT=mac_x86_64 ;;
+  Linux-aarch64|Linux-arm64) GPLAT=linux_arm_64 ;; Linux-x86_64) GPLAT=linux_x86_64 ;; *) GPLAT="" ;;
+esac
+GDIR="$(dirname "$(dirname "$GHIDRA_HEADLESS")")"
+if [[ -n "$GPLAT" && ! -x "$GDIR/Ghidra/Features/Decompiler/os/$GPLAT/decompile" \
+      && ! -x "$GDIR/Ghidra/Features/Decompiler/build/os/$GPLAT/decompile" ]]; then
+  echo "decompile.sh: Ghidra in $GDIR has no native decompiler for $GPLAT. scripts/vot2g/deps.sh builds it;" \
+       "or run: (cd $GDIR/support/gradle && ./gradlew buildNatives)" >&2
+  exit 1
+fi
 export PATH="$JAVA_HOME/bin:$PATH"
 export HOME="$RUN_DIR/home"
 export XDG_CONFIG_HOME="$HOME/config"

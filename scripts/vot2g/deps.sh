@@ -9,10 +9,14 @@
 #   capstone, lief (pip)      translate_voiced.py (in .venv-vot2g; unicorn too with --with-emu)
 #   JDK 21 + Ghidra 12.1.4    decompile.sh (analyzeHeadless)
 #   LLVM (clang, llvm-objdump) build_local.sh, arm_insn_check.py, translate_voiced.py
+#   cctools-port (Linux only)   ld64 that links armv6, otool, lipo, nm: built from pinned source by
+#                               scripts/vot2g/build_cctools.sh (with cmake, make, clang, uuid,
+#                               OpenSSL and zlib headers); macOS uses Apple's own tools instead
 #   gzip, tar                 Legacy iOS Kit's jailbreak tars
 # Legacy iOS Kit's own tools (dmg, hfsplus, ipsw, ldid, ...) come prebuilt with Legacy iOS Kit, and
 # restore.sh installs its device dependencies itself on its first run. On macOS the build also needs
-# Apple's command line tools (otool, lipo, nm, plutil and an ld-classic that links armv6).
+# Apple's command line tools (otool, lipo, nm, plutil and an ld-classic that links armv6); on Linux
+# scripts/vot2g/plutil.py stands in for plutil.
 #
 #   scripts/vot2g/deps.sh [--no-ghidra] [--with-emu] [--dry-run] [--yes]
 set -uo pipefail
@@ -34,6 +38,10 @@ GHIDRA_VERSION=12.1.4
 GHIDRA_ZIP="ghidra_12.1.4_PUBLIC_20260921.zip"
 GHIDRA_URL="https://github.com/NationalSecurityAgency/ghidra/releases/download/Ghidra_12.1.4_build/$GHIDRA_ZIP"
 GHIDRA_SHA256="ddac49f903da9d5bac833e5cc79395098b9c33cfd3279be5f31bd00387d2d4db"
+# Ghidra's release zip has its native decompiler only for linux_x86_64 and win_x86_64; elsewhere
+# (Linux arm64, and macOS without Homebrew's ghidra) it is built with Ghidra's own Gradle wrapper,
+# which downloads this Gradle (SHA-256 from services.gradle.org, pinned into the wrapper).
+GRADLE_DIST_SHA256="acd53f1edaf02f1a8ff99879f8a34b302661a057d9b063ae9e35b552f804d20a"   # gradle-9.7.1-bin.zip
 TOOLS="${VOT2G_TOOLS:-$VOT2G_REPO/build/tools}"
 VENV="${VOT2G_VENV:-$VOT2G_REPO/.venv-vot2g}"
 ENV_FILE="$VOT2G_REPO/build/vot2g-env.sh"   # what later steps source: JAVA_HOME, GHIDRA_HEADLESS, ...
@@ -88,27 +96,38 @@ pkgs=()
 case "$PM" in
     brew)
         pkgs=(git curl python@3.12 llvm)
+        [[ $VOT2G_OS == linux ]] && pkgs+=(cmake make)   # Homebrew on Linux: to build cctools-port
         (( WITH_GHIDRA )) && pkgs+=(openjdk@21)   # Ghidra itself: the pinned 12.1.4 below
         pm_install() { run brew install "$@"; } ;;
     apt-get)
-        pkgs=(git curl ca-certificates python3 python3-venv python3-pip gzip tar unzip clang llvm)
+        pkgs=(git curl ca-certificates python3 python3-venv python3-pip gzip tar unzip clang llvm
+              build-essential cmake uuid-dev libssl-dev zlib1g-dev file xz-utils)
         (( WITH_GHIDRA )) && pkgs+=(openjdk-21-jdk-headless)
         pm_install() { run $SUDO apt-get update && run $SUDO env DEBIAN_FRONTEND=noninteractive apt-get install -y "$@"; } ;;
     dnf)
-        pkgs=(git curl python3 python3-pip gzip tar unzip clang llvm)
+        pkgs=(git curl python3 python3-pip gzip tar unzip clang llvm
+              gcc-c++ make cmake libuuid-devel openssl-devel zlib-devel file xz)
         (( WITH_GHIDRA )) && pkgs+=(java-21-openjdk-devel)
         pm_install() { run $SUDO dnf install -y "$@"; } ;;
     pacman)
-        pkgs=(git curl python python-pip gzip tar unzip clang llvm)
+        pkgs=(git curl python python-pip gzip tar unzip clang llvm
+              base-devel cmake util-linux-libs openssl zlib file xz)
         (( WITH_GHIDRA )) && pkgs+=(jdk21-openjdk)
         pm_install() { run $SUDO pacman -S --needed --noconfirm "$@"; } ;;
     zypper)
-        pkgs=(git curl python3 python3-pip gzip tar unzip clang llvm)
+        pkgs=(git curl python3 python3-pip gzip tar unzip clang llvm
+              gcc-c++ make cmake libuuid-devel libopenssl-devel zlib-devel file xz)
         (( WITH_GHIDRA )) && pkgs+=(java-21-openjdk-devel)
         pm_install() { run $SUDO zypper --non-interactive install "$@"; } ;;
 esac
 step "Installing packages with $PM: ${pkgs[*]}"
 pm_install "${pkgs[@]}" || die "$PM could not install: ${pkgs[*]}"
+
+if [[ $VOT2G_OS == linux ]]; then
+    step "cctools-port: the ld64, otool, lipo and nm VOT2G builds with on Linux"
+    bargs=(); [[ $VOT2G_DRY_RUN == 1 ]] && bargs+=(--dry-run)
+    bash "$VOT2G_LIB_DIR/build_cctools.sh" ${bargs[@]+"${bargs[@]}"} || die "building cctools-port failed (see above)"
+fi
 
 step "Python environment for the pipeline ($VENV)"
 PY=python3
@@ -149,10 +168,47 @@ if (( WITH_GHIDRA )); then
                 [[ $got == "$GHIDRA_SHA256" ]] || die "$GHIDRA_ZIP has the wrong SHA-256 ($got); delete it and run again"
                 ok "Ghidra download verified (SHA-256 $GHIDRA_SHA256)"
             fi
-            run py -c 'import sys, zipfile; zipfile.ZipFile(sys.argv[1]).extractall(sys.argv[2])' "$TOOLS/$GHIDRA_ZIP" "$TOOLS" || die "could not unpack $GHIDRA_ZIP"
+            # Keep the zip's timestamps (extractall does not): with every file stamped "now", a .sinc
+            # unpacked after its .sla looks newer, so Ghidra recompiles that language on first use, into
+            # its own folder, and parallel decompiles read the half-written .sla.
+            run py -c 'import os, sys, time, zipfile
+z = zipfile.ZipFile(sys.argv[1])
+for i in z.infolist():
+    path = z.extract(i, sys.argv[2])
+    if not i.is_dir():
+        mode = (i.external_attr >> 16) & 0o777
+        if mode:
+            os.chmod(path, mode)
+        t = time.mktime(i.date_time + (0, 0, -1))
+        os.utime(path, (t, t))' "$TOOLS/$GHIDRA_ZIP" "$TOOLS" || die "could not unpack $GHIDRA_ZIP"
             run chmod +x "$TOOLS/ghidra_${GHIDRA_VERSION}_PUBLIC/support/analyzeHeadless" "$TOOLS/ghidra_${GHIDRA_VERSION}_PUBLIC/support/launch.sh" \
                 "$TOOLS/ghidra_${GHIDRA_VERSION}_PUBLIC/ghidraRun"
             run_sh "find '$TOOLS/ghidra_${GHIDRA_VERSION}_PUBLIC' -name '*.sh' -exec chmod +x {} +; find '$TOOLS/ghidra_${GHIDRA_VERSION}_PUBLIC' -path '*/os/*' -type f -exec chmod +x {} +"
+        fi
+    fi
+    case "$(uname -s)-$(uname -m)" in   # Ghidra's name for this platform (also in scripts/decompile.sh)
+        Darwin-arm64) gplat=mac_arm_64 ;; Darwin-x86_64) gplat=mac_x86_64 ;;
+        Linux-aarch64|Linux-arm64) gplat=linux_arm_64 ;; Linux-x86_64) gplat=linux_x86_64 ;; *) gplat="" ;;
+    esac
+    gdir="$(dirname "$(dirname "$GHIDRA_FOUND")")"
+    gdec_ok() { [[ -x $gdir/Ghidra/Features/Decompiler/os/$gplat/decompile || -x $gdir/Ghidra/Features/Decompiler/build/os/$gplat/decompile ]]; }
+    if [[ -n $gplat ]] && ! gdec_ok; then
+        step "Building Ghidra's native decompiler for $gplat (the release zip has none for it; about a minute)"
+        gw="$gdir/support/gradle/gradlew"; gprops="$gdir/support/gradle/gradle-wrapper.properties"
+        if [[ $VOT2G_DRY_RUN == 1 ]]; then
+            info "would run: (cd $gdir/support/gradle && ./gradlew --no-daemon buildNatives), Gradle in $TOOLS/gradle-home"
+        else
+            [[ -f $gw && -w $gdir ]] || die "Ghidra in $gdir has no native decompiler for $gplat and cannot build one there (support/gradle/gradlew missing or not writable)"
+            grep -q '^distributionSha256Sum=' "$gprops" || printf 'distributionSha256Sum=%s\n' "$GRADLE_DIST_SHA256" >> "$gprops"
+            mkdir -p "$VOT2G_REPO/build/bootstrap"
+            glog="$VOT2G_REPO/build/bootstrap/ghidra-natives.log"
+            if ! (cd "$gdir/support/gradle" && JAVA_HOME="$JAVA_HOME_FOUND" GRADLE_USER_HOME="$TOOLS/gradle-home" \
+                    bash ./gradlew --no-daemon buildNatives) > "$glog" 2>&1; then
+                tail -20 "$glog"
+                die "building Ghidra's native decompiler failed (log: $glog; it needs a C++ compiler and make)"
+            fi
+            gdec_ok || die "Ghidra's buildNatives ran but left no decompiler for $gplat (log: $glog)"
+            ok "Ghidra native decompiler built for $gplat"
         fi
     fi
     ok "Ghidra: $GHIDRA_FOUND"

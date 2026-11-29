@@ -65,6 +65,9 @@ mkdir -p "$OBJ_DIR"
 
 COMMON_FLAGS=(
   --target=armv6-apple-ios3.1.3
+  # The sources include only clang's own headers (stdint, stddef, stdbool, stdarg); never the host's
+  # (on Linux they would be glibc's). Checked: macOS objects are byte-identical with or without it.
+  -nostdlibinc
   -marm
   -Os
   -fno-stack-protector

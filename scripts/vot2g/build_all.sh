@@ -38,6 +38,9 @@ while [[ $# -gt 0 ]]; do
 done
 detect_platform
 LOGS="$VOT2G_REPO/build/bootstrap"; STAMP="$VOT2G_REPO/build/vot2g-build-stamp.txt"
+# Tool locations (and, on Linux, cctools-port's tools first on PATH). Anything already set wins.
+# shellcheck source=scripts/tool_paths.sh
+source "$VOT2G_REPO/scripts/tool_paths.sh"
 [[ $VOT2G_DRY_RUN == 1 ]] || mkdir -p "$LOGS"
 
 find_toolchain() {
@@ -48,8 +51,9 @@ find_toolchain() {
               /Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/ld-classic \
               /Library/Developer/CommandLineTools/usr/bin/ld-classic)
     else
-        # Linux: an ld64 from cctools-port, if one is installed (not set up by deps.sh yet).
-        lds+=("$(command -v ld64 2>/dev/null)" "$(compgen -c arm-apple-darwin | grep -- '-ld$' | head -1)")
+        # Linux: cctools-port's ld64 (scripts/vot2g/build_cctools.sh, run by deps.sh), or one on PATH.
+        lds+=("$VOT2G_TOOLS/cctools/bin/arm-apple-darwin11-ld" "$(command -v ld64 2>/dev/null)" \
+              "$(compgen -c 2>/dev/null | grep -E '^arm(v[0-9a-z]+)?-apple-darwin[0-9.]*-ld$' | sort -u | head -1)")
     fi
     for l in "${lds[@]}"; do
         [[ -n $l ]] && l="$(command -v "$l" 2>/dev/null || echo "$l")"
@@ -62,7 +66,7 @@ find_toolchain() {
         if [[ $VOT2G_OS == macos ]]; then
             TC_WHY="no linker that still links armv6 was found. Install Apple's command line tools (xcode-select --install), whose ld-classic still does, or set LD_CLASSIC"
         else
-            TC_WHY="building VOT2G on Linux needs an ld64 that links armv6 (cctools-port) plus otool, lipo, nm and plutil, which deps.sh does not set up yet. Build on a Mac for now, or set LD_CLASSIC to such an ld64"
+            TC_WHY="no ld64 that links armv6 was found. Run scripts/vot2g/build_cctools.sh (scripts/vot2g/deps.sh runs it), or set LD_CLASSIC to such an ld64"
         fi
         return 1
     fi
@@ -92,8 +96,6 @@ fi
 find_toolchain || die "cannot build VOT2G here: $TC_WHY."
 info "clang $TC_CLANG; linker $TC_LD"
 export VO2G_ROOT="$VOT2G_REPO" CLANG="$TC_CLANG" LD_CLASSIC="$TC_LD"
-# shellcheck source=scripts/tool_paths.sh
-source "$VOT2G_REPO/scripts/tool_paths.sh"   # LDID (and LLVM_OBJDUMP) if not set; CLANG/LD_CLASSIC already found
 [[ -x $LDID || $VOT2G_DRY_RUN == 1 ]] || die "no ldid at $LDID (bootstrap.sh uses Legacy iOS Kit's; set LDID)"
 export LLVM_OBJDUMP="${LLVM_OBJDUMP:-$(xcrun --find llvm-objdump 2>/dev/null || command -v llvm-objdump)}"
 [[ -x ${LLVM_OBJDUMP:-} || $VOT2G_DRY_RUN == 1 ]] || die "no llvm-objdump (install LLVM, or set LLVM_OBJDUMP)"
@@ -125,6 +127,16 @@ if [[ ! -d "$VOT2G_REPO/analysis/ghidra/axbundles_tierA" && ! -s "$VOT2G_REPO/bu
             > "$LOGS/decompile.log" 2>&1; then
         tail -15 "$LOGS/decompile.log"; die "the decompilation failed (Ghidra 12.1.4 and a JDK 21 come from scripts/vot2g/deps.sh)"
     fi
+    if [[ $VOT2G_DRY_RUN != 1 ]]; then
+        # Every target must decompile, with functions in it; else move the index aside so the next run retries.
+        gidx="$VOT2G_REPO/build/ghidra/INDEX.txt"
+        gfail="$(sed -n 's/^Targets failed: *//p' "$gidx" 2>/dev/null)"; gfuncs="$(sed -n 's/^Total functions: *//p' "$gidx" 2>/dev/null)"
+        if [[ $gfail != 0 || ${gfuncs:-0} -le 0 ]]; then
+            grep -F '[FAIL' "$gidx" 2>/dev/null | head -5
+            mv -f "$gidx" "$gidx.incomplete" 2>/dev/null
+            die "the decompilation is incomplete (${gfail:-?} targets failed, ${gfuncs:-0} functions; log: $LOGS/decompile.log)"
+        fi
+    fi
     [[ $VOT2G_DRY_RUN == 1 ]] || tail -1 "$LOGS/decompile.log" | sed 's/^/    /'
 fi
 if [[ -f "$VOT2G_REPO/analysis/emu/voiced.c" ]]; then
@@ -144,7 +156,12 @@ else
             tail -15 "$LOGS/decompile_voiced.log"; rm -f "${VOT2G_VOICED_C:?}"
             die "Ghidra could not decompile voiced (Ghidra 12.1.4 and a JDK 21 come from scripts/vot2g/deps.sh)"
         fi
-        ok "voiced decompiled: $(grep -c '^// @addr' "$VOT2G_VOICED_C" 2>/dev/null) functions"
+        nf="$(grep -c '^// @addr' "$VOT2G_VOICED_C" 2>/dev/null)"
+        if [[ $VOT2G_DRY_RUN != 1 && ${nf:-0} -le 0 ]]; then
+            rm -f "${VOT2G_VOICED_C:?}"
+            die "Ghidra decompiled no functions from voiced (log: $LOGS/decompile_voiced.log)"
+        fi
+        ok "voiced decompiled: ${nf:-0} functions"
     fi
 fi
 

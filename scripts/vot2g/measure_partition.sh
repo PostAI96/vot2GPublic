@@ -42,8 +42,10 @@ W="$VOT2G_REPO/build/measure"; mkdir -p "$W"; trap 'rm -rf "${W:?}"' EXIT
 # on, stashing off). Newer Legacy iOS Kit also passes openssh.tar and openssl.tar for iOS 3.
 TARS=("$J/fstab_old.tar" "$W/freeze.tar" "$J/melder.tar" "$J/nostash.tar" "$J/cydiasubstrate5.tar" "$J/sshdeb.tar")
 gzip -dc "$J/freeze.tar.gz" > "$W/freeze.tar" || die "cannot unpack $J/freeze.tar.gz"
-if sed -n '/^ipsw_prepare_jailbreak() {/,/^}/p' "$LIK/restore.sh" \
-        | grep -qF 'JBFiles+=("$jelbrek/sshdeb.tar" "openssh.tar" "openssl.tar")'; then
+# (Read the function first and search it after: with pipefail, "sed | grep -q" can fail when grep
+# stops at the first match and sed is killed while still writing.)
+jbfunc="$(sed -n '/^ipsw_prepare_jailbreak() {/,/^}/p' "$LIK/restore.sh")"
+if grep -qF 'JBFiles+=("$jelbrek/sshdeb.tar" "openssh.tar" "openssl.tar")' <<< "$jbfunc"; then
     gzip -dc "$J/openssh.tar.gz" > "$W/openssh.tar"; gzip -dc "$J/openssl.tar.gz" > "$W/openssl.tar"
     TARS+=("$W/openssh.tar" "$W/openssl.tar")
 fi

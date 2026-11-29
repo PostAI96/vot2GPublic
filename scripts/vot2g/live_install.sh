@@ -56,8 +56,10 @@ NEED_KB=$(( $(size_of "$TAR") / 1024 + 20480 ))
 
 step "1. Checking the phone at $HOST port $PORT"
 if [[ $VOT2G_DRY_RUN != 1 ]]; then
-    ph 'uname -a' | grep -q M68AP || die "this is not an iPhone 2G (M68AP), or SSH to $HOST:$PORT failed (is iproxy running?)"
-    ph 'grep -A1 ProductBuildVersion /System/Library/CoreServices/SystemVersion.plist' | grep -q 7E18 \
+    uname_out="$(ph 'uname -a')"
+    grep -q M68AP <<< "$uname_out" || die "this is not an iPhone 2G (M68AP), or SSH to $HOST:$PORT failed (is iproxy running?)"
+    build_out="$(ph 'grep -A1 ProductBuildVersion /System/Library/CoreServices/SystemVersion.plist')"
+    grep -q 7E18 <<< "$build_out" \
         || die "the phone is not on iPhone OS 3.1.3 (7E18)"
     ph 'command -v tar >/dev/null' || die "no tar on the phone (was it jailbroken with Legacy iOS Kit?)"
     ok "iPhone 2G on 3.1.3 with tar"

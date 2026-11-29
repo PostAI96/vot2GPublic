@@ -20,7 +20,7 @@ VOT2G is an independent project. It is not affiliated with, authorized by or end
 
 - **An original iPhone (iPhone1,1)** on iPhone OS 3.1.3, or one you are willing to restore to 3.1.3. It is the only supported device today.
 - **A Mac or a Linux computer** (x86_64 or arm64). On Windows, use a WSL Ubuntu and run everything inside it.
-- **Building currently needs a Mac** (see "Build from source only" below). On Linux and WSL, every other step works, but the build step stops with an explanation until Linux build support is added.
+- **Building works on both.** On a Mac it uses Apple's command line tools. On Linux and WSL, the bootstrap first builds cctools-port, the open-source port of Apple's linker and tools, which takes a few minutes the first time (see "Build from source only" below).
 - **About 6 GB of free disk space.**
 - **An internet connection.** The bootstrap downloads Apple's firmware from Apple's own servers, plus Legacy iOS Kit, Ghidra and the other tools.
 
@@ -53,7 +53,7 @@ When it finishes, connect the iPhone and choose one of the two install routes be
 
 ## What bootstrap.sh does
 
-1. **Dependencies** (`scripts/vot2g/deps.sh`). It looks for your package manager: Homebrew on macOS, or apt, dnf, pacman or zypper on Linux. If it finds none, it installs Homebrew first. Then it installs git, curl, Python 3 with a private environment (`.venv-vot2g`, with capstone and lief), LLVM, a JDK 21 and Ghidra 12.1.4. On a Mac it needs Apple's command line tools, and starts their installer if they are missing. `--skip-deps` leaves your system alone.
+1. **Dependencies** (`scripts/vot2g/deps.sh`). It looks for your package manager: Homebrew on macOS, or apt, dnf, pacman or zypper on Linux. If it finds none, it installs Homebrew first. Then it installs git, curl, Python 3 with a private environment (`.venv-vot2g`, with capstone and lief), LLVM, a JDK 21 and Ghidra 12.1.4. On a Mac it needs Apple's command line tools, and starts their installer if they are missing. On Linux it also installs the compilers and libraries cctools-port needs, and builds cctools-port into `build/tools/` (`scripts/vot2g/build_cctools.sh`). Ghidra's release has its native decompiler only for x86_64 Linux and Windows, so on arm64 Linux, and on a Mac without Homebrew's ghidra, it builds that decompiler with Ghidra's own Gradle script (about a minute or three). `--skip-deps` leaves your system alone.
 2. **Legacy iOS Kit.** It clones the latest Legacy iOS Kit into `Legacy-iOS-Kit/`, or updates an existing clone. Then it adds the VOT2G hooks to Legacy iOS Kit's `restore.sh` (`scripts/vot2g/patch_restore.py`). The hooks are a handful of tagged lines that load `scripts/vot2g/restore_hooks.sh`. The patch checks every place it touches, and stops with a clear message if Legacy iOS Kit has changed, rather than guessing.
 3. **Firmware** (`scripts/vot2g/firmware.sh`). It downloads Apple's iPhone 3GS and original iPhone 3.1.3 IPSWs from Apple's servers and checks their SHA-1. Or you can give it your own copies with `--ipsw-3gs` and `--ipsw-2g`. It fetches the published root filesystem keys from Legacy iOS Kit's keys repository, decrypts the root filesystems with Legacy iOS Kit's `dmg` tool, and extracts the VoiceOver parts with its `hfsplus` tool. It needs no mounting and no administrator rights, and works the same on macOS and Linux.
 4. **Binaries** (`scripts/vot2g/build_all.sh`). It builds every VOT2G binary from `src/`. First it makes the build inputs that come from your firmware: the original iPhone's link stubs, the 3GS class headers the parity checks compare against, and Ghidra's decompilation of the 3GS binaries. Then it builds everything, translates the 3GS speech daemon `voiced` to ARMv6, and runs the parity checks. Finally it records a build stamp. The payload step refuses any binary the stamp does not list.
@@ -168,9 +168,11 @@ Building needs:
 
 - clang that can target ARMv6 iPhone OS;
 - a linker that still links ARMv6;
-- Apple's otool, lipo, nm and plutil for the parity checks.
+- otool, lipo and nm that read Mach-O files, and plutil, for the parity checks.
 
-On a Mac, Apple's command line tools provide all of these (`xcode-select --install`). Xcode 27's own linker no longer links ARMv6, but the `ld-classic` in the command line tools still does, and the build finds it. Linux would need cctools-port's ld64 and tools. The bootstrap does not set those up yet, so on Linux and WSL it stops at the build step and explains why.
+On a Mac, Apple's command line tools provide all of these (`xcode-select --install`). Xcode 27's own linker no longer links ARMv6, but the `ld-classic` in the command line tools still does, and the build finds it.
+
+On Linux and WSL, x86_64 or arm64, your distribution's clang compiles. `scripts/vot2g/build_cctools.sh` builds the rest from pinned sources, with no administrator rights, into `build/tools/cctools`: cctools-port (Apple's cctools and ld64 957.1, which still links ARMv6), with Apple's libtapi and libdispatch. `scripts/vot2g/plutil.py` stands in for plutil. `scripts/vot2g/deps.sh` installs what that build needs and runs it, with apt, dnf, pacman or zypper. Tested so far: Ubuntu 24.04 on arm64, and on x86_64 under emulation.
 
 ## Checks you can run without a phone
 
@@ -180,13 +182,13 @@ On a Mac, Apple's command line tools provide all of these (`xcode-select --insta
 
 ## Troubleshooting
 
-- **"cannot build VOT2G here".** You are on Linux or WSL, or your Mac has no linker that still links ARMv6. On a Mac, run `xcode-select --install` and try again. On Linux, build on a Mac for now.
+- **"cannot build VOT2G here".** No linker that still links ARMv6 was found. On a Mac, run `xcode-select --install` and try again. On Linux or WSL, run `scripts/vot2g/build_cctools.sh` (deps.sh normally runs it), and if it fails, read `build/bootstrap/cctools-*.log`.
 - **The patch says Legacy iOS Kit's restore.sh has changed.** Legacy iOS Kit moved on and the hooks no longer fit. Run the bootstrap with `--no-update-lik` to keep the checkout you have, and report the message.
 - **Legacy iOS Kit updated itself and `--vot2g` seems to do nothing.** Legacy iOS Kit updates itself with `git reset --hard`, which removes the hooks. Always start restores with `scripts/vot2g/run_restore.sh`, which puts them back first.
 - **The size check refuses the payload.** The payload plus Legacy iOS Kit's tars would pass the 512 MiB first-grow limit. Rebuild with fewer voices (`--tts en-US,fr-FR`, for example) or `--english-only`.
 - **A download stopped part-way.** Run the bootstrap again; downloads resume. If an IPSW's SHA-1 does not match, delete it and run again.
 - **"could not get the root filesystem key".** Legacy iOS Kit's keys repository could not be reached. Check your connection and run again.
-- **Ghidra or Java errors in the build.** The build needs Ghidra 12.1.4 and a JDK 21, which `scripts/vot2g/deps.sh` installs. If you manage them yourself, set `GHIDRA_HEADLESS` to Ghidra's `support/analyzeHeadless` and `JAVA_HOME` to the JDK.
+- **Ghidra or Java errors in the build.** The build needs Ghidra 12.1.4 and a JDK 21, which `scripts/vot2g/deps.sh` installs. If you manage them yourself, set `GHIDRA_HEADLESS` to Ghidra's `support/analyzeHeadless` and `JAVA_HOME` to the JDK. If it says Ghidra has no native decompiler for your computer, run `scripts/vot2g/deps.sh` again, or run `./gradlew buildNatives` in Ghidra's `support/gradle` folder. If it says the decompilation is incomplete, the full Ghidra output of each failed binary is in `tmp_rootfs/ghidra_failed/`.
 - **"no Python with capstone and lief".** Translating `voiced` needs them. Run `scripts/vot2g/deps.sh`, or set `VOT2G_PYTHON` to a Python that has both.
 - **The phone is stuck or will not boot.** Put it in DFU mode and restore it with Legacy iOS Kit; it handles the original iPhone well. See Legacy iOS Kit's [Troubleshooting](https://github.com/LukeZGD/Legacy-iOS-Kit/wiki/Troubleshooting) page.
 - **The full logs.** Every step writes to `build/bootstrap/`.
@@ -225,7 +227,7 @@ The steps are written down in `scripts/vot2g/components/touchtyping.sh`. Each op
 
 ### Also planned
 
-- building on Linux (cctools-port's ld64);
+- testing the Linux build on WSL and on more distributions (so far Ubuntu 24.04 on arm64, and on x86_64 under emulation);
 - testing every voice on real hardware;
 - a live installer that has been tried on a phone.
 

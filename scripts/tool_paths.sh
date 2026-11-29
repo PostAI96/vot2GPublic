@@ -4,10 +4,15 @@
 # hard-coded. Sourced, not run. Anything already set in the environment wins:
 #   VO2G_ROOT     the repo checkout (default: the folder above scripts/)
 #   CLANG         clang that targets armv6-apple-ios: Homebrew's llvm, else Apple's (xcrun), else PATH
-#   LD_CLASSIC    an ld64 that links armv6: ld-classic from Xcode or the command line tools, else ld64
+#   LD_CLASSIC    an ld64 that links armv6: ld-classic from Xcode or the command line tools on macOS;
+#                 on Linux cctools-port's (scripts/vot2g/build_cctools.sh), or any arm*-apple-darwin*-ld
+#   HFSPLUS       Legacy iOS Kit's hfsplus (reads the firmware images without mounting them)
 #   LLVM_OBJDUMP  next to CLANG, else Homebrew's llvm, else Apple's, else PATH
 #   LDID          the repo's bin/, else the bootstrap's Legacy-iOS-Kit/bin/, else PATH
 # A tool that is not found stays as its bare name, so the error names it.
+# On Linux, cctools-port's unprefixed links (ld64, otool, lipo, nm) and the plutil stand-in in
+# $VOT2G_TOOLS/cctools/vot2g-bin go first on PATH, so the scripts' bare "otool", "lipo", "nm" and
+# "plutil" are the Mach-O tools, not GNU binutils.
 
 VO2G_ROOT="${VO2G_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 export VO2G_ROOT
@@ -19,10 +24,16 @@ _vot2g_first_exe() {
     done
     return 1
 }
-_vot2g_plat_bins() { # <dir holding Legacy iOS Kit's bin/>
+VOT2G_TOOLS="${VOT2G_TOOLS:-$VO2G_ROOT/build/tools}"
+if [[ "$(uname -s)" != Darwin && -d "$VOT2G_TOOLS/cctools/vot2g-bin" && ":$PATH:" != *":$VOT2G_TOOLS/cctools/vot2g-bin:"* ]]; then
+    PATH="$VOT2G_TOOLS/cctools/vot2g-bin:$VOT2G_TOOLS/cctools/bin:$PATH"
+    export PATH
+fi
+_vot2g_plat_bins() { # <dir holding Legacy iOS Kit's bin/>: this platform's folder only (the
+    # other platform's binaries are executable files too, but cannot run here)
     local arch
     arch="$(uname -m)"; [[ $arch == aarch64 ]] && arch=arm64
-    printf '%s\n' "$1/bin/macos" "$1/bin/linux/$arch"
+    if [[ "$(uname -s)" == Darwin ]]; then printf '%s\n' "$1/bin/macos"; else printf '%s\n' "$1/bin/linux/$arch"; fi
 }
 
 if [[ -z ${CLANG:-} ]]; then
@@ -33,16 +44,25 @@ fi
 if [[ -z ${LD_CLASSIC:-} ]]; then
     LD_CLASSIC="$(_vot2g_first_exe "$(xcrun --find ld-classic 2>/dev/null)" \
         /Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/ld-classic \
-        /Library/Developer/CommandLineTools/usr/bin/ld-classic "$(command -v ld64 2>/dev/null)")" || LD_CLASSIC=ld-classic
+        /Library/Developer/CommandLineTools/usr/bin/ld-classic "$VOT2G_TOOLS/cctools/bin/arm-apple-darwin11-ld" \
+        "$(command -v ld64 2>/dev/null)" \
+        "$(compgen -c 2>/dev/null | grep -E '^arm(v[0-9a-z]+)?-apple-darwin[0-9.]*-ld$' | sort -u | head -1 | xargs -r command -v 2>/dev/null)")" \
+        || LD_CLASSIC=ld-classic
 fi
 if [[ -z ${LLVM_OBJDUMP:-} ]]; then
     LLVM_OBJDUMP="$(_vot2g_first_exe "$(dirname "$CLANG")/llvm-objdump" /opt/homebrew/opt/llvm/bin/llvm-objdump \
         /usr/local/opt/llvm/bin/llvm-objdump /home/linuxbrew/.linuxbrew/opt/llvm/bin/llvm-objdump \
-        "$(xcrun --find llvm-objdump 2>/dev/null)" "$(command -v llvm-objdump 2>/dev/null)")" || LLVM_OBJDUMP=llvm-objdump
+        "$(xcrun --find llvm-objdump 2>/dev/null)" "$(command -v llvm-objdump 2>/dev/null)" \
+        "$(ls /usr/bin/llvm-objdump-* 2>/dev/null | sort -V | tail -1)")" || LLVM_OBJDUMP=llvm-objdump
 fi
 if [[ -z ${LDID:-} ]]; then
     # shellcheck disable=SC2046
     LDID="$(_vot2g_first_exe $(for d in $(_vot2g_plat_bins "$VO2G_ROOT") $(_vot2g_plat_bins "$VO2G_ROOT/Legacy-iOS-Kit"); do echo "$d/ldid"; done) \
         "$(command -v ldid 2>/dev/null)")" || LDID=ldid
 fi
-export CLANG LD_CLASSIC LLVM_OBJDUMP LDID
+if [[ -z ${HFSPLUS:-} ]]; then
+    # shellcheck disable=SC2046
+    HFSPLUS="$(_vot2g_first_exe $(for d in $(_vot2g_plat_bins "$VO2G_ROOT/Legacy-iOS-Kit") $(_vot2g_plat_bins "$VO2G_ROOT"); do echo "$d/hfsplus"; done) \
+        "$(command -v hfsplus 2>/dev/null)")" || HFSPLUS=""
+fi
+export CLANG LD_CLASSIC LLVM_OBJDUMP LDID HFSPLUS VOT2G_TOOLS

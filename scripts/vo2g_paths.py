@@ -28,16 +28,17 @@ def _xcrun(tool):
 def llvm_objdump():
     if os.environ.get("LLVM_OBJDUMP"):
         return os.environ["LLVM_OBJDUMP"]
+    import glob
+    versioned = sorted(glob.glob("/usr/bin/llvm-objdump-*"), key=lambda p: [int(x) for x in p.rsplit("-", 1)[1].split(".") if x.isdigit()])
     return _first(["/opt/homebrew/opt/llvm/bin/llvm-objdump", "/usr/local/opt/llvm/bin/llvm-objdump",
                    "/home/linuxbrew/.linuxbrew/opt/llvm/bin/llvm-objdump", _xcrun("llvm-objdump"),
-                   shutil.which("llvm-objdump")], "llvm-objdump")
+                   shutil.which("llvm-objdump")] + versioned[-1:], "llvm-objdump")
 
 
 def ldid():
     if os.environ.get("LDID"):
         return os.environ["LDID"]
     arch = platform.machine().replace("aarch64", "arm64")
-    cands = []
-    for base in (ROOT, os.path.join(ROOT, "Legacy-iOS-Kit")):
-        cands += [os.path.join(base, "bin", "macos", "ldid"), os.path.join(base, "bin", "linux", arch, "ldid")]
+    plat = ["macos"] if platform.system() == "Darwin" else ["linux", arch]   # this platform's binaries only
+    cands = [os.path.join(base, "bin", *plat, "ldid") for base in (ROOT, os.path.join(ROOT, "Legacy-iOS-Kit"))]
     return _first(cands + [shutil.which("ldid")], "ldid")

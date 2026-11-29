@@ -110,7 +110,8 @@ decrypt_rootfs() {
     run "$DMG" extract "$enc" "$out" -k "$key" > /dev/null || die "Legacy iOS Kit's dmg could not decrypt the $label root filesystem (wrong key in firmware.conf?)"
     run rm -f "${enc:?}"
     if [[ $VOT2G_DRY_RUN != 1 ]]; then
-        "$HFS" "$out" ls / > /dev/null 2>&1 && "$HFS" "$out" ls /System/Library | grep -q CoreServices \
+        listing="$("$HFS" "$out" ls /System/Library 2>/dev/null)"   # not piped: see measure_partition.sh
+        "$HFS" "$out" ls / > /dev/null 2>&1 && grep -q CoreServices <<< "$listing" \
             || die "the decrypted $label image does not read as an HFS+ root filesystem"
         sha1_tag "$ipsw" > "$out.source-sha1"
         ok "$label root filesystem: $out ($(size_of "$out") bytes)"
