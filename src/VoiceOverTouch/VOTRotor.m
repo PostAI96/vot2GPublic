@@ -31,6 +31,13 @@
     if ([element doesHaveTraits:kAXTextOperationsAvailableTrait] || [element doesHaveTraits:kAXKeyboardKeyTrait]) {
         mask |= kVOTRotorTypeTextOperation;
     }
+#if VOT2G_TYPING_MODES
+    /* Touch Typing: the typing-mode item, on a keyboard key or on an element with a text cursor, as
+     * in the iPad's 3.2 vot. It is never preselected. */
+    if ([element doesHaveTraits:kAXKeyboardKeyTrait] || [element doesHaveTraits:kAXHasTextCursorTrait]) {
+        mask |= kVOTRotorTypeTypingMode;
+    }
+#endif
     BOOL web = [element doesHaveTraits:kAXWebContentTrait];
     BOOL map = [element doesHaveTraits:kAXMapTrait];
     if (map || web) {
@@ -74,7 +81,7 @@
         }
     }
     unsigned int bit;
-    for (bit = 0; bit != 13; bit++) {
+    for (bit = 0; bit != kVOTRotorTypeBitCount; bit++) {
         if ((1u << bit) & _currentRotorMask) {
             _currentRotorType = 1u << bit;
             [configuration setPreference:[NSNumber numberWithInteger:_currentRotorType] forKey:_typeKey];
@@ -100,6 +107,9 @@
         case kVOTRotorTypeStaticText:     key = @"search.rotor.statictext"; break;
         case kVOTRotorTypeTextOperation:  key = @"search.rotor.text.operation"; break;
         case kVOTRotorTypeZoom:           key = @"search.rotor.zoom"; break;
+#if VOT2G_TYPING_MODES
+        case kVOTRotorTypeTypingMode:     key = @"search.rotor.typing.mode"; break;
+#endif
         default: return;
     }
     NSString *string = VOTLocalizedStringForOptionalKey(kVOTLocalizedStringsTable, key, nil);
@@ -127,7 +137,7 @@
         }
     }
     *wrapped = YES;
-    for (bit = 12; ; bit--) {
+    for (bit = kVOTRotorTypeBitCount - 1; ; bit--) {
         if ((1u << bit) & _currentRotorMask) {
             _currentRotorType = 1u << bit;
             [[VOTConfiguration rootConfiguration] setPreference:[NSNumber numberWithInteger:_currentRotorType] forKey:_typeKey];
@@ -145,7 +155,7 @@
     int bit = (int)(long long)log2((double)_currentRotorType);
     for (;;) {
         bit++;
-        if (bit > 12) {
+        if (bit > kVOTRotorTypeBitCount - 1) {
             break;
         }
         if ((1u << bit) & _currentRotorMask) {
@@ -155,7 +165,7 @@
         }
     }
     *wrapped = YES;
-    for (bit = 0; bit != 13; bit++) {
+    for (bit = 0; bit != kVOTRotorTypeBitCount; bit++) {
         if ((1u << bit) & _currentRotorMask) {
             _currentRotorType = 1u << bit;
             [[VOTConfiguration rootConfiguration] setPreference:[NSNumber numberWithInteger:_currentRotorType] forKey:_typeKey];

@@ -5,6 +5,12 @@
 # With Stephen's 3GS vot present (vot/3gs_3.1.3): ObjC metadata vs the original binary, exports vs its
 # export trie (only unported classes and crt1 globals may be missing, nothing extra), and every
 # __cfstring a 3GS vot string apart from the flag-gated "VOT2G: " debug trace.
+# VOT2G_TOUCH_TYPING=1 and/or VOT2G_DIRECT_TOUCH_TYPING=1 (the optional typing modes): the 3GS
+# reference also gets what scripts/m5/touchtyping_allow.txt lists, taken from the iPad's 3.2 vot
+# (vot/ipad_3.2, from scripts/vot2g/firmware.sh --ipad; VOT2G_TOUCH_TYPING_REF overrides) when it is
+# here, which must then still match the committed snapshot scripts/m5/touchtyping_allow_resolved.txt;
+# without the iPad firmware, from that snapshot. Nothing else may differ. The host test of the
+# typing-mode decisions (scripts/m5/test_touchtyping.sh) runs too.
 # Ends with "=== vot static checks: hard failures = N" and exits N.
 set -uo pipefail
 
@@ -16,6 +22,16 @@ BIN="$ROOT/stage/rootfs/System/Library/CoreServices/VoiceOverTouch.app/vot"
 REF="$ROOT/vot/3gs_3.1.3/System/Library/CoreServices/VoiceOverTouch.app/vot"
 HDR="$ROOT/analysis/headers_3gs/vot.h"
 FAILS=0
+TT=0
+[[ ${VOT2G_TOUCH_TYPING:-0} == 1 || ${VOT2G_DIRECT_TOUCH_TYPING:-0} == 1 ]] && TT=1
+TT_MODES="standard"
+[[ ${VOT2G_TOUCH_TYPING:-0} == 1 ]] && TT_MODES+=" touch"
+[[ ${VOT2G_DIRECT_TOUCH_TYPING:-0} == 1 ]] && TT_MODES+=" direct"
+TT_ALLOW="$ROOT/scripts/m5/touchtyping_allow.txt"
+TT_SNAPSHOT="$ROOT/scripts/m5/touchtyping_allow_resolved.txt"
+TT_SRC="${VOT2G_TOUCH_TYPING_REF:-$ROOT/vot/ipad_3.2/System/Library/CoreServices/VoiceOverTouch.app/vot}"
+ALLOW_ARGS=()
+TT_PY_ALLOW=""; TT_PY_SRC=""
 
 # Classes and categories that must match the 3GS exactly (M4's plus what M5 has finished).
 DONE="VOTMain,VOTOutputRequest,VOTOutputAction,VOTOutputComponent,VOTOutputManager,VOTOutputRequestRunner,VOTConfiguration,VOTOutputTextComponent,VOTSound,VOTEvent,VOTOutputSoundComponent,VOTOutputSpeechComponent,VOTSpringBoardConnection,VOTDisplayManager,VOTGestureFactory,VOTWorkspace,VOTGestureEvent,VOTElementManager,VOTRotor,VOTCommandHelper,VOTScrubberMarker,VOTScrubber,VOTScrubberManager,VOTTesterHelper,NSValue(VOTSortAdditions),NSString(VOTStringExtras),NSObject(VOTScrubberDelegateCategory)"
@@ -29,6 +45,31 @@ VOT_LIBS="VoiceServices AudioToolbox Foundation CoreFoundation libobjc.A.dylib G
 
 echo "=== vot"
 if [[ ! -f "$BIN" ]]; then echo "FAIL vot: $BIN missing"; echo "=== vot static checks: hard failures = 1"; exit 1; fi
+if [[ $TT == 1 ]]; then
+  echo "INFO vot: typing-mode build (modes: $TT_MODES): the 3GS reference plus scripts/m5/touchtyping_allow.txt, as the iPad's 3.2 vot has it"
+  if [[ -f $TT_SRC ]]; then
+    ALLOW_ARGS=(--allow "$TT_ALLOW" --allow-source "$TT_SRC"); TT_PY_ALLOW="$TT_ALLOW"; TT_PY_SRC="$TT_SRC"
+    if cmp -s <(python3 "$ROOT/scripts/m5/touchtyping_allow.py" --snapshot "$TT_ALLOW" "$TT_SRC") "$TT_SNAPSHOT"; then
+      echo "PASS vot: the allow-list snapshot matches the iPad's 3.2 vot"
+    else
+      echo "FAIL vot: scripts/m5/touchtyping_allow_resolved.txt no longer matches the iPad's 3.2 vot (renew it with touchtyping_allow.py --snapshot)"; FAILS=$((FAILS+1))
+    fi
+  elif [[ -f $TT_SNAPSHOT ]]; then
+    echo "INFO vot: no iPad 3.2 vot here; the allow-list is taken from the committed snapshot touchtyping_allow_resolved.txt"
+    ALLOW_ARGS=(--allow "$TT_ALLOW" --allow-source "$TT_SNAPSHOT"); TT_PY_ALLOW="$TT_ALLOW"; TT_PY_SRC="$TT_SNAPSHOT"
+  else
+    echo "FAIL vot: typing-mode build, but neither the iPad's 3.2 vot ($TT_SRC) nor the snapshot is here"; FAILS=$((FAILS+1))
+  fi
+  # The modes this vot says it has (kVOT2GTypingModesBuilt) must be the ones asked for.
+  got_modes="$(strings -a "$BIN" | sed -n 's/^VOT2G typing modes: //p' | head -1)"
+  if [[ $got_modes == "$TT_MODES" ]]; then
+    echo "PASS vot: typing modes built in: $got_modes"
+  else
+    echo "FAIL vot: typing modes built in '$got_modes', asked for '$TT_MODES'"; FAILS=$((FAILS+1))
+  fi
+elif strings -a "$BIN" | grep -q '^VOT2G typing modes:'; then
+  echo "FAIL vot: built with typing modes, but neither VOT2G_TOUCH_TYPING nor VOT2G_DIRECT_TOUCH_TYPING is set"; FAILS=$((FAILS+1))
+fi
 ls -l "$BIN" | awk '{print "size " $5 " bytes"}'
 lipo -info "$BIN"
 otool -hv "$BIN" | tail -1
@@ -78,21 +119,29 @@ PY
 [[ "$PARTIAL_NOW" == "-" ]] && PARTIAL_NOW=""
 echo "INFO vot: checked exactly: $(echo "$CLASSES" | tr ',' '\n' | grep -cv "^\($(echo "$PARTIAL_NOW" | sed 's/,/\\|/g')\)$") classes/categories; partial: ${PARTIAL_NOW:-none}; not ported: $NOT_YET"
 
-python3 "$ROOT/scripts/m3_parity.py" --label vot --headers "$HDR" --classes "$CLASSES" --partial-classes "$PARTIAL_NOW" "$BIN" \
+python3 "$ROOT/scripts/m3_parity.py" --label vot --headers "$HDR" --classes "$CLASSES" --partial-classes "$PARTIAL_NOW" \
+  ${ALLOW_ARGS[@]+"${ALLOW_ARGS[@]}"} "$BIN" \
   || FAILS=$((FAILS+1))
 if [[ -f "$REF" ]]; then
-  REFOUT="$(python3 "$ROOT/scripts/m3_parity.py" --label vot --reference "$REF" --classes "$CLASSES" --partial-classes "$PARTIAL_NOW" "$BIN" \
+  REFOUT="$(python3 "$ROOT/scripts/m3_parity.py" --label vot --reference "$REF" --classes "$CLASSES" --partial-classes "$PARTIAL_NOW" \
+    ${ALLOW_ARGS[@]+"${ALLOW_ARGS[@]}"} "$BIN" \
     | grep -v "__cfstring\|exports:\|hard failures")"
   echo "$REFOUT"
   echo "$REFOUT" | grep -q "^FAIL" && FAILS=$((FAILS+1))
   # Exports: the 3GS vot's export trie lists every class and C global (its symbol table is stripped).
   # Ours must be a subset; what is missing must belong to a class not ported yet, or be a crt1 global.
-  python3 - "$ROOT" "$BIN" "$REF" "$NOT_YET" <<'PY' || FAILS=$((FAILS+1))
+  python3 - "$ROOT" "$BIN" "$REF" "$NOT_YET" "$TT_PY_ALLOW" "$TT_PY_SRC" <<'PY' || FAILS=$((FAILS+1))
 import sys
 sys.path.insert(0, sys.argv[1] + "/scripts")
 from macho_objc_dump import MachOImage
 with MachOImage(sys.argv[2]) as ours, MachOImage(sys.argv[3]) as ref:
     o, r = ours.all_exported_symbols(), ref.all_exported_symbols()
+tt = set()
+if sys.argv[5]:   # Touch Typing build: its allowed exports count as 3GS ones
+    sys.path.insert(0, sys.argv[1] + "/scripts/m5")
+    import touchtyping_allow
+    tt = touchtyping_allow.resolve(touchtyping_allow.load(sys.argv[5]), sys.argv[6])[0]["exports"]
+    r = r | tt
 later_classes = tuple(c for c in sys.argv[4].split(",") if c not in ("-", "") and "(" not in c)
 crt1 = {"_NXArgc", "_NXArgv", "___progname", "_environ", "start"}
 def is_later(sym):
@@ -106,29 +155,48 @@ if extra or other:
     print(f"FAIL vot exports: not in the 3GS vot={extra} missing (not an unported class, not crt1)={other}")
     sys.exit(1)
 print(f"PASS vot: {len(o & r)}/{len(r)} 3GS EXPORTS PRESENT, 0 extra (not ported yet: {len(later)} symbols of "
-      f"{len(later_classes)} classes; crt1 globals our sdk/crt1.S does not define: {startup}; our entry point is _start)")
+      f"{len(later_classes)} classes; crt1 globals our sdk/crt1.S does not define: {startup}; our entry point is _start)"
+      + (f"; +{len(tt)} Touch Typing exports of the iPad's 3.2 vot" if tt else ""))
 PY
   # Every CFString must be a 3GS vot CFString, except the flag-gated VOT2G debug trace.
-  python3 - "$ROOT" "$BIN" "$REF" <<'PY' || FAILS=$((FAILS+1))
+  python3 - "$ROOT" "$BIN" "$REF" "$TT_PY_ALLOW" "$TT_PY_SRC" <<'PY' || FAILS=$((FAILS+1))
 import sys
 sys.path.insert(0, sys.argv[1] + "/scripts")
 from macho_objc_dump import MachOImage
 from m3_parity import cfstrings
 with MachOImage(sys.argv[2]) as ours, MachOImage(sys.argv[3]) as ref:
     o, r = cfstrings(ours), cfstrings(ref)
+tt = set()
+if sys.argv[4]:   # Touch Typing build: its allowed CFStrings (each one of the iPad's 3.2 vot)
+    sys.path.insert(0, sys.argv[1] + "/scripts/m5")
+    import touchtyping_allow
+    tt = touchtyping_allow.resolve(touchtyping_allow.load(sys.argv[4]), sys.argv[5])[0]["cfstrings"]
+    missing_tt = sorted(tt - o)
+    if missing_tt:
+        print(f"FAIL vot __cfstring: Touch Typing build without its CFStrings {missing_tt}")
+        sys.exit(1)
+    r = r | tt
 allowed = {x for x in o if x[0].startswith("VOT2G: ")}   # the flag-gated VOT2G debug trace
 extra = sorted(o - r - allowed)
 if extra:
     print(f"FAIL vot __cfstring: {len(o)} strings, not in the 3GS vot: {extra}")
     sys.exit(1)
 print(f"PASS vot: {len(o - allowed)}/{len(o - allowed)} CFSTRINGS ARE 3GS vot STRINGS (byte for byte; "
-      f"+{len(allowed)} flag-gated 'VOT2G: ' debug trace strings; the 3GS vot has {len(r)}, "
-      f"{len(r - o)} of them not used yet)")
+      f"+{len(allowed)} flag-gated 'VOT2G: ' debug trace strings; the 3GS vot has {len(r - tt)}, "
+      f"{len(r - o)} of them not used yet)"
+      + (f"; +{len(tt)} Touch Typing strings of the iPad's 3.2 vot" if tt else ""))
 PY
 else
   echo "INFO vot: 3GS vot not present here; export/library parity vs the original skipped"
 fi
 python3 "$ROOT/scripts/arm_insn_check.py" "$BIN" || FAILS=$((FAILS+1))
+if [[ $TT == 1 ]]; then
+  # The Touch Typing decisions, on this machine (no phone needed).
+  TTOUT="$(bash "$ROOT/scripts/m5/test_touchtyping.sh" 2>&1)"; ttrc=$?
+  echo "$TTOUT" | grep -E '^(FAIL|test_touchtyping)' | sed 's/^/  /'
+  if [[ $ttrc == 0 ]]; then echo "PASS vot: Touch Typing host test ($(echo "$TTOUT" | grep -c '^PASS') checks)"
+  else echo "FAIL vot: Touch Typing host test (exit $ttrc)"; FAILS=$((FAILS+1)); fi
+fi
 
 echo "=== vot static checks: hard failures = $FAILS"
 exit $FAILS

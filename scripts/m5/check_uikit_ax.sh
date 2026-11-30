@@ -141,6 +141,14 @@ def imports(path):
 oi, ri = imports(ours_path), imports(ref_path)
 OURS_EXTRA = {"_access", "_open", "_write", "_close", "_fchmod", "_getpid", "_getprogname", "_snprintf",
               "_NSStringFromClass", "_CGPointZero"}
+# VOT2G crash fix (a deliberate deviation, -[UITableViewSectionElement accessibilityChildren]): its
+# @try/@catch brings Objective-C exception handling, the same imports SpringBoard.axbundle's @try uses.
+CRASH_FIX_EXTRA = {"_OBJC_EHTYPE_$_NSException", "__Unwind_SjLj_Register", "__Unwind_SjLj_Resume",
+                   "__Unwind_SjLj_Unregister", "___objc_personality_v0", "_objc_begin_catch", "_objc_end_catch"}
+if oi & CRASH_FIX_EXTRA:
+    print(f"INFO uikit_ax imports: {len(oi & CRASH_FIX_EXTRA)} for the VOT2G crash fix's @try/@catch "
+          f"(deliberate deviation from the 3GS): {' '.join(sorted(oi & CRASH_FIX_EXTRA))}")
+OURS_EXTRA |= CRASH_FIX_EXTRA
 if (oi - ri - OURS_EXTRA) or (ri - oi - {"__objc_empty_vtable"}):
     print(f"FAIL uikit_ax imports: ours-only={sorted(oi - ri - OURS_EXTRA)} 3GS-only={sorted(ri - oi - {'__objc_empty_vtable'})}")
     fails += 1
@@ -287,6 +295,8 @@ EXPECTED = {
     "-[UIKeyboardLayoutStarAccessibility(SafeCategory) handleHandEvent:]": "shared static helper _UIKAXHandleHandEvent",
     "-[UITableViewAccessibility(Accessibility) dealloc]": "VOT2G: also removes the status-bar orientation observer",
     "-[WebPDFViewAccessibility(SafeCategory) _accessibilityPages]": "static helper _isCJK factored out (calls uscript_getScript)",
+    "-[UITableViewSectionElement accessibilityChildren]": "VOT2G crash fix, deviates from the 3GS on purpose: checks the "
+        "section against numberOfSections and catches exceptions (SpringBoard's Spotlight table, 2026-11-29)",
 }
 ours, ref = signatures(ours_path), signatures(ref_path)
 nchk, unexpected, expected_seen = 0, [], []

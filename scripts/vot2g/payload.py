@@ -26,6 +26,17 @@ Filters (default: every language):
   --tts   all|en-US,fr-FR,...      TTSResources voice folders kept (common/ and en-US/ always:
                                     VoiceServices falls back to en-US)
   --english-only                   shorthand for --lproj English --tts en-US
+  --direct-touch-typing auto|yes|no  Direct Touch Typing (default auto: on when the staged vot was
+                                    built with VOT2G_DIRECT_TOUCH_TYPING=1): its name, in English, in
+                                    every table; alone, it needs no iPad firmware (without one the
+                                    rotor item and Standard typing get VOT2G's English words)
+  --touch-typing auto|yes|no       Touch Typing (default auto: on when the staged vot was built with
+                                    VOT2G_TOUCH_TYPING=1). On, each VoiceOverTouch.app/<lang>.lproj/
+                                    VOTLocalizedStrings.strings gets the three typing-mode strings
+                                    from the user's own iPad firmware (--ipad DIR, default
+                                    vot/ipad_3.2, made by firmware.sh --ipad): that language's
+                                    translation where the iPad has one, else the iPad's English;
+                                    plus VOT2G's own "Direct Touch Typing" mode name, in English
 
 The tar is written for two consumers: xpwn's hfs_untar (Legacy iOS Kit's ipsw tool, which merges
 it into the custom IPSW's root filesystem) and tar on the phone (a live install). hfs_untar reads
@@ -38,6 +49,7 @@ import hashlib
 import io
 import os
 import plistlib
+import re
 import stat
 import struct
 import sys
@@ -50,6 +62,20 @@ AXB = "System/Library/AccessibilityBundles"
 # 3GS-only hardware bundles VOT2G does not port (no compass, Nike+ or camera stack on the 2G).
 SKIP_AXBUNDLES = {"Compass", "Nike", "VictoriaSettings", "SportsTrainerFramework"}
 M68AP = "System/Library/CoreServices/SpringBoard.app/M68AP.plist"
+VOT_APP = "System/Library/CoreServices/VoiceOverTouch.app"
+# Touch Typing: the keys of the typing-mode strings (the iPad's 3.2 VOTLocalizedStrings). Their
+# text is never in this repository; tt_strings() reads it from the user's own iPad firmware.
+TT_KEYS = ("TypingModeStandard", "TypingModeTouchTyping", "search.rotor.typing.mode")
+TT_MARKER = b"TypingModeTouchTyping\0"   # in a vot built with VOT2G_TOUCH_TYPING=1
+# Which typing modes a vot has: its C string "VOT2G typing modes: standard[ touch][ direct]".
+TT_MODES_MARKER = re.compile(rb"VOT2G typing modes: ([a-z ]+)\0")
+# VOT2G's own typing mode (not on the iPad): Direct Touch Typing, named as later iOS versions name it
+# (Stephen's wording). No translation is known, so every language gets this English text.
+TT_VOT2G_STRINGS = {"TypingModeDirectTouchTyping": "Direct Touch Typing"}
+# Direct Touch Typing alone needs no iPad firmware: without it, the rotor item and Standard typing are
+# spoken with VOT2G's own English words (with it, the iPad's, translated into its 9 languages).
+TT_DIRECT_KEYS = ("TypingModeStandard", "search.rotor.typing.mode")
+TT_VOT2G_FALLBACK = {"TypingModeStandard": "Standard typing", "search.rotor.typing.mode": "Typing mode"}
 
 
 class Component:
@@ -171,7 +197,57 @@ def patched_m68ap(src):
     return plistlib.dumps(pl, fmt=plistlib.FMT_BINARY)
 
 
-def plan(rootfs, stage_root, lproj_keep, tts_keep, need_rootfs=True):
+def typing_modes_built(stage_root):
+    """The typing modes of the staged vot ({"standard", "touch", "direct"} or a part), None without."""
+    path = os.path.join(stage_root, VOT_APP, "vot")
+    try:
+        with open(path, "rb") as f:
+            data = f.read()
+    except OSError:
+        return None
+    m = TT_MODES_MARKER.search(data)
+    if m:
+        return set(m.group(1).decode().split())
+    return {"standard", "touch"} if TT_MARKER in data else None   # a vot from before the marker
+
+
+def vot_has_touch_typing(stage_root):
+    return typing_modes_built(stage_root) is not None
+
+
+def tt_strings(ipad_app):
+    """{lproj name: {key: text}} for the three typing-mode keys, from the iPad's VoiceOverTouch.app."""
+    out = {}
+    if not os.path.isdir(ipad_app):
+        return out
+    for d in sorted(os.listdir(ipad_app)):
+        f = os.path.join(ipad_app, d, "VOTLocalizedStrings.strings")
+        if d.endswith(".lproj") and os.path.isfile(f):
+            with open(f, "rb") as fh:
+                table = plistlib.load(fh)
+            got = {k: table[k] for k in TT_KEYS if isinstance(table.get(k), str)}
+            if got:
+                out[d[: -len(".lproj")]] = got
+    return out
+
+
+def with_tt_strings(src, lang, tt):
+    """The 3GS VOTLocalizedStrings.strings at src plus the typing-mode strings: lang's own where
+    the iPad translates them, else the English in tt (the iPad's, or VOT2G's for Direct Touch Typing
+    alone), plus tt["_vot2g"] (VOT2G's own strings, the same in every language). An existing entry is
+    never changed. Binary plist, like the original."""
+    with open(src, "rb") as f:
+        table = plistlib.load(f)
+    english = tt["English"]
+    own = tt.get(lang, {})
+    for k in english:
+        table.setdefault(k, own.get(k, english[k]))
+    for k, text in tt.get("_vot2g", {}).items():
+        table.setdefault(k, text)
+    return plistlib.dumps(table, fmt=plistlib.FMT_BINARY)
+
+
+def plan(rootfs, stage_root, lproj_keep, tts_keep, need_rootfs=True, tt=None):
     """Every file of the payload, in no particular order. Raises SystemExit with a clear message
     when a required source is missing."""
     entries, missing = [], []
@@ -221,6 +297,10 @@ def plan(rootfs, stage_root, lproj_keep, tts_keep, need_rootfs=True):
                 if lang is not None and lproj_keep is not None and lang not in lproj_keep:
                     continue
                 if tts is not None and tts_keep is not None and tts not in tts_keep:
+                    continue
+                if tt is not None and comp.path == VOT_APP and lang is not None and fn == "VOTLocalizedStrings.strings":
+                    entries.append(Entry(comp.path + "/" + rel, data=with_tt_strings(src, lang, tt),
+                                         component=comp.path, lang=lang))
                     continue
                 entries.append(Entry(comp.path + "/" + rel, src, component=comp.path, lang=lang, tts=tts))
     if missing and need_rootfs:
@@ -440,6 +520,43 @@ def cmd_list(args):
     print("Multilingual parts: every <Language>.lproj/ inside the folders above, and")
     print("  System/Library/PrivateFrameworks/VoiceServices.framework/TTSResources/<locale>/ (33 voices),")
     print("  TTSResources/common/ and TTSResources/language_fallbacks.plist.")
+    print("With Touch Typing (a vot built with VOT2G_TOUCH_TYPING=1), also, from the iPad1,1 3.2 (7B367) or 3.2.2")
+    print("  (7B500) root filesystem: %s/<Language>.lproj/VOTLocalizedStrings.strings, for the keys %s"
+          % (VOT_APP, ", ".join(TT_KEYS)))
+    print("  plus VOT2G's own %s (English in every language)" % ", ".join(TT_VOT2G_STRINGS))
+
+
+def touch_typing(args):
+    """None when the staged vot has no typing modes, else the strings for with_tt_strings(): the
+    iPad's (Touch Typing needs them; Direct Touch Typing alone uses them when the iPad firmware is
+    here, else VOT2G's English), plus "_vot2g" with Direct Touch Typing's name when it is built."""
+    args.ipad_app = os.path.join(args.ipad or os.path.join(args.root, "vot", "ipad_3.2"), VOT_APP)
+    modes = typing_modes_built(args.stage) or set()
+    for mode, flag, var, want in (("touch", "--touch-typing", "VOT2G_TOUCH_TYPING", args.touch_typing),
+                                  ("direct", "--direct-touch-typing", "VOT2G_DIRECT_TOUCH_TYPING",
+                                   args.direct_touch_typing)):
+        if want == "no" and mode in modes:
+            raise SystemExit("the staged vot was built with %s=1; rebuild without it or use %s yes" % (var, flag))
+        if want == "yes" and mode not in modes:
+            raise SystemExit("%s yes, but the staged vot was built without it: rebuild with %s=1 "
+                             "(scripts/vot2g/components/touchtyping.sh run)" % (flag, var))
+    if not modes:
+        return None
+    ipad = tt_strings(args.ipad_app)
+    if "touch" in modes:
+        if "English" not in ipad or any(k not in ipad["English"] for k in TT_KEYS):
+            raise SystemExit("the staged vot has Touch Typing, but its strings are missing: no English typing-mode strings "
+                             "in %s. Extract the iPad's VoiceOver from your own iPad 3.2 or 3.2.2 IPSW first: "
+                             "scripts/vot2g/firmware.sh --ipad (or --ipsw-ipad FILE)" % args.ipad_app)
+        tt = ipad
+    elif "English" in ipad and all(k in ipad["English"] for k in TT_DIRECT_KEYS):
+        tt = {lang: {k: v for k, v in got.items() if k in TT_DIRECT_KEYS} for lang, got in ipad.items()}
+    else:
+        tt = {"English": dict(TT_VOT2G_FALLBACK)}
+    if "direct" in modes:
+        tt["_vot2g"] = dict(TT_VOT2G_STRINGS)
+    args.tt_modes = modes
+    return tt
 
 
 def main():
@@ -455,6 +572,9 @@ def main():
     ap.add_argument("--lproj", default="all")
     ap.add_argument("--tts", default="all")
     ap.add_argument("--english-only", action="store_true")
+    ap.add_argument("--touch-typing", choices=["auto", "yes", "no"], default="auto")
+    ap.add_argument("--direct-touch-typing", choices=["auto", "yes", "no"], default="auto")
+    ap.add_argument("--ipad", help="the iPad's extracted VoiceOver (default: <root>/vot/ipad_3.2)")
     ap.add_argument("--mtime", default=os.environ.get("SOURCE_DATE_EPOCH", "1261180800"),
                     help="mtime for every tar entry (default 2009-12-19, so the tar is reproducible)")
     ap.add_argument("--allow-missing", action="store_true", help="report: show sizes even if sources are missing")
@@ -476,12 +596,22 @@ def main():
     lproj_keep = parse_filter(args.lproj, ["English"])
     tts_keep = parse_filter(args.tts, ["common", "en-US"])
     need = not (args.command == "report" and args.allow_missing)
-    entries, missing = plan(args.rootfs, args.stage, lproj_keep, tts_keep, need_rootfs=need)
+    tt = touch_typing(args)
+    entries, missing = plan(args.rootfs, args.stage, lproj_keep, tts_keep, need_rootfs=need, tt=tt)
     if missing:
         print("WARNING: %d sources missing (sizes below leave them out):" % len(missing))
         for m in missing:
             print("  " + m)
     if args.command == "report":
+        if tt is not None:
+            langs = [k for k in tt if k != "_vot2g"]
+            source = (os.path.relpath(args.ipad_app, args.root) if langs != ["English"] or "touch" in args.tt_modes
+                      or tt["English"] != TT_VOT2G_FALLBACK else "VOT2G's English (no iPad firmware)")
+            print("Typing modes: %s; strings from %s (%d languages translated there; the others get its "
+                  "English)%s" % (" ".join(sorted(args.tt_modes)), source, len(langs),
+                                  "; Direct Touch Typing's name in English" if "_vot2g" in tt else ""))
+        else:
+            print("Touch Typing: off")
         cmd_report(args, entries)
     elif args.command == "stage":
         cmd_stage(args, entries)

@@ -1,0 +1,23 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Touch Typing (VOT2G_TOUCH_TYPING=1): everything the flagged vot may add to the 3GS 3.1.3 vot, and
+# nothing else. scripts/m5/touchtyping_allow.py checks that each entry exists, identically, in the
+# iPad's own 3.2 vot (vot/ipad_3.2/..., extracted from the user's IPSW by firmware.sh --ipad), and
+# takes the method type encodings and ivar types from there. These are interface names only (as in
+# analysis/headers_3gs), not Apple text: the spoken strings come from the user's IPSW at build time.
+#
+#   ivar   <Class> <name>          appended after the class's 3GS ivars, in this order
+#   method <Class> -<selector>     or +<selector>
+#   cfstring <value>
+#   export <symbol>
+ivar VOTElementManager _availableTypingModes
+ivar VOTElementManager _typingMode
+method VOTElementManager -keyboardKeyPenumbra:
+method VOTElementManager -_handleRotorTypingModeMovement:withEvent:
+cfstring TypingMode
+cfstring TypingModeStandard
+cfstring TypingModeTouchTyping
+cfstring search.rotor.typing.mode
+export _kVOTTypingModeStandard
+export _kVOTTypingModeTouchTyping
+export _OBJC_IVAR_$_VOTElementManager._availableTypingModes
+export _OBJC_IVAR_$_VOTElementManager._typingMode

@@ -9,6 +9,7 @@
 #
 #   scripts/vot2g/test_restore_hooks.sh [path/to/restore.sh]
 # Default: this repo's restore.sh, else the Legacy iOS Kit checkout bootstrap.sh made (patched).
+# VOT2G_TEST_TAR=FILE sizes the multilingual case with a real payload tar instead of the recorded one.
 set -uo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(cd "$HERE/../.." && pwd)"
@@ -41,6 +42,12 @@ mk "$W/openssh.tar" 4720640; gzip -c "$W/openssh.tar" > "$J/openssh.tar.gz"
 mk "$W/openssl.tar" 6062080; gzip -c "$W/openssl.tar" > "$J/openssl.tar.gz"
 mk "$W/freeze.tar" 22650880; gzip -c "$W/freeze.tar" > "$J/freeze.tar.gz"
 mk "$W/lik/build/ipsw/vot2g.tar" 50391040        # the measured multilingual payload tar (48.06 MiB, counted 49)
+# VOT2G_TEST_TAR=<a real payload tar, e.g. build/ipsw/vot2g.tar>: size the cases with that tar instead.
+if [[ -n ${VOT2G_TEST_TAR:-} ]]; then
+  [[ -f $VOT2G_TEST_TAR ]] || { echo "FAIL: VOT2G_TEST_TAR $VOT2G_TEST_TAR not found"; exit 1; }
+  cp -f "$VOT2G_TEST_TAR" "$W/lik/build/ipsw/vot2g.tar"
+  echo "INFO: sizing with $VOT2G_TEST_TAR ($(wc -c < "$VOT2G_TEST_TAR" | tr -d ' ') bytes)"
+fi
 echo '<key>RootFilesystemSize</key><integer>420</integer>' > "$W/lik/tmp1/FirmwareBundles/iPhone1,1_3.1.3_7E18.bundle/Info.plist"
 
 # Fake ipsw: prints the system partition size the real tool would write to SystemPartitionSize.

@@ -11,12 +11,18 @@
 #   2. Legacy iOS Kit     clone or update the latest LukeZGD/Legacy-iOS-Kit, add the VOT2G hooks
 #                         to its restore.sh (scripts/vot2g/patch_restore.py) and verify them
 #   3. firmware           scripts/vot2g/firmware.sh: Apple's 3GS and 2G 3.1.3 IPSWs, decrypted and
-#                         extracted (vot/, tmp_rootfs/; never committed)
+#                         extracted (vot/, tmp_rootfs/; never committed); with Touch Typing also the
+#                         iPad 3.2 IPSW's VoiceOver (--ipad; Direct Touch Typing alone does not need it)
 #   4. binaries           scripts/vot2g/build_all.sh: every VOT2G armv6 binary built from src/
 #                         here (macOS with an armv6 linker)
 #   5. decompilation      Ghidra headless over the 49 3GS binaries into build/ghidra (the build may
 #                         already have done it; compared with analysis/ghidra where that exists)
-#   6. optional parts     Touch Typing (y/n; not implemented yet)
+#   6. optional parts     Touch Typing and Direct Touch Typing, two y/n questions asked before step 3
+#                         (scripts/vot2g/components/touchtyping.sh). Touch Typing is the iPad's 3.2
+#                         mode: it adds the iPad firmware and builds vot with VOT2G_TOUCH_TYPING=1.
+#                         Direct Touch Typing (every key types on lift, as later iOS does; a VOT2G
+#                         addition beyond 3.2) builds with VOT2G_DIRECT_TOUCH_TYPING=1 and needs no
+#                         iPad firmware. With neither, vot is the exact 3GS port.
 #   7. payload            scripts/vot2g/payload.py: build/ipsw/vot2g.tar, every language by default
 #   8. hand-off           the tar goes to <Legacy iOS Kit>/build/ipsw/vot2g.tar; prints what to run
 #
@@ -32,6 +38,8 @@
 #   --english-only         payload with English only (about 9 MiB instead of 48 MiB)
 #   --lproj LIST / --tts LIST   choose languages: .lproj names (English,French,...) and voices (en-US,fr-FR,...)
 #   --touch-typing yes|no  answer the Touch Typing question up front
+#   --direct-touch-typing yes|no  answer the Direct Touch Typing question up front
+#   --ipsw-ipad FILE       your own iPad1,1_3.2_7B367 or iPad1,1_3.2.2_7B500 IPSW for Touch Typing (SHA-1 checked)
 #   --measure              also measure the partition's free space with the real merge (scripts/vot2g/measure_partition.sh)
 #   --skip-deps            do not install anything (you manage the tools yourself)
 #   --yes                  take the default answer to every question (non-interactive)
@@ -47,8 +55,8 @@ export VOT2G_REPO="$HERE"
 # shellcheck source=scripts/vot2g/lib.sh
 source "$HERE/scripts/vot2g/lib.sh"
 
-LIK_DIR="$HERE/Legacy-iOS-Kit"; UPDATE_LIK=1; IPSW_3GS=""; IPSW_2G=""; IPSW_DIR="$HERE/vot/ipsw"; FORCE_FW=0
-DECOMPILE=1; JOBS=4; PAYLOAD_ARGS=(); TOUCH_TYPING=""; MEASURE=0; SKIP_DEPS=0
+LIK_DIR="$HERE/Legacy-iOS-Kit"; UPDATE_LIK=1; IPSW_3GS=""; IPSW_2G=""; IPSW_IPAD=""; IPSW_DIR="$HERE/vot/ipsw"; FORCE_FW=0
+DECOMPILE=1; JOBS=4; PAYLOAD_ARGS=(); TOUCH_TYPING=""; DIRECT_TOUCH_TYPING=""; MEASURE=0; SKIP_DEPS=0
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --lik-dir) LIK_DIR="$2"; shift 2 ;;
@@ -63,6 +71,8 @@ while [[ $# -gt 0 ]]; do
         --lproj) PAYLOAD_ARGS+=(--lproj "$2"); shift 2 ;;
         --tts) PAYLOAD_ARGS+=(--tts "$2"); shift 2 ;;
         --touch-typing) TOUCH_TYPING="$2"; shift 2 ;;
+        --direct-touch-typing) DIRECT_TOUCH_TYPING="$2"; shift 2 ;;
+        --ipsw-ipad) IPSW_IPAD="$2"; shift 2 ;;
         --measure) MEASURE=1; shift ;;
         --skip-deps) SKIP_DEPS=1; shift ;;
         --yes|-y) VOT2G_ASSUME_YES=1; shift ;;
@@ -72,6 +82,7 @@ while [[ $# -gt 0 ]]; do
     esac
 done
 case "$TOUCH_TYPING" in ""|yes|no) ;; *) die "--touch-typing takes yes or no" ;; esac
+case "$DIRECT_TOUCH_TYPING" in ""|yes|no) ;; *) die "--direct-touch-typing takes yes or no" ;; esac
 [[ $JOBS =~ ^[1-9][0-9]*$ ]] || die "--decompile-jobs takes a number"
 export VOT2G_DRY_RUN VOT2G_ASSUME_YES
 [[ $LIK_DIR == /* ]] || LIK_DIR="$PWD/$LIK_DIR"
@@ -145,9 +156,28 @@ fi
 LIK_BIN="$(lik_bin_dir "$LIK_DIR")"
 export LDID="${LDID:-$LIK_BIN/ldid}"
 
+# Touch Typing changes the firmware step (the iPad's VoiceOver) and the build (VOT2G_TOUCH_TYPING=1),
+# and Direct Touch Typing the build (VOT2G_DIRECT_TOUCH_TYPING=1), so both are decided here; step 6
+# then only checks them (scripts/vot2g/components/touchtyping.sh).
+TT_COMPONENT="$HERE/scripts/vot2g/components/touchtyping.sh"
+if [[ -f $TT_COMPONENT && -z $TOUCH_TYPING ]]; then
+    if ask "Add $(bash "$TT_COMPONENT" describe)?" 0; then TOUCH_TYPING=yes; else TOUCH_TYPING=no; fi
+fi
+if [[ -f $TT_COMPONENT && -z $DIRECT_TOUCH_TYPING ]]; then
+    if ask "Add $(bash "$TT_COMPONENT" describe-direct)?" 0; then DIRECT_TOUCH_TYPING=yes; else DIRECT_TOUCH_TYPING=no; fi
+fi
+[[ -z $TOUCH_TYPING ]] && TOUCH_TYPING=no
+[[ -z $DIRECT_TOUCH_TYPING ]] && DIRECT_TOUCH_TYPING=no
+PAYLOAD_ARGS+=(--touch-typing "$TOUCH_TYPING" --direct-touch-typing "$DIRECT_TOUCH_TYPING")
+[[ -n $IPSW_IPAD && $IPSW_IPAD != /* ]] && IPSW_IPAD="$PWD/$IPSW_IPAD"
+
 # ---------------------------------------------------------------- 3. firmware
 step "3/8 Apple firmware (decrypted and extracted locally; never committed)"
 fw_args=(--lik "$LIK_DIR" --ipsw-dir "$IPSW_DIR")
+if [[ $TOUCH_TYPING == yes ]]; then
+    fw_args+=(--ipad)
+    [[ -n $IPSW_IPAD ]] && fw_args+=(--ipsw-ipad "$IPSW_IPAD")
+fi
 [[ -n $IPSW_3GS ]] && fw_args+=(--ipsw-3gs "$IPSW_3GS")
 [[ -n $IPSW_2G ]] && fw_args+=(--ipsw-2g "$IPSW_2G")
 (( FORCE_FW )) && fw_args+=(--force)
@@ -159,6 +189,8 @@ step "4/8 VOT2G's armv6 binaries"
 # The public repository always builds from source (Stephen, 2026-11-29): no VOT2G binary is handed
 # out prebuilt, and build_all.sh's stamp makes payload.py refuse anything this run did not build.
 export LDID VOT2G_PYTHON="${VOT2G_PYTHON:-$HERE/.venv-vot2g/bin/python}" VOT2G_DECOMPILE_JOBS="$JOBS"
+if [[ $TOUCH_TYPING == yes ]]; then export VOT2G_TOUCH_TYPING=1; else unset VOT2G_TOUCH_TYPING; fi
+if [[ $DIRECT_TOUCH_TYPING == yes ]]; then export VOT2G_DIRECT_TOUCH_TYPING=1; else unset VOT2G_DIRECT_TOUCH_TYPING; fi
 MODE=source
 if [[ $MODE == source ]]; then
     if [[ $VOT2G_DRY_RUN == 1 ]]; then
@@ -194,10 +226,11 @@ for c in "$HERE"/scripts/vot2g/components/*.sh; do
     [[ -f $c ]] || continue
     name="$(basename "$c" .sh)"; desc="$(bash "$c" describe)"
     want=""
-    if [[ $name == touchtyping && -n $TOUCH_TYPING ]]; then want="$TOUCH_TYPING"
+    if [[ $name == touchtyping ]]; then
+        want=no; [[ $TOUCH_TYPING == yes || $DIRECT_TOUCH_TYPING == yes ]] && want=yes
     elif ask "Add $desc?" 0; then want=yes; else want=no; fi
     if [[ $want == yes ]]; then
-        VOT2G_LIK_DIR="$LIK_DIR" VOT2G_IPSW_DIR="$IPSW_DIR" bash "$c" run; rc=$?
+        VOT2G_LIK_DIR="$LIK_DIR" VOT2G_IPSW_DIR="$IPSW_DIR" VOT2G_IPSW_IPAD="$IPSW_IPAD" bash "$c" run; rc=$?
         case $rc in
             0) ok "$name added" ;;
             2) info "$name: not implemented yet, continuing without it" ;;

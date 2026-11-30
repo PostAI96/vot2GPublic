@@ -1,0 +1,13 @@
+# touchtyping_allow resolved snapshot (scripts/m5/touchtyping_allow.py --snapshot; from the iPad's 3.2 vot)
+ivar	VOTElementManager	_availableTypingModes	@"NSArray"	4
+ivar	VOTElementManager	_typingMode	@"NSString"	4
+method	VOTElementManager	-keyboardKeyPenumbra:	f12@0:4@8
+method	VOTElementManager	-_handleRotorTypingModeMovement:withEvent:	v16@0:4i8@12
+cfstring	TypingMode	10
+cfstring	TypingModeStandard	18
+cfstring	TypingModeTouchTyping	21
+cfstring	search.rotor.typing.mode	24
+export	_OBJC_IVAR_$_VOTElementManager._availableTypingModes
+export	_OBJC_IVAR_$_VOTElementManager._typingMode
+export	_kVOTTypingModeStandard
+export	_kVOTTypingModeTouchTyping

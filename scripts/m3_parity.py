@@ -14,6 +14,11 @@ Two modes, usable together:
                                        (a standalone Mach-O, a decached dylib, or a
                                        dyld_shared_cache with --reference-cache-image).
 
+  --allow FILE --allow-source BIN      The flagged Touch Typing vot: add the entries of FILE
+                                       (scripts/m5/touchtyping_allow.txt), as BIN (the iPad's 3.2
+                                       vot) has them, to the 3GS reference before comparing; an
+                                       entry BIN lacks is a hard failure.
+
 Exit status is 0 when every hard check matches, 1 otherwise. Protocol metadata and method
 ordering are reported but never fail the run: the runtime keeps the first protocol definition it
 sees by name, and method order only affects lookup speed.
@@ -312,6 +317,8 @@ def main():
     ap.add_argument("--label", help="name used in report lines")
     ap.add_argument("--classes", help="comma-separated classes and Class(Category)s to compare (default: all)")
     ap.add_argument("--partial-classes", default="", help="comma-separated classes ported in part")
+    ap.add_argument("--allow", help="allow-list of additions (scripts/m5/touchtyping_allow.txt)")
+    ap.add_argument("--allow-source", help="binary the allowed additions are taken from (the iPad's 3.2 vot)")
     args = ap.parse_args()
     names = set(args.classes.split(",")) if args.classes else None
     partial = set(filter(None, args.partial_classes.split(",")))
@@ -320,15 +327,33 @@ def main():
 
     label = args.label or os.path.basename(args.binary)
     rep = Report()
+    allowed = None
+    if args.allow or args.allow_source:
+        if not (args.allow and args.allow_source and os.path.isfile(args.allow_source)):
+            ap.error("--allow needs --allow-source with an existing binary")
+        sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "m5"))
+        import touchtyping_allow  # noqa: E402
+        allowed, problems = touchtyping_allow.resolve(touchtyping_allow.load(args.allow), args.allow_source)
+        for prob in problems:
+            rep.fail(f"{label} allow-list: {prob}")
+        n_m = sum(len(v) for v in allowed["methods"].values())
+        n_i = sum(len(v) for v in allowed["ivars"].values())
+        rep.info(f"{label}: allow-list {os.path.basename(args.allow)}: {n_m} methods and {n_i} ivars added to the 3GS "
+                 f"reference, as {os.path.basename(args.allow_source)} (iPad 3.2) has them")
+
+    def ref_meta(meta):
+        meta = filter_meta(meta, names)
+        return touchtyping_allow.augment(meta, allowed) if allowed is not None else meta
+
     with MachOImage(args.binary) as ours:
         our_meta = meta_from_image(ours)
         if args.headers:
-            compare_objc(filter_meta(parse_header(args.headers), names), our_meta, rep,
+            compare_objc(ref_meta(parse_header(args.headers)), our_meta, rep,
                          f"{label} vs {os.path.basename(args.headers)}", partial)
         if args.reference:
             dsc = DyldSharedCache(args.reference) if args.reference_cache_image else None
             with MachOImage(args.reference, dsc=dsc, image_path=args.reference_cache_image) as ref:
-                compare_objc(filter_meta(meta_from_image(ref), names), our_meta, rep, f"{label} vs 3GS binary", partial)
+                compare_objc(ref_meta(meta_from_image(ref)), our_meta, rep, f"{label} vs 3GS binary", partial)
                 compare_reference(ref, ours, rep, f"{label} vs 3GS binary")
     for line in rep.lines:
         print(line)

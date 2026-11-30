@@ -10,6 +10,102 @@
  *
  * Constants (3GS values, kept): see analysis/m5_notes_vot.md. */
 #include "VOTInternal.h"
+#if VOT2G_TYPING_MODES
+#include "VOTTouchTyping.h"
+
+/* The typing modes (VOTTouchTyping.h). The names are the iPad's 3.2 vot's; the spoken names come from
+ * VOTLocalizedStrings, which the payload fills (scripts/vot2g/payload.py). Both names are in every
+ * typing-mode build, so the build is held to the same 3.2 interface whichever modes it has. */
+NSString *kVOTTypingModeStandard = @"TypingModeStandard";
+NSString *kVOTTypingModeTouchTyping = @"TypingModeTouchTyping";
+#define kVOTTypingModePreference @"TypingMode"
+
+/* Which modes this vot has, for scripts/vot2g/payload.py (a C string: no CFString is added). */
+__attribute__((used)) static const char kVOT2GTypingModesBuilt[] = "VOT2G typing modes: standard"
+#if VOT2G_TOUCH_TYPING
+    " touch"
+#endif
+#if VOT2G_DIRECT_TOUCH_TYPING
+    " direct"
+#endif
+    ;
+
+#if VOT2G_DIRECT_TOUCH_TYPING
+/* Direct Touch Typing's name, made from a C string: the iPad has no such CFString. */
+static NSString *sVOTTypingModeDirectTouchTyping = nil;
+#endif
+
+/* The saved-mode name of a kVOTTouchTypingMode value (nil for one that was not built in). */
+static NSString *VOTTypingModeName(int mode) {
+    switch (mode) {
+        case kVOTTouchTypingModeStandard: return kVOTTypingModeStandard;
+#if VOT2G_TOUCH_TYPING
+        case kVOTTouchTypingModeTouch: return kVOTTypingModeTouchTyping;
+#endif
+#if VOT2G_DIRECT_TOUCH_TYPING
+        case kVOTTouchTypingModeDirect:
+            if (sVOTTypingModeDirectTouchTyping == nil) {
+                sVOTTypingModeDirectTouchTyping =
+                    [[NSString alloc] initWithUTF8String:kVOTTouchTypingModeNames[kVOTTouchTypingModeDirect]];
+            }
+            return sVOTTypingModeDirectTouchTyping;
+#endif
+        default: return nil;
+    }
+}
+
+/* The kVOTTouchTypingMode value of the current mode name (Standard when it is not a built-in mode). */
+static int VOTTypingModeOfName(NSString *name) {
+    for (int mode = kVOTTouchTypingModeTouch; mode < kVOTTouchTypingModeCount; mode++) {
+        NSString *known = VOTTypingModeName(mode);
+        if (known != nil && [name isEqualToString:known]) {
+            return mode;
+        }
+    }
+    return kVOTTouchTypingModeStandard;
+}
+
+#if VOT2G_TOUCH_TYPING
+/* Foundation's NSFileManager (iPhone OS 2.0), which the rest of vot does not use. */
+@interface NSFileManager : NSObject
++ (NSFileManager *)defaultManager;
+- (NSArray *)contentsOfDirectoryAtPath:(NSString *)path error:(id *)error;
+@end
+
+/* The spoken labels of the control keys (VOTTouchTyping.h), in every language of the accessibility
+ * bundles that name them, read once from their Accessibility.strings. C strings only: the paths and
+ * keys add no CFStrings to vot. */
+static NSArray *VOTTouchTypingControlKeyLabels(void) {
+    static NSMutableArray *labels = nil;
+    if (labels != nil) {
+        return labels;
+    }
+    labels = [[NSMutableArray alloc] init];
+    NSFileManager *files = [NSFileManager defaultManager];
+    NSString *root = [NSString stringWithUTF8String:"/System/Library/AccessibilityBundles"];
+    NSString *lprojSuffix = [NSString stringWithUTF8String:".lproj"];
+    NSString *table = [NSString stringWithUTF8String:"Accessibility.strings"];
+    for (int b = 0; kVOTTouchTypingControlKeyBundles[b] != 0; b++) {
+        NSString *bundle = [root stringByAppendingPathComponent:[NSString stringWithUTF8String:kVOTTouchTypingControlKeyBundles[b]]];
+        for (NSString *lproj in [files contentsOfDirectoryAtPath:bundle error:NULL]) {
+            if (![lproj hasSuffix:lprojSuffix]) {
+                continue;
+            }
+            NSDictionary *strings = [NSDictionary dictionaryWithContentsOfFile:
+                                     [[bundle stringByAppendingPathComponent:lproj] stringByAppendingPathComponent:table]];
+            for (int k = 0; kVOTTouchTypingControlKeyStringKeys[k] != 0; k++) {
+                id text = [strings objectForKey:[NSString stringWithUTF8String:kVOTTouchTypingControlKeyStringKeys[k]]];
+                if ([text isKindOfClass:[NSString class]] && [text length] != 0 && ![labels containsObject:text]) {
+                    [labels addObject:text];
+                }
+            }
+        }
+    }
+    VOT2GDebugLog(@"VOT2G: touch typing: %u control key labels", (unsigned)[labels count]);
+    return labels;
+}
+#endif /* VOT2G_TOUCH_TYPING */
+#endif
 
 #define kVOTDistantPastTime (-3061152000.0)
 
@@ -498,6 +594,11 @@ scrub:
         case kVOTRotorTypeZoom:
             [self _handleZoomMovement:up ? 4 : 3 event:event];
             return;
+#if VOT2G_TYPING_MODES
+        case kVOTRotorTypeTypingMode:     /* flick down: the next mode; up: the previous one */
+            [self _handleRotorTypingModeMovement:up ? 2 : 1 withEvent:event];
+            return;
+#endif
         case kVOTRotorTypeHeader:         attribute = @"Header"; break;
         case kVOTRotorTypeLink:           attribute = @"Link"; break;
         case kVOTRotorTypeFormElement:    attribute = @"FormElement"; break;
@@ -596,7 +697,42 @@ scrub:
 }
 
 - (void)_handleIdle:(VOTEvent *)event {
+#if VOT2G_TYPING_MODES
+    /* Touch typing: the finger lifted, so type the key VoiceOver last spoke if the finger left it
+     * within reach (VOTTouchTypingShouldTypeOnLift). The idle event carries the lift point and
+     * the simulates-press flag (-[VOTWorkspace _processIdle]). */
+    int typingMode = VOTTypingModeOfName(_typingMode);
+    if (typingMode != kVOTTouchTypingModeStandard) {
+        BOOL simulatesPress = [[event objectForIndex:kVOTEventInfoSimulatesPress] boolValue];
+        VOTElement *key = simulatesPress ? nil : [_scrubberManager scrubberElement];
+        if (key != nil) {
+            float penumbra = [self keyboardKeyPenumbra:key];
+            BOOL isKey = [key doesHaveTraits:kAXKeyboardKeyTrait];
+            BOOL isButton = isKey && [key doesHaveTraits:kAXButtonTrait];
+            /* VOT2G: in Touch typing, shift, delete, return and the other keys that type no character
+             * stay double-tap keys (the iPad marks them as buttons in its UIKit.axbundle); Direct
+             * Touch Typing types them on lift too (VOTTouchTyping.h). */
+            BOOL isControl = NO;
+            id label = nil;
+#if VOT2G_TOUCH_TYPING
+            if (typingMode == kVOTTouchTypingModeTouch && isKey && !isButton) {
+                label = [key label];
+                isControl = label != nil && [VOTTouchTypingControlKeyLabels() containsObject:label];
+            }
+#endif
+            /* The key's frame is asked for only when it can count, as on the iPad. */
+            if (isKey && !isButton && !isControl &&
+                VOTTouchTypingShouldTypeOnLift(typingMode, simulatesPress, isKey, isButton, isControl, [key frame],
+                                               penumbra, [event touchPoint])) {
+                [key performSimpleTap];
+            } else if (isControl) {
+                VOT2GDebugLog(@"VOT2G: touch typing: \"%@\" is a control key, not typed on lift", label);
+            }
+        }
+    }
+#else
     (void)event;
+#endif
     _flags.lastEventWasIdle = YES;
     _flags.usePenumbraForKeyboardKeys = NO;
     [_scrubberManager reloadScrubberAfterDelay:0.25];
@@ -682,6 +818,10 @@ scrub:
     [_scrubberManager release];
     [_firstResponderElement release];
     [_lastScrollStatus release];
+#if VOT2G_TYPING_MODES
+    [_availableTypingModes release];
+    [_typingMode release];
+#endif
     [super dealloc];
 }
 
@@ -707,6 +847,25 @@ scrub:
     _updateLayoutTimer = [[SCRCTargetSelectorTimer allocWithZone:NULL] initWithTarget:self
                                                                              selector:@selector(_updateLayout)
                                                                             threadKey:self];
+#if VOT2G_TYPING_MODES
+    /* Typing modes: the ones the rotor cycles through (Standard and those built in), and the one
+     * saved last time; Standard when none is saved or the saved one is not built in (the preference
+     * itself is left alone). */
+    {
+        int modes[kVOTTouchTypingModeCount];
+        int count = VOTTouchTypingAvailableModes(VOT2G_TOUCH_TYPING, VOT2G_DIRECT_TOUCH_TYPING, modes);
+        NSMutableArray *available = [[NSMutableArray allocWithZone:NULL] init];
+        for (int i = 0; i < count; i++) {
+            [available addObject:VOTTypingModeName(modes[i])];
+        }
+        _availableTypingModes = available;
+    }
+    _typingMode = [[VOTConfiguration rootConfiguration] preferenceForKey:kVOTTypingModePreference];
+    if (_typingMode == nil || [_availableTypingModes indexOfObject:_typingMode] == NSNotFound) {
+        _typingMode = kVOTTypingModeStandard;
+    }
+    [_typingMode retain];
+#endif
     _commands = [[SCRCIndexMap allocWithZone:NULL] init];
     _rotor = [[VOTRotor allocWithZone:NULL] init];
     /* command number -> handler, in the 3GS order */
@@ -1138,11 +1297,15 @@ found:
         [current doesHaveTraits:kAXKeyboardKeyTrait]) {
         CGPoint center = [current centerPoint];
         float distance = SCRCMathGetDistanceBetweenPoints(center, point);
+#if VOT2G_TYPING_MODES
+        float limit = [self keyboardKeyPenumbra:current];   /* the same 5/6-of-the-width, 33-point rule */
+#else
         CGRect frame = [current frame];
         float limit = frame.size.width / -6.0f + frame.size.width;
         if (limit > 33.0f) {
             limit = 33.0f;
         }
+#endif
         if (limit > distance) {
             [element release];
             element = [current retain];
@@ -1724,5 +1887,35 @@ static const float kVOTSonarStepY[2] = { -20.0f, 20.0f };
     [application release];
     _lastAlertTime = CFAbsoluteTimeGetCurrent();
 }
+
+#if VOT2G_TYPING_MODES
+/* Touch Typing (after the 3GS methods, so the method list keeps the 3GS order). How far from a keyboard key a finger still counts as on it (VOTTouchTypingKeyPenumbra). */
+- (float)keyboardKeyPenumbra:(VOTElement *)element {
+    return VOTTouchTypingKeyPenumbra([element frame].size.width);
+}
+
+/* Touch Typing: the rotor's typing-mode item moved (direction 1: next, 2: previous; both wrap).
+ * Switch the mode, speak its name and save it in vot's preferences. */
+- (void)_handleRotorTypingModeMovement:(int)direction withEvent:(VOTEvent *)event {
+    (void)event;
+    NSUInteger found = [_availableTypingModes indexOfObject:_typingMode];
+    int index = VOTTouchTypingNextModeIndex((int)[_availableTypingModes count],
+                                            found == NSNotFound ? -1 : (int)found, direction);
+    NSString *mode = [[_availableTypingModes objectAtIndex:(NSUInteger)index] retain];
+    [_typingMode release];
+    _typingMode = mode;
+    NSString *fallback = nil;
+#if VOT2G_DIRECT_TOUCH_TYPING
+    /* Direct Touch Typing falls back to its English name when the strings table lacks it. */
+    if (VOTTypingModeOfName(_typingMode) == kVOTTouchTypingModeDirect) {
+        fallback = [NSString stringWithUTF8String:kVOTTouchTypingDirectModeEnglishName];
+    }
+#endif
+    [[VOTOutputManager outputManager]
+        speakSimpleString:VOTLocalizedStringForOptionalKey(kVOTLocalizedStringsTable, _typingMode, fallback)];
+    [[VOTConfiguration rootConfiguration] setPreference:_typingMode forKey:kVOTTypingModePreference];
+}
+
+#endif
 
 @end

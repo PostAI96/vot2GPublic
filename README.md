@@ -58,7 +58,7 @@ When it finishes, connect the iPhone and choose one of the two install routes be
 3. **Firmware** (`scripts/vot2g/firmware.sh`). It downloads Apple's iPhone 3GS and original iPhone 3.1.3 IPSWs from Apple's servers and checks their SHA-1. Or you can give it your own copies with `--ipsw-3gs` and `--ipsw-2g`. It fetches the published root filesystem keys from Legacy iOS Kit's keys repository, decrypts the root filesystems with Legacy iOS Kit's `dmg` tool, and extracts the VoiceOver parts with its `hfsplus` tool. It needs no mounting and no administrator rights, and works the same on macOS and Linux.
 4. **Binaries** (`scripts/vot2g/build_all.sh`). It builds every VOT2G binary from `src/`. First it makes the build inputs that come from your firmware: the original iPhone's link stubs, the 3GS class headers the parity checks compare against, and Ghidra's decompilation of the 3GS binaries. Then it builds everything, translates the 3GS speech daemon `voiced` to ARMv6, and runs the parity checks. Finally it records a build stamp. The payload step refuses any binary the stamp does not list.
 5. **Decompilation.** This runs Ghidra over the 49 3GS binaries into `build/ghidra`. The build step already does this, so here it is usually reported as done.
-6. **Optional parts.** It asks about Touch Typing (see the roadmap below).
+6. **Optional parts.** It asks two questions, Touch Typing and Direct Touch Typing (see "Touch Typing and Direct Touch Typing" below). It asks before step 3, because Touch Typing adds the iPad firmware to step 3 and both change the build in step 4.
 7. **Payload** (`scripts/vot2g/payload.py`). It writes `build/ipsw/vot2g.tar`.
 8. **Hand-off.** It copies the tar into `Legacy-iOS-Kit/build/ipsw/vot2g.tar`, where `restore.sh --vot2g` looks for it, and tells you what to run next.
 
@@ -74,6 +74,8 @@ Every step writes a log to `build/bootstrap/`.
 - `--english-only`: build a payload with English only.
 - `--lproj LIST`, `--tts LIST`: choose exactly which localizations (for example `English,French`) and which voices (for example `en-US,fr-FR`) go in. English and the en-US voice are always included, because everything falls back to them.
 - `--touch-typing yes|no`: answer the Touch Typing question in advance.
+- `--direct-touch-typing yes|no`: answer the Direct Touch Typing question in advance (it needs no iPad firmware).
+- `--ipsw-ipad FILE`: for Touch Typing, use your own iPad IPSW (`iPad1,1_3.2_7B367_Restore.ipsw`, or `iPad1,1_3.2.2_7B500_Restore.ipsw`) instead of downloading it. Its SHA-1 is checked against Apple's.
 - `--measure`: also measure the free space on the system partition with a real merge (`scripts/vot2g/measure_partition.sh`).
 - `--decompile-jobs N`: how many Ghidra workers run at once (default 4).
 - `--skip-decompile`: skip the separate decompilation step. The build still decompiles what it needs.
@@ -130,6 +132,37 @@ So far only the English (US) voice has been heard on a real original iPhone. Rep
 
 `scripts/vot2g/payload.py list` prints every firmware path the payload reads. `scripts/vot2g/payload.py report -v` prints the size of each part.
 
+## Touch Typing and Direct Touch Typing (optional)
+
+Touch Typing is the typing mode the iPad's iPhone OS 3.2 VoiceOver added: you slide a finger over the keyboard, VoiceOver says each key, and the key is typed when you lift the finger, with no double tap. VOT2G reimplements the iPad's behaviour in its own `vot` source. Direct Touch Typing is a second, separate option. Each is built only when you ask for it, and either, both or neither can be chosen. Both have been tried on an original iPhone (see "Tested on a phone" below).
+
+- On a keyboard key, or in a text field with a cursor, the rotor gets a Typing mode item that lists Standard typing plus the modes that were built in. Flicking down on it goes Standard typing, Touch typing, Direct Touch Typing and back to Standard (flicking up goes the other way), skipping a mode that was not built in; it says the new mode and remembers it. Standard typing is the default. With neither mode built in there is no Typing mode item at all.
+- **Touch typing** (the iPad's 3.2 mode, `VOT2G_TOUCH_TYPING=1`): lifting the finger types the key VoiceOver last said, when the finger lifts on it or within its margin: five sixths of the key's width, at most 33 points, the same margin VoiceOver already uses while you slide. This works on the phone and passcode keypads too. A key that is also a button, such as the Calculator's, is not typed on lift. Double tap and split tap still work as before.
+- In Touch typing, keys that type no character stay double-tap keys: shift, delete (also the passcode keypad's), return and its variants (Go, Search, Join, Done, Next, Send and the rest), the more keys (123, ABC, #+=) and the international key. The space bar types a space on lift. The iPad does this in its 3.2 UIKit accessibility bundle, which marks those keys as buttons; VOT2G keeps the 3GS's bundle, so its `vot` recognises them by their spoken names (`VOTTouchTyping.h`).
+- **Direct Touch Typing** (`VOT2G_DIRECT_TOUCH_TYPING=1`): as Touch typing, but every keyboard key is typed on lift, shift, delete, return and the more keys included. iPhone OS 3.2 did not have it: this is how later iOS versions type, and the name is theirs. It is a VOT2G addition that goes beyond what Apple shipped for these devices, not a port. Its name is spoken in English in every language, since no translation is known.
+
+The bootstrap asks two questions, Touch Typing and Direct Touch Typing (`--touch-typing yes|no`, `--direct-touch-typing yes|no`).
+
+For Touch Typing, the bootstrap also:
+
+1. downloads Apple's iPad IPSW for iPhone OS 3.2 (iPad1,1, build 7B367, about 457 MiB) and checks its SHA-1, or uses yours (`--ipsw-ipad`; 3.2.2, build 7B500, works too, since its VoiceOver is the same);
+2. extracts only its VoiceOver app, the same way as the other firmware;
+3. builds `vot` with Touch Typing (`VOT2G_TOUCH_TYPING=1`) and checks it against the 3GS's `vot`, allowing only the additions listed in `scripts/m5/touchtyping_allow.txt`, each of which must exist in the iPad's own `vot`;
+4. adds the three spoken strings (the rotor item and the names of the iPad's two modes) from your iPad firmware to the payload. The iPad has them in 9 languages: Dutch, English, French, German, Italian, Japanese, Spanish, Russian and Simplified Chinese. The other languages get the iPad's English.
+
+Direct Touch Typing alone needs no iPad firmware: the build gets `VOT2G_DIRECT_TOUCH_TYPING=1`, the check uses the committed snapshot `scripts/m5/touchtyping_allow_resolved.txt` of the allowed additions, and the payload adds "Direct Touch Typing" in English, with VOT2G's own English words for the rotor item and Standard typing (the iPad's translations when its firmware is there).
+
+No Apple code or text is in this repository: the iPad's strings come from your firmware when you build. Without either option, `vot` is built exactly as before. Both together add about 17 KiB to `vot` and 4 KiB of strings to the payload, so the system partition limit is not affected. Outside the bootstrap, `scripts/vot2g/components/touchtyping.sh run` adds them to an existing build.
+
+### Tested on a phone
+
+Tried by hand on an original iPhone running iPhone OS 3.1.3, with both options built in, on 29 and 30 November 2026:
+
+- the Typing mode rotor item, moving between Standard typing, Touch typing and Direct Touch Typing;
+- typing on lift on the portrait keyboard, the landscape keyboards and the keyboard of a password field.
+
+Not tried on a phone yet: the keyboard's edges and corners, whether the chosen mode survives a respring, builds with only one of the two options, and an iPhone 3GS. See also "Known issues" below: password fields speak what you type, in every typing mode.
+
 ## Install route 1: a custom IPSW (erases the phone)
 
 This is the cleanest way. Legacy iOS Kit builds its usual jailbroken custom IPSW with VOT2G inside, and restores it.
@@ -178,6 +211,7 @@ On Linux and WSL, x86_64 or arm64, your distribution's clang compiles. `scripts/
 
 - `scripts/vot2g/test_restore_hooks.sh [path to restore.sh]` runs Legacy iOS Kit's real `restore.sh` functions with a stand-in for the IPSW tool. It checks that Legacy iOS Kit's own sizing is kept, that the payload is included and counted, the 512 MiB limit, and that nothing changes without `--vot2g`. Without an argument, it tests the Legacy iOS Kit checkout the bootstrap made.
 - `scripts/vot2g/measure_partition.sh --lik Legacy-iOS-Kit` repeats the IPSW build's grow-and-merge on the real root filesystem, and reports the free space.
+- `scripts/m5/test_touchtyping.sh` tests Touch Typing's decisions on your computer: the key margin, typing on lift, the control keys that stay double-tap keys, Direct Touch Typing, and the rotor. `scripts/m5/test_typing_mode_builds.sh` builds and checks `vot` with each combination of the two options.
 - `./bootstrap.sh --dry-run` and `scripts/vot2g/live_install.sh --dry-run` print what they would do.
 
 ## Troubleshooting
@@ -192,6 +226,16 @@ On Linux and WSL, x86_64 or arm64, your distribution's clang compiles. `scripts/
 - **"no Python with capstone and lief".** Translating `voiced` needs them. Run `scripts/vot2g/deps.sh`, or set `VOT2G_PYTHON` to a Python that has both.
 - **The phone is stuck or will not boot.** Put it in DFU mode and restore it with Legacy iOS Kit; it handles the original iPhone well. See Legacy iOS Kit's [Troubleshooting](https://github.com/LukeZGD/Legacy-iOS-Kit/wiki/Troubleshooting) page.
 - **The full logs.** Every step writes to `build/bootstrap/`.
+
+## Known issues
+
+- **Password fields speak what you type.** In a secure (password) field, VoiceOver speaks every character you type, in every typing mode, where later versions of VoiceOver play a short secure-character sound instead. VoiceOver itself correctly says that the field is secure. The 3GS's iPhone OS 3.1.3 VoiceOver, which VOT2G ports, has no such sound: it first appears in the iPad's iPhone OS 3.2. Adding it is on the roadmap.
+
+## Deliberate differences from the 3GS port
+
+The accessibility bundles are exact ports of the 3GS's, and the checks in `scripts/m5/` hold them to that. Where VOT2G changes the 3GS's behaviour on purpose, the check lists the change with its reason instead of failing:
+
+- **Spotlight respring (UIKit.axbundle).** On an original iPhone, SpringBoard crashed when VoiceOver read the Spotlight results: the 3GS bundle asks the table for a section header as it is, and SpringBoard's search table raises when that section is out of date. `-[UITableViewSectionElement accessibilityChildren]` now checks the section against the table's `numberOfSections` and catches an exception from the table, which then gives that header no children. `scripts/m5/check_uikit_ax.sh` reports it as a known difference.
 
 ## Roadmap
 
@@ -211,19 +255,13 @@ When each one works, it will be listed under Supported devices.
 
 Custom iPhone 3GS builds of 3.1.3 are planned.
 
-### Touch Typing
+### The secure-character sound in password fields
 
-The iPad's iPhone OS 3.2 VoiceOver added Touch Typing. Bringing it to the original iPhone is the next big step. The bootstrap already asks about it (or takes `--touch-typing yes`), but it is not implemented yet: choosing yes prints that and carries on.
+On the iPad's iPhone OS 3.2, VoiceOver plays a sound instead of speaking each character typed into a password field: the UIKit accessibility bundle sends a secure text entry announcement, and `vot` plays `SecureCharacter.aiff` when it arrives. The 3GS's 3.1.3 VoiceOver has neither part, which is why VOT2G speaks the characters (see "Known issues"). The plan is to add both parts to VOT2G, with the sound taken from your own iPad firmware when you build, like the Touch Typing strings.
 
-When it is done, it will need Apple's iPad IPSW for iPhone OS 3.2 (iPad1,1, build 7B367, about 457 MiB), downloaded from Apple like the others. Its address and SHA-1 are already in `scripts/vot2g/firmware.conf`, and its root filesystem key is in Legacy iOS Kit's keys repository. The plan is to:
+### Touch Typing on more hardware
 
-1. extract the iPad's VoiceOver;
-2. decompile it with the same Ghidra pipeline;
-3. compare it with 3.1.3;
-4. port the Touch Typing parts into VOT2G's `vot` source;
-5. add any new resources to the payload.
-
-The steps are written down in `scripts/vot2g/components/touchtyping.sh`. Each optional part is one script in `scripts/vot2g/components/`.
+Touch Typing works on an original iPhone (see "Tested on a phone"). Still to try: the keyboard's edges and corners, the chosen mode surviving a respring, and builds with only one of the two options. The same build is meant to work on an iPhone 3GS too, once there is a 3GS install route.
 
 ### Also planned
 

@@ -653,7 +653,19 @@ enum {
 
 - (void)_processIdle {
     [self _cancelTapAndHold];
+#if VOT2G_TYPING_MODES
+    /* Touch Typing: the idle event also says where the finger lifted (the gesture factory's last
+     * position) and whether SpringBoard said the touch simulates a press (info 100, as on tracking
+     * events), as in the iPad's 3.2 vot; -[VOTElementManager _handleIdle:] types on lift with them. */
+    VOTEvent *event = [VOTEvent simpleEventWithCommand:1 info:nil];
+    CGPoint point;
+    VOTDenormalizePoint(&point, [_gestureFactory rawLocation]);
+    [event setTouchPoint:point];
+    [event setObject:(id)(_lastEventSimulatesPress ? kCFBooleanTrue : kCFBooleanFalse) forIndex:100];
+    [_elementManager handleEvent:event];
+#else
     [_elementManager handleEvent:[VOTEvent simpleEventWithCommand:1 info:nil]];
+#endif
 }
 
 - (void)_cancelTapAndHold {

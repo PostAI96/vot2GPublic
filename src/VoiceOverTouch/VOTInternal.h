@@ -25,6 +25,19 @@
 
 #define VOT_HIDDEN __attribute__((visibility("hidden")))
 
+/* VOT2G's optional typing modes (VOTTouchTyping.h), each built only when asked for
+ * (scripts/m5/build_vot.sh): VOT2G_TOUCH_TYPING=1, the iPad's 3.2 Touch typing; and
+ * VOT2G_DIRECT_TOUCH_TYPING=1, Direct Touch Typing, as later iOS versions have it (not in 3.2).
+ * VOT2G_TYPING_MODES is the machinery both share (the rotor's Typing mode item, the saved mode, typing
+ * on lift). With neither, vot is the exact 3GS 3.1.3 port. */
+#ifndef VOT2G_TOUCH_TYPING
+#define VOT2G_TOUCH_TYPING 0
+#endif
+#ifndef VOT2G_DIRECT_TOUCH_TYPING
+#define VOT2G_DIRECT_TOUCH_TYPING 0
+#endif
+#define VOT2G_TYPING_MODES (VOT2G_TOUCH_TYPING || VOT2G_DIRECT_TOUCH_TYPING)
+
 /* ---- SCRCIndexMap keys of the events that move between the output threads ----
  * (vot is stripped, so these names are VOT2G's; the numbers are the 3GS ones.) */
 enum {
@@ -79,6 +92,13 @@ enum {
 @class VOTWorkspace;
 extern VOTWorkspace *VOTSharedWorkspace;
 extern NSString *const kVOTLocalizedStringsTable;       /* @"VOTLocalizedStrings" */
+#if VOT2G_TYPING_MODES
+/* Touch Typing (VOTTouchTyping.h): the iPad's two typing modes (VOT2G's third, Direct Touch Typing,
+ * is made from a C string in VOTElementManager.m). Each is also the VOTLocalizedStrings key of
+ * the mode's spoken name, and the value kept in vot's TypingMode preference. */
+extern NSString *kVOTTypingModeStandard;                /* @"TypingModeStandard" */
+extern NSString *kVOTTypingModeTouchTyping;             /* @"TypingModeTouchTyping" */
+#endif
 extern NSString *const kVOTLocalizedInstructionsTable;  /* @"VOTElementInstructions" */
 #endif
 extern CGSize VOTMainScreenSize;
@@ -730,7 +750,16 @@ enum {
     kVOTRotorTypeStaticText      = 0x0400,
     kVOTRotorTypeTextOperation   = 0x0800,
     kVOTRotorTypeZoom            = 0x1000,
+#if VOT2G_TYPING_MODES
+    kVOTRotorTypeTypingMode      = 0x2000,  /* Touch Typing: search.rotor.typing.mode */
+#endif
 };
+/* How many kVOTRotorType bits there are (the rotor walks bits 0 ... count - 1). */
+#if VOT2G_TYPING_MODES
+#define kVOTRotorTypeBitCount 14
+#else
+#define kVOTRotorTypeBitCount 13
+#endif
 
 /* ---- VOTCommandHelper (instanceSize 40): VoiceOver practice ("command help") mode ---- */
 @interface VOTCommandHelper : NSObject {
@@ -975,6 +1004,12 @@ typedef struct {
     int _selectedTextStartLocation;     /* 0x5c */
     int _selectedTextOperation;         /* 0x60 */
     VOTElementManagerFlags _flags;      /* 0x64 */
+#if VOT2G_TYPING_MODES
+    /* Touch Typing, after the 3GS layout (instanceSize 109 -> 120); the iPad's 3.2 vot has the same
+     * two ivars, in this order. */
+    NSArray *_availableTypingModes;     /* 0x70: Standard, Touch typing, Direct Touch Typing (VOT2G) */
+    NSString *_typingMode;              /* 0x74: the current one (retained) */
+#endif
 }
 - (void)_handleDecreaseVolume:(VOTEvent *)event;
 - (void)_handleIncreaseVolume:(VOTEvent *)event;
@@ -1008,6 +1043,10 @@ typedef struct {
 - (void)_echoSameElement:(VOTElement *)element forEvent:(VOTEvent *)event;
 - (void)_echoStatusBarStatus:(VOTElement *)element;
 - (void)_handleTracking:(VOTEvent *)event;
+#if VOT2G_TYPING_MODES
+- (float)keyboardKeyPenumbra:(VOTElement *)element;
+- (void)_handleRotorTypingModeMovement:(int)direction withEvent:(VOTEvent *)event;
+#endif
 - (void)_handleScrollStatus:(VOTEvent *)event;
 - (void)_resetOtherTapInputModes;
 - (void)_handleScrollDownPage:(VOTEvent *)event;

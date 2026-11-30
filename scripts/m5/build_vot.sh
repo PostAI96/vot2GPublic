@@ -7,6 +7,10 @@
 # Info.plist: Stephen's 3GS copy under vot/3gs_3.1.3 when present (Apple's file), else the
 # VOT2G-authored src/VoiceOverTouch/Info.plist. The rest of VoiceOverTouch.app is Apple's
 # (scripts/stage_m4_resources.sh).
+# VOT2G_TOUCH_TYPING=1 builds the optional Touch Typing (src/VoiceOverTouch/VOTTouchTyping.h, the
+# iPad's 3.2 behaviour) and VOT2G_DIRECT_TOUCH_TYPING=1 the optional Direct Touch Typing (a VOT2G
+# addition: later iOS versions have it, 3.2 does not); either or both. check_vot.sh then holds vot to
+# scripts/m5/touchtyping_allow.txt. Without either (the default) vot is the exact 3GS 3.1.3 port.
 set -euo pipefail
 
 ROOT="${VO2G_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)}"
@@ -36,6 +40,14 @@ LINK=(--pframework VoiceServices --framework AudioToolbox --framework Foundation
       --pframework Celestial --pframework ScreenReaderCore --pframework AXRuntime --lib Accessibility
       --pframework SpringBoardServices)
 COMMON=(--objc --cflag -Wall --cflag -Wextra --cflag "-I$ROOT/$S" --ldflag -no_objc_category_merging)
+if [[ ${VOT2G_TOUCH_TYPING:-0} == 1 ]]; then
+  COMMON+=(--cflag -DVOT2G_TOUCH_TYPING=1)
+  echo "== Touch Typing: on (VOT2G_TOUCH_TYPING=1)"
+fi
+if [[ ${VOT2G_DIRECT_TOUCH_TYPING:-0} == 1 ]]; then
+  COMMON+=(--cflag -DVOT2G_DIRECT_TOUCH_TYPING=1)
+  echo "== Direct Touch Typing: on (VOT2G_DIRECT_TOUCH_TYPING=1)"
+fi
 
 echo "== vot"
 "$BUILD" --type exec --out "$STAGE/$APP_REL/vot" "${COMMON[@]}" "${LINK[@]}" \

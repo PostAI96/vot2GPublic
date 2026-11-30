@@ -11,20 +11,29 @@
 #   vot/3gs_3.1.3/...                        the VoiceOver parts of the 3GS root filesystem
 #                                            (scripts/vot2g/firmware.conf lists them)
 #   vot/3gs_3.1.3_decached/                  the five shared-cache libraries, decached for Ghidra
+#   vot/ipad_3.2/System/Library/CoreServices/VoiceOverTouch.app
+#                                            with --ipad only (Touch Typing): the iPad's 3.2 VoiceOver
+#                                            app, for its typing-mode strings and its vot (the Touch
+#                                            Typing parity check); its root filesystem image is
+#                                            removed again once that is extracted
 #
 # All of it is Apple's and all of it is gitignored (vot/, tmp_rootfs/). Decryption uses Legacy iOS
 # Kit's own dmg tool and the published keys in firmware.conf; extraction uses its hfsplus tool, so
 # the same commands work on macOS and Linux and nothing needs mounting or root.
 #
 #   scripts/vot2g/firmware.sh --lik <Legacy iOS Kit dir> [--ipsw-3gs FILE] [--ipsw-2g FILE]
-#                             [--ipsw-dir DIR] [--no-2g] [--force] [--dry-run]
+#                             [--ipsw-dir DIR] [--no-2g] [--ipad] [--ipsw-ipad FILE] [--force] [--dry-run]
+#
+# --ipad downloads Apple's iPad 3.2 IPSW (iPad1,1, 7B367); --ipsw-ipad FILE uses your own 3.2 or
+# 3.2.2 (7B500) instead (SHA-1 checked against both; it implies --ipad). --ipad-only does the iPad
+# step alone (scripts/vot2g/components/touchtyping.sh, after the bootstrap's own firmware step).
 set -uo pipefail
 # shellcheck source=scripts/vot2g/lib.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 # shellcheck source=scripts/vot2g/firmware.conf
 source "$VOT2G_LIB_DIR/firmware.conf"
 
-LIK=""; IPSW_3GS=""; IPSW_2G=""; IPSW_DIR="$VOT2G_REPO/vot/ipsw"; WITH_2G=1; FORCE=0
+LIK=""; IPSW_3GS=""; IPSW_2G=""; IPSW_DIR="$VOT2G_REPO/vot/ipsw"; WITH_2G=1; FORCE=0; WITH_IPAD=0; IPAD_ONLY=0; IPSW_IPAD=""
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --lik) LIK="$2"; shift 2 ;;
@@ -32,6 +41,9 @@ while [[ $# -gt 0 ]]; do
         --ipsw-2g) IPSW_2G="$2"; shift 2 ;;
         --ipsw-dir) IPSW_DIR="$2"; shift 2 ;;
         --no-2g) WITH_2G=0; shift ;;
+        --ipad) WITH_IPAD=1; shift ;;
+        --ipad-only) WITH_IPAD=1; IPAD_ONLY=1; shift ;;
+        --ipsw-ipad) WITH_IPAD=1; IPSW_IPAD="$2"; shift 2 ;;
         --force) FORCE=1; shift ;;
         --dry-run) VOT2G_DRY_RUN=1; shift ;;
         -h|--help) sed -n '2,/^set -uo pipefail/p' "$0" | grep -v -e '^set -uo' -e 'SPDX-License-Identifier' -e '^# VOT2G-[A-Z]*-[BE][EN][GD]' | sed -e 's/^# //' -e 's/^#$//'; exit 0 ;;
@@ -134,6 +146,7 @@ hfs_extract_file() { # <image> <file in image> <dest file>
     [[ -s $3 ]] || die "could not extract /$2"
 }
 
+if [[ $IPAD_ONLY != 1 ]]; then
 step "Firmware: iPhone 3GS 3.1.3 (VoiceOver and its resources, every language)"
 IPSW_3GS="$(get_ipsw "iPhone 3GS 3.1.3" "$IPSW_3GS" "$FW_3GS_FILE" "$FW_3GS_URL" "$FW_3GS_SHA1" "$FW_3GS_BYTES")" || exit 1
 KEY="$(rootfs_key "$FW_3GS_DEVICE" "$FW_3GS_BUILD" "$FW_3GS_ROOTFS_KEY")"
@@ -160,7 +173,9 @@ else
     ok "3GS parts in $REF, cache in $INC and $TMPR, decached libraries in $DEC"
 fi
 
-if [[ $WITH_2G == 1 ]]; then
+fi   # IPAD_ONLY
+
+if [[ $WITH_2G == 1 && $IPAD_ONLY != 1 ]]; then
     step "Firmware: iPhone 2G 3.1.3 (what Legacy iOS Kit restores; reference for the static checks)"
     IPSW_2G="$(get_ipsw "iPhone 2G 3.1.3" "$IPSW_2G" "$FW_2G_FILE" "$FW_2G_URL" "$FW_2G_SHA1" "$FW_2G_BYTES")" || exit 1
     KEY="$(rootfs_key "$FW_2G_DEVICE" "$FW_2G_BUILD" "$FW_2G_ROOTFS_KEY")"
@@ -173,5 +188,49 @@ if [[ $WITH_2G == 1 ]]; then
     ok "2G root filesystem and dyld cache in $INC"
     echo "$IPSW_2G" > /dev/null
 fi
+if [[ $WITH_IPAD == 1 ]]; then
+    step "Firmware: iPad 3.2 (Touch Typing: its VoiceOverTouch.app only)"
+    if [[ -n $IPSW_IPAD ]]; then
+        [[ -s $IPSW_IPAD ]] || die "iPad IPSW not found at $IPSW_IPAD"
+        if [[ $VOT2G_DRY_RUN == 1 ]]; then
+            info "[dry-run] would check that $IPSW_IPAD is Apple's iPad1,1 3.2 or 3.2.2 IPSW"; IPAD_BUILD="$FW_IPAD_BUILD"
+        else
+            got="$(sha1_of "$IPSW_IPAD")"
+            case "$got" in
+                "$FW_IPAD_SHA1") IPAD_BUILD="$FW_IPAD_BUILD" ;;
+                "$FW_IPAD322_SHA1") IPAD_BUILD="$FW_IPAD322_BUILD" ;;
+                *) die "$IPSW_IPAD is not Apple's iPad1,1 3.2 or 3.2.2 IPSW (SHA-1 $got, expected $FW_IPAD_SHA1 or $FW_IPAD322_SHA1)" ;;
+            esac
+            ok "iPad IPSW verified (build $IPAD_BUILD, SHA-1 $got)"
+        fi
+    else
+        IPSW_IPAD="$(get_ipsw "iPad 3.2" "" "$FW_IPAD_FILE" "$FW_IPAD_URL" "$FW_IPAD_SHA1" "$FW_IPAD_BYTES")" || exit 1
+        IPAD_BUILD="$FW_IPAD_BUILD"
+    fi
+    IPAD_REF="$V/ipad_3.2"; IPAD_MARK="$IPAD_REF/.vot2g-extracted"
+    APP="${FW_IPAD_DIRS[0]}"
+    if [[ $FORCE != 1 && -s $IPAD_MARK && "$(cat "$IPAD_MARK")" == "$(sha1_tag "$IPSW_IPAD")" \
+          && -f "$IPAD_REF/$APP/vot" && -f "$IPAD_REF/$APP/English.lproj/VOTLocalizedStrings.strings" ]]; then
+        ok "iPad VoiceOver already extracted to $IPAD_REF"
+    else
+        KEY="$(rootfs_key "$FW_IPAD_DEVICE" "$IPAD_BUILD" "")"
+        [[ -n $KEY ]] || die "could not get the $FW_IPAD_DEVICE $IPAD_BUILD root filesystem key from $FW_KEYS_URL"
+        IMG="$INC/ipad_${IPAD_BUILD}_root.dmg"
+        decrypt_rootfs "iPad" "$IPSW_IPAD" "$KEY" "$IMG"
+        step "Extracting the iPad's VoiceOverTouch.app to vot/ipad_3.2"
+        for d in "${FW_IPAD_DIRS[@]}"; do info "$d/"; hfs_extract_dir "$IMG" "$d" "$IPAD_REF/$d"; done
+        if [[ $VOT2G_DRY_RUN != 1 ]]; then
+            [[ -f "$IPAD_REF/$APP/vot" && -f "$IPAD_REF/$APP/English.lproj/VOTLocalizedStrings.strings" ]] \
+                || die "the iPad root filesystem has no VoiceOverTouch.app with vot and English strings"
+            sha1_tag "$IPSW_IPAD" > "$IPAD_MARK"
+        fi
+        # Only VoiceOverTouch.app is needed: drop the 1,000 MiB image again.
+        run rm -f "${IMG:?}" "$IMG.source-sha1"
+        ok "iPad VoiceOver in $IPAD_REF"
+    fi
+fi
 echo
-echo "FIRMWARE READY: 3GS $IPSW_3GS${IPSW_2G:+, 2G $IPSW_2G}"
+ready="${IPSW_3GS:+ 3GS $IPSW_3GS}"
+[[ -n $IPSW_2G ]] && ready+="${ready:+,} 2G $IPSW_2G"
+[[ -n $IPSW_IPAD ]] && ready+="${ready:+,} iPad $IPSW_IPAD"
+echo "FIRMWARE READY:$ready"

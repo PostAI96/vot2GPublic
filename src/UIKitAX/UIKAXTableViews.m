@@ -1647,7 +1647,15 @@ static Class _DeleteConfirmClass = Nil;
 }
 
 /* The header or footer children: a custom view's accessible elements (one mock view each, this
- * element being their delegate), the label of a custom UILabel, or the data source's title. */
+ * element being their delegate), the label of a custom UILabel, or the data source's title.
+ *
+ * VOT2G crash fix, a deliberate deviation from the 3GS port: the 3GS asks the table for this section's
+ * header or footer as it is. SpringBoard's Spotlight table (SBSearchController) raises from
+ * -tableView:viewForHeaderInSection: (in -_groupForSection:) when the section is out of date, for
+ * example after the results changed, and the exception ends SpringBoard (Stephen's iPhone 2G,
+ * 29 November 2026: SIGABRT four times in 13 minutes, all with this stack). So a section the table no
+ * longer has gets no children, and an exception from the table, its delegate or its data source
+ * gives no children instead of ending the app. scripts/m5/check_uikit_ax.sh lists the difference. */
 - (id)accessibilityChildren {
     if (_children != nil) {
         return _children;
@@ -1655,39 +1663,47 @@ static Class _DeleteConfirmClass = Nil;
     _children = [[NSMutableArray allocWithZone:NULL] init];
     id table = [self accessibilityContainer];
     NSInteger section = [self section];
-    id delegate = [table delegate];
-    id dataSource = [table dataSource];
-    BOOL wantsCustom = _isHeader ? [table _delegateWantsCustomHeaderForSection:section]
-                                 : [table _delegateWantsCustomFooterForSection:section];
-    id title;
-    if (wantsCustom) {
-        id view = _isHeader ? [table _visibleHeaderViewForSection:section] : [table _visibleFooterViewForSection:section];
-        if (view == nil) {
-            view = _isHeader ? [delegate tableView:table viewForHeaderInSection:section]
-                             : [delegate tableView:table viewForFooterInSection:section];
-        }
-        if (![view isKindOfClass:[UILabel class]]) {
-            for (id element in [self _accessibilityAccessibleElementsInView:view]) {
-                UIAccessibilityElementMockView *mock =
-                    [[UIAccessibilityElementMockView alloc] initWithAccessibilityContainer:self];
-                [mock setDelegate:self];
-                [mock setView:element];
-                [_children addObject:mock];
-                [mock release];
-            }
-            return _children;
-        }
-        title = [view accessibilityLabel];
-    } else {
-        BOOL wantsTitle = _isHeader ? [table _delegateWantsHeaderTitleForSection:section]
-                                    : [table _delegateWantsFooterTitleForSection:section];
-        if (!wantsTitle) {
-            return _children;
-        }
-        title = _isHeader ? [dataSource tableView:table titleForHeaderInSection:section]
-                          : [dataSource tableView:table titleForFooterInSection:section];
+    if (section < 0 || section >= [table numberOfSections]) {   /* VOT2G crash fix */
+        return _children;
     }
-    [self _appendTextChildWithTitle:title];
+    @try {   /* VOT2G crash fix */
+        id delegate = [table delegate];
+        id dataSource = [table dataSource];
+        BOOL wantsCustom = _isHeader ? [table _delegateWantsCustomHeaderForSection:section]
+                                     : [table _delegateWantsCustomFooterForSection:section];
+        id title;
+        if (wantsCustom) {
+            id view = _isHeader ? [table _visibleHeaderViewForSection:section] : [table _visibleFooterViewForSection:section];
+            if (view == nil) {
+                view = _isHeader ? [delegate tableView:table viewForHeaderInSection:section]
+                                 : [delegate tableView:table viewForFooterInSection:section];
+            }
+            if (![view isKindOfClass:[UILabel class]]) {
+                for (id element in [self _accessibilityAccessibleElementsInView:view]) {
+                    UIAccessibilityElementMockView *mock =
+                        [[UIAccessibilityElementMockView alloc] initWithAccessibilityContainer:self];
+                    [mock setDelegate:self];
+                    [mock setView:element];
+                    [_children addObject:mock];
+                    [mock release];
+                }
+                return _children;
+            }
+            title = [view accessibilityLabel];
+        } else {
+            BOOL wantsTitle = _isHeader ? [table _delegateWantsHeaderTitleForSection:section]
+                                        : [table _delegateWantsFooterTitleForSection:section];
+            if (!wantsTitle) {
+                return _children;
+            }
+            title = _isHeader ? [dataSource tableView:table titleForHeaderInSection:section]
+                              : [dataSource tableView:table titleForFooterInSection:section];
+        }
+        [self _appendTextChildWithTitle:title];
+    } @catch (NSException *exception) {   /* VOT2G crash fix: no children rather than a crash */
+        (void)exception;
+        [_children removeAllObjects];
+    }
     return _children;
 }
 
