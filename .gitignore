@@ -98,3 +98,4 @@ sdk/tbd/
 analysis/
 stage/rootfs/
 iPhone vmdecrypt keys.rtf
+.venv-armv6/

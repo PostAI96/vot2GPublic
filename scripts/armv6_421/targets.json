@@ -1,0 +1,102 @@
+{
+  "_comment": [
+    "VOT2G iOS 4.2.1 on ARMv6. Which 4.2.1 accessibility bundles each ARMv6 target gets.",
+    "The iPod3,1 and iPhone2,1 4.2.1 AccessibilityBundles lists are identical (62 entries) and every file",
+    "in them is byte-identical, so the per-device set is decided by whether the bundle's host (app,",
+    "framework, preference bundle, plug-in) exists in that target's own 4.2.1 root filesystem.",
+    "Checked against votdiff/<target>/rootfs_listing.txt on 2026-12-01 (see docs/armv6-421.md)."
+  ],
+  "common_bundles": [
+    "AccessibilitySettingsLoader.bundle",
+    "AccountSettingsUI.axbundle",
+    "AddressBookUIFramework.axbundle",
+    "AdSheet.axbundle",
+    "AirPortSettings.axbundle",
+    "AppStore.axbundle",
+    "BluetoothSettings.axbundle",
+    "Calculator.axbundle",
+    "Camera.axbundle",
+    "ChatKitFramework.axbundle",
+    "ConferenceFramework.axbundle",
+    "Contacts.axbundle",
+    "EventKitUIFramework.axbundle",
+    "GameKitFramework.axbundle",
+    "iAdFramework.axbundle",
+    "iTunesStoreFramework.axbundle",
+    "iTunesStoreUIFramework.axbundle",
+    "KeyboardSettings.axbundle",
+    "MailAttachmentPlugin.axbundle",
+    "ManagedConfigurationUI.axbundle",
+    "MapKitFramework.axbundle",
+    "Maps.axbundle",
+    "MediaPlayerFramework.axbundle",
+    "MessageUIFramework.axbundle",
+    "MobileCal.axbundle",
+    "MobileMail.axbundle",
+    "MobileMailSettings.axbundle",
+    "MobileMusicPlayer.axbundle",
+    "MobileNotes.axbundle",
+    "MobileSafari.axbundle",
+    "MobileSlideShow.axbundle",
+    "MobileStore.axbundle",
+    "MobileTimer.axbundle",
+    "PhotoLibraryFramework.axbundle",
+    "Preferences.axbundle",
+    "PreferencesFramework.axbundle",
+    "PublishToMobileMe.axbundle",
+    "PublishToYouTube.axbundle",
+    "QuickLook.axbundle",
+    "QuickTime Plugin.axbundle",
+    "SearchSettings.axbundle",
+    "SpringBoard.axbundle",
+    "Stocks.axbundle",
+    "TelephonyUIFramework.axbundle",
+    "TextInput_ja.axbundle",
+    "TrustMe.axbundle",
+    "UIKit.axbundle",
+    "VoiceMemos.axbundle",
+    "VoiceMemosFramework.axbundle",
+    "Wallpaper.axbundle",
+    "Weather.axbundle",
+    "WebSheet.axbundle",
+    "WirelessModemSettings.axbundle",
+    "YouTube.axbundle",
+    "YouTubePlugIn.axbundle"
+  ],
+  "targets": {
+    "iPhone1,2": {
+      "name": "iPhone 3G, iOS 4.2.1 (8C148)",
+      "armv7_source": "3gs_4.2.1",
+      "rootfs": "iphone1-2_4.2.1",
+      "extra_bundles": [
+        "MobilePhone.axbundle",
+        "MobileSMS.axbundle"
+      ]
+    },
+    "iPod2,1": {
+      "name": "iPod touch 2nd generation, iOS 4.2.1 (8C148)",
+      "armv7_source": "ipod3_4.2.1",
+      "rootfs": "ipod2_4.2.1",
+      "extra_bundles": [
+        "Nike.axbundle",
+        "SportsTrainerFramework.axbundle",
+        "VictoriaSettings.axbundle"
+      ]
+    }
+  },
+  "not_built": {
+    "Compass.axbundle": "no Compass app on either ARMv6 target (no magnetometer)",
+    "PictureFramePlugin.axbundle": "no PictureFramePlugin host on either ARMv6 target",
+    "Game Center.axbundle": "has no executable (localizations only) and is already in both ARMv6 4.2.1 firmwares",
+    "iPod.vsplugin": "Voice Control plug-in whose executable exists only inside the ARMv7 shared cache; not needed for VoiceOver",
+    "VoiceDial.vsplugin": "iPhone2,1-only Voice Control plug-in, executable only inside the ARMv7 shared cache; not needed for VoiceOver"
+  },
+  "vsplugins_common": [],
+  "optional_vsplugins": {
+    "_comment": "Voice Control plug-ins (projectRules.md Findings: Base.vsplugin and VoiceDial.vsplugin are Voice Control, not speech output). Base is a standalone file: built and verified, kept out of the install trees (the targets have no Voice Control, and its RecognitionResources are not staged).",
+    "Base.vsplugin": [
+      "iPhone1,2",
+      "iPod2,1"
+    ]
+  }
+}
