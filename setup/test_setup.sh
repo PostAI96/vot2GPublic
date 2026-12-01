@@ -1,0 +1,557 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Drives setup.sh through every path without any device, and checks what it says and does.
+#
+#   setup/test_setup.sh [--bash PATH] [--ipsw-dir DIR] [-v]
+#
+# It builds a throw-away VOT2G "origin" in a temporary folder: a main branch with this setup.sh, and
+# build branches whose bootstrap, live_install.sh and run_restore.sh are stubs that only record how
+# they were called (313, 421 and BSI-Legacy as they are meant to be, 313old and 421old as the public
+# branches were before setup existed, BSIold a Braille Screen Input branch without --device). Legacy iOS Kit is a stub too. Device detection always comes from
+# setup/fixtures (VOT2G_FAKE_DEVICE) and the SSH check from VOT2G_FAKE_SSH; VOT2G_TEST_NO_HARDWARE=1
+# makes setup refuse to touch real tools if either is ever missing. Nothing outside the temporary
+# folder is changed.
+#
+# --ipsw-dir DIR: a folder holding real IPSWs (searched to depth 3); the cases that check the SHA-1
+# of a --firmwarePath file run when the files they need are there. --bash: the bash to test with
+# (macOS's /bin/bash 3.2 and a current bash should both pass).
+# shellcheck disable=SC2016,SC2001,SC2013  # stubs are written with literal $ on purpose
+set -uo pipefail
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+SRC="$(cd "$HERE/.." && pwd)"
+FIX="$HERE/fixtures"
+BASH_BIN=bash; IPSW_DIR=""; VERBOSE=0
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --bash) BASH_BIN="$2"; shift 2 ;;
+        --ipsw-dir) IPSW_DIR="$(cd "$2" && pwd -P)"; shift 2 ;;
+        -v) VERBOSE=1; shift ;;
+        *) echo "unknown option $1" >&2; exit 2 ;;
+    esac
+done
+T="$(cd "$(mktemp -d "${TMPDIR:-/tmp}/vot2g-setup-test.XXXXXX")" && pwd -P)"
+trap 'rm -rf "$T"' EXIT
+export GIT_AUTHOR_NAME=test GIT_AUTHOR_EMAIL=test@example.invalid GIT_COMMITTER_NAME=test GIT_COMMITTER_EMAIL=test@example.invalid
+export GIT_CONFIG_NOSYSTEM=1 HOME="$T/home"; mkdir -p "$HOME"
+git config --global init.defaultBranch main; git config --global advice.detachedHead false
+
+# ---------------------------------------------------------------- the fake origin
+stub_boot() { # <file> <flags...>: a bootstrap stub that knows these flags and records its arguments
+    local f="$1" fl; shift
+    mkdir -p "$(dirname "$f")"
+    {
+        echo '#!/usr/bin/env bash'
+        echo '# test stub: records how it was called, makes a payload'
+        echo 'echo "$0" >> "$TEST_CALLS"; echo "ARGS $*" >> "$TEST_CALLS"'
+        echo 'case x in'
+        for fl in "$@"; do echo "        $fl) ;;"; done
+        echo 'esac'
+        echo 'R="$(cd "$(dirname "$0")" && git rev-parse --show-toplevel)"'
+        echo 'mkdir -p "$R/build/ipsw" && echo payload > "$R/build/ipsw/vot2g.tar"'
+        echo '[[ -z ${TEST_BUILD_FAIL:-} ]]'
+    } > "$f"
+    chmod +x "$f"
+}
+stub_scripts() { # <worktree root> <live_install knows --device: 1|0>
+    mkdir -p "$1/scripts/vot2g"
+    cat > "$1/scripts/vot2g/live_install.sh" <<'EOF'
+#!/usr/bin/env bash
+# test stub
+case x in
+        --tar) ;;
+EOF
+    [[ $2 == 1 ]] && echo '        --device) ;;' >> "$1/scripts/vot2g/live_install.sh"
+    cat >> "$1/scripts/vot2g/live_install.sh" <<'EOF'
+esac
+echo "LIVE $* WRAP=${VOT2G_SSH_WRAP:-} PASS=${SSHPASS:+set}" >> "$TEST_CALLS"
+[[ -n ${TEST_BRICK:-} ]] && rm -f "$VOT2G_FAKE_DEVICE/ideviceinfo.txt"
+[[ -z ${TEST_LIVE_FAIL:-} ]]
+EOF
+    cat > "$1/scripts/vot2g/run_restore.sh" <<'EOF'
+#!/usr/bin/env bash
+echo "RESTORE $*" >> "$TEST_CALLS"
+EOF
+    chmod +x "$1/scripts/vot2g/"*.sh
+}
+make_origin() {
+    local w="$T/work"
+    git init -q "$w"
+    mkdir -p "$w/setup"
+    cp "$SRC/setup.sh" "$w/"; cp "$SRC/setup/lib.sh" "$w/setup/"
+    git -C "$w" add -A && git -C "$w" commit -qm main
+    git -C "$w" checkout -q --orphan 313 && git -C "$w" rm -rqf . && rm -rf "${w:?}/setup" "$w/setup.sh"
+    stub_boot "$w/bootstrap.sh" --lik-dir --device --touch-typing --secure-character --direct-touch-typing \
+        --ipsw-3gs --ipsw-2g --ipsw-ipad --ipsw-target --ipsw-dir
+    stub_scripts "$w" 1
+    git -C "$w" add -A && git -C "$w" commit -qm 313
+    git -C "$w" checkout -q --orphan BSI-Legacy && git -C "$w" rm -rqf .
+    stub_boot "$w/bootstrap.sh" --lik-dir --device --touch-typing --secure-character --direct-touch-typing --braille-screen-input \
+        --ipsw-3gs --ipsw-2g --ipsw-ipad --ipsw-target --ipsw-dir
+    stub_scripts "$w" 1
+    git -C "$w" add -A && git -C "$w" commit -qm BSI-Legacy
+    git -C "$w" checkout -q --orphan BSIold && git -C "$w" rm -rqf .
+    stub_boot "$w/bootstrap.sh" --lik-dir --touch-typing --secure-character --direct-touch-typing --braille-screen-input \
+        --ipsw-3gs --ipsw-2g --ipsw-ipad
+    stub_scripts "$w" 0
+    git -C "$w" add -A && git -C "$w" commit -qm BSIold
+    git -C "$w" checkout -q --orphan 313old && git -C "$w" rm -rqf .
+    stub_boot "$w/bootstrap.sh" --lik-dir --touch-typing --direct-touch-typing --ipsw-3gs --ipsw-2g --ipsw-ipad
+    stub_scripts "$w" 0
+    git -C "$w" add -A && git -C "$w" commit -qm 313old
+    git -C "$w" checkout -q --orphan 421 && git -C "$w" rm -rqf .
+    stub_boot "$w/bootstrap.sh" --lik-dir --touch-typing --direct-touch-typing
+    stub_boot "$w/scripts/armv6_421/bootstrap_421.sh" --lik-dir --device --ipsw --ipsw-dir
+    stub_scripts "$w" 1
+    git -C "$w" add -A && git -C "$w" commit -qm 421
+    git -C "$w" checkout -q --orphan 421old && git -C "$w" rm -rqf .
+    stub_boot "$w/bootstrap.sh" --lik-dir --touch-typing --direct-touch-typing
+    git -C "$w" add -A && git -C "$w" commit -qm 421old
+    git -C "$w" checkout -q main
+    git clone -q --bare "$w" "$T/origin.git"
+    git clone -q "$T/origin.git" "$T/clone"
+    # Legacy iOS Kit stub: restore.sh records its arguments; no device tools at all.
+    mkdir -p "$T/lik/bin/macos" "$T/lik/bin/linux"
+    printf '#!/usr/bin/env bash\necho "LIK $*" >> "$TEST_CALLS"\n' > "$T/lik/restore.sh"; chmod +x "$T/lik/restore.sh"
+}
+make_origin
+CLONE="$T/clone"
+export TEST_CALLS="$T/calls.log"
+
+# ---------------------------------------------------------------- running and checking
+PASSED=0; FAILED=0; CASE=""; CASE_OK=1
+begin() { CASE="$1"; CASE_OK=1; : > "$T/calls.log"; }
+fail() { CASE_OK=0; echo "  FAIL [$CASE]: $*"; }
+end() {
+    if (( CASE_OK )); then PASSED=$((PASSED + 1)); (( VERBOSE )) && echo "  ok   $CASE"
+    else FAILED=$((FAILED + 1)); echo "----- output of [$CASE]:"; sed 's/^/  | /' <<< "$OUT"; echo "----- calls:"; sed 's/^/  | /' "$T/calls.log"; fi
+}
+# setup_run <fixture> <ssh yes|no> <stdin text, printf %b> <setup args...>
+setup_run() {
+    local fixt="$1" ssh="$2" input="$3"; shift 3
+    local fdir="$T/fixture"; rm -rf "$fdir"; mkdir -p "$fdir"; cp "$FIX/$fixt"/* "$fdir/" 2>/dev/null
+    OUT="$(printf '%b' "$input" | env VOT2G_FAKE_DEVICE="$fdir" VOT2G_FAKE_SSH="$ssh" VOT2G_TEST_NO_HARDWARE=1 \
+        VOT2G_RECHECK_SLEEP=0 "$BASH_BIN" "$CLONE/setup.sh" --lik-dir "$T/lik" "$@" 2>&1)"
+    RC=$?
+}
+has()    { grep -qF -- "$1" <<< "$OUT" || fail "output lacks: $1"; }
+hasnt()  { ! grep -qF -- "$1" <<< "$OUT" || fail "output should not have: $1"; }
+called() { grep -qF -- "$1" "$T/calls.log" || fail "no call with: $1"; }
+notcalled() { ! grep -qF -- "$1" "$T/calls.log" || fail "unexpected call with: $1"; }
+rc()     { [[ $RC == "$1" ]] || fail "exit code $RC, expected $1"; }
+
+echo "Testing setup.sh with $("$BASH_BIN" -c 'echo bash $BASH_VERSION')"
+
+# ---------------------------------------------------------------- syntax
+begin "bash -n and shellcheck"
+for f in "$SRC/setup.sh" "$SRC/setup/lib.sh" "$SRC/setup/test_setup.sh"; do
+    "$BASH_BIN" -n "$f" || fail "bash -n $f"
+done
+if command -v shellcheck > /dev/null; then
+    OUT="$(cd "$SRC" && shellcheck -x setup.sh setup/lib.sh setup/test_setup.sh 2>&1)" || fail "shellcheck"
+else
+    echo "  (shellcheck not installed: skipped)"
+fi
+end
+
+begin "firmware table agrees with firmware.conf"
+OUT=""
+if [[ -f $SRC/scripts/vot2g/firmware.conf ]]; then
+    for h in $(awk 'NF {print $1}' <<< "$(sed -n '/^SETUP_FIRMWARE="/,/^"/p' "$SRC/setup/lib.sh" | grep -v '"')"); do
+        grep -q "$h" "$SRC/scripts/vot2g/firmware.conf" || fail "SHA-1 $h is in setup/lib.sh but not in scripts/vot2g/firmware.conf"
+    done
+else
+    echo "  (no scripts/vot2g/firmware.conf in this checkout: skipped)"
+fi
+end
+
+# ---------------------------------------------------------------- menus, no device (dry runs)
+begin "no device, iPhone 2G from the menu"
+setup_run none no '1\n1\n\n\nyes\n' --dry-run
+rc 0; has "No device is connected over USB, so please choose the target from the list."
+has "Which device? 1, iPhone 2G. 2, iPhone 3G. 3, iPod touch 1st generation. 4, iPod touch 2nd generation."
+has "You chose 1, iPhone 2G."; has "The iPhone 2G gets iPhone OS 3.1.3, its last version."
+has "Which VoiceOver? 1, VoiceOver as it was in iPhone OS 3.1.3. 2, VoiceOver with the iPhone OS 3.2 enhancements, Touch Typing and the secure character sound, which downloads the iPad's iPhone OS 3.2 IPSW (about 457 MiB) to build them."
+has "Add Direct Touch Typing"; has "Add Braille Screen Input"
+has "iPhone 2G, iOS 3.1.3, branch 313, VoiceOver as in 3.1.3, Direct Touch Typing no, Braille Screen Input no, firmware downloaded automatically. Continue?"
+has "[dry-run] git -C $CLONE worktree add --quiet --track -b 313 $CLONE/worktrees/313 origin/313"
+has "$CLONE/worktrees/313/bootstrap.sh --lik-dir $T/lik --device iPhone1,1 --touch-typing no --secure-character no --direct-touch-typing no --ipsw-dir $CLONE/firmware"
+hasnt "--braille-screen-input"; hasnt "BSI-Legacy"
+has "No device is connected over USB."; has "VOT2G was not installed."
+[[ ! -e $CLONE/worktrees ]] || fail "a dry run created the worktrees folder"
+end
+
+begin "no device, iPhone 3G, default OS 4.2.1"
+setup_run none no '2\n\nyes\n' --dry-run
+rc 0; has "Which iOS version for the iPhone 3G? 1, 3.1.3. 2, 4.2.1, its last version."
+has "You chose 2, 4.2.1, its last version."; has "The 4.2.1 build has no optional features yet"
+has "iPhone 3G, iOS 4.2.1, branch 421, firmware downloaded automatically. Continue?"
+has "scripts/armv6_421/bootstrap_421.sh --lik-dir $T/lik --device iPhone1,2"
+hasnt "Which VoiceOver?"
+end
+
+begin "no device, iPhone 3G on 3.1.3 reuses the 2G build"
+setup_run none no '2\n1\n2\nno\nno\n\n' --dry-run
+rc 0; has "On 3.1.3 the iPhone 3G uses the iPhone 2G build"
+has "iPhone 3G, iOS 3.1.3, branch 313, VoiceOver with the 3.2 enhancements, Direct Touch Typing no"
+has "--device iPhone1,2 --touch-typing yes --secure-character yes --direct-touch-typing no"
+end
+
+begin "no device, iPod touch 1G (mirror firmware)"
+setup_run none no '3\n\nyes\n\n\n' --dry-run
+rc 0; has "The iPod touch 1st generation gets iPhone OS 3.1.3"
+has "Apple no longer offers the iPod touch 3.1.3 firmware"
+has "--device iPod1,1"; has "Direct Touch Typing yes"
+end
+
+begin "no device, iPod touch 2G on 4.2.1"
+setup_run none no '4\n2\n\n' --dry-run
+rc 0; has "iPod touch 2nd generation, iOS 4.2.1, branch 421"; has "bootstrap_421.sh --lik-dir $T/lik --device iPod2,1"
+end
+
+begin "invalid menu answers are asked again"
+setup_run none no '9\nabc\n0\n2\n2\n\n' --dry-run
+rc 0; has "Please type a number from 1 to 4."; has "You chose 2, iPhone 3G."
+end
+
+begin "no answer to a question without a default stops"
+setup_run none no '' --dry-run
+rc 1; has "STOPPED: no answer was given to: Which device?"
+end
+
+begin "read-back answered no changes nothing"
+setup_run none no '1\n\n\n\nno\n' --dry-run
+rc 0; has "Stopped. Nothing was changed."; hasnt "worktree add"; hasnt "bootstrap"
+end
+
+# ---------------------------------------------------------------- detection
+for fx in normal-iPhone1,1-3.1.3 normal-iPhone1,2-3.1.3 normal-iPhone1,2-4.2.1 normal-iPod1,1-3.1.3 normal-iPod2,1-3.1.3 normal-iPod2,1-4.2.1; do
+    dev="$(cut -d- -f2 <<< "$fx")"; os="$(cut -d- -f3 <<< "$fx")"
+    begin "detected $dev on $os, yes"
+    setup_run "$fx" yes 'yes\n\n\n\n\n3\n' --dry-run
+    rc 0; has "on iOS $os, connected over USB."; has "Build VOT2G for this"; has "You answered yes."
+    hasnt "Which device?"; hasnt "Which iOS version"
+    has ", iOS $os, branch $([[ $os == 3.1.3 ]] && echo 313 || echo 421)"
+    has "--device $dev"
+    has "answers over SSH."; has "How should VOT2G be installed? 1, install on top"
+    end
+done
+
+begin "detected iPhone 3G on 4.2.1, no, back to the menu"
+setup_run normal-iPhone1,2-4.2.1 yes 'no\n4\n1\n\n\n\n\n' --dry-run
+rc 0; has "Then please choose the target from the list."; has "Which device?"
+has "iPod touch 2nd generation, iOS 3.1.3, branch 313"; has "--device iPod2,1"
+has "The connected device is an iPhone 3G, not the iPod touch 2nd generation this build is for, so setup will not install on it."
+has "VOT2G was not installed."
+end
+
+begin "detected device on another iOS version"
+setup_run normal-iPhone1,2-4.1 no '2\n\n\n' --dry-run
+rc 0; has "Found an iPhone 3G (iPhone1,2) on iOS 4.1, connected over USB."
+has "VOT2G builds for iOS 3.1.3 and 4.2.1 on this device, not 4.1, so please choose the target from the list."
+has "runs iOS 4.1, not 4.2.1, so VOT2G cannot be installed on top"
+has "How should VOT2G be installed? 1, clean restore with a custom IPSW that contains VOT2G; this erases the device. 2, do not install now."
+end
+
+begin "detected device that is not one of the four"
+setup_run normal-iPhone2,1-6.1.3 no '1\n\n\n\n\n' --dry-run
+rc 0; has "Found an iPhone 3GS"; has "VOT2G is for the iPhone 2G, iPhone 3G and the first two iPod touch generations only"
+has "Which device?"; has "not the iPhone 2G this build is for"
+end
+
+begin "recovery mode, S5L8900 (cannot be told apart)"
+setup_run recovery-s5l8900 no '1\n\n\n\n\n1\nyes\n' --dry-run
+rc 0; has "in Recovery mode; in this mode they all look the same, so please choose it from the list."
+has "Which device?"; has "The device is in Recovery mode, so only a restore is possible."
+has "A clean restore erases everything on the iPhone 2G and puts iOS 3.1.3 with VOT2G on it. Continue?"
+has "[dry-run] cp -f $CLONE/worktrees/313/build/ipsw/vot2g.tar $T/lik/build/ipsw/vot2g.tar"
+has "run_restore.sh --lik $T/lik --old-menu --jailbreak"
+end
+
+begin "erase question: y is not enough"
+setup_run recovery-s5l8900 no '1\n\n\n\n\n1\ny\n' --dry-run
+rc 0; has "You did not type yes, so nothing will be erased."; hasnt "run_restore.sh"
+end
+
+begin "erase question is asked even with --yes"
+setup_run recovery-s5l8900 no '' --dry-run --yes --device iPhone1,1 --install restore
+rc 0; has "erases everything on the iPhone 2G"; has "No answer, so nothing will be erased."; hasnt "run_restore.sh"
+end
+
+begin "DFU mode iPhone 3G: yes, then the iOS question"
+setup_run dfu-iPhone1,2 no 'yes\n2\n\n2\n' --dry-run
+rc 0; has "Found an iPhone 3G (iPhone1,2) in DFU mode, connected over USB."; has "Its iOS version cannot be read in DFU mode."
+has "Which iOS version for the iPhone 3G?"; has "iPhone 3G, iOS 4.2.1, branch 421"; has "only a restore is possible"
+has "You chose 2, do not install now."
+end
+
+begin "DFU mode iPhone 2G is identified"
+setup_run dfu-iPhone1,1 no 'yes\n\n\n\n\n2\n' --dry-run
+rc 0; has "Found an iPhone 2G (iPhone1,1) in DFU mode"; hasnt "Which device?"
+end
+
+begin "recovery mode iPod touch 2G"
+setup_run recovery-iPod2,1 no 'yes\n1\n\n\n\n\n2\n' --dry-run
+rc 0; has "Found an iPod touch 2nd generation (iPod2,1) in Recovery mode"; has "iPod touch 2nd generation, iOS 3.1.3, branch 313"
+end
+
+begin "DFU iPod touch 2G, 4.2.1 restore from flags"
+setup_run dfu-iPod2,1 no '\nyes\n' --dry-run --device iPod2,1 --os 4.2.1 --install restore
+rc 0; hasnt "Found"; has "erases everything on the iPod touch 2nd generation and puts iOS 4.2.1"; has "listed as the latest iOS"
+has "run_restore.sh"
+end
+
+begin "normal mode without SSH: jailbreak then install on top"
+setup_run normal-iPod1,1-3.1.3 no 'yes\n\n\n\n\n1\n\n' --dry-run
+rc 0; has "does not answer over SSH"; has "1, jailbreak it with Legacy iOS Kit, which keeps your apps and data, then install on top. 2, clean restore"
+has "Choose Jailbreak Device"; has "[dry-run] in $T/lik: ./restore.sh --old-menu"
+has "Installing VOT2G on the iPod touch 1st generation on iOS 3.1.3 has not been tried on a real device yet."
+has "live_install.sh --tar $CLONE/worktrees/313/build/ipsw/vot2g.tar --device iPod1,1 --os 3.1.3 --port 2222 --respring"
+end
+
+begin "iPhone 3G on 4.2.1 without SSH: no jailbreak offered"
+setup_run normal-iPhone1,2-4.2.1 no 'yes\n\n\n' --dry-run
+rc 0; has "Legacy iOS Kit cannot jailbreak an iPhone 3G that is already on 4.2.1"
+has "How should VOT2G be installed? 1, clean restore"; hasnt "1, jailbreak"
+end
+
+begin "iPod touch 2G on 4.2.1 without SSH: jailbreak offered"
+setup_run normal-iPod2,1-4.2.1 no 'yes\n\n\n' --dry-run
+rc 0; has "1, jailbreak it with Legacy iOS Kit"
+end
+
+# ---------------------------------------------------------------- flags only
+begin "everything from flags, no questions read"
+setup_run normal-iPhone1,1-3.1.3 yes '' --dry-run --yes --device iPhone1,1 --os 3.1.3 --voiceover 3.2 --direct-touch-typing yes --braille-screen-input no --install on-top
+rc 0; hasnt "Which"; hasnt "Found"
+has "iPhone 2G, iOS 3.1.3, branch 313, VoiceOver with the 3.2 enhancements, Direct Touch Typing yes, Braille Screen Input no, firmware downloaded automatically, then install: on-top. Continue?"
+has "--device iPhone1,1 --touch-typing yes --secure-character yes --direct-touch-typing yes --ipsw-dir $CLONE/firmware --yes"
+has "live_install.sh --tar"; hasnt "has not been tried"
+end
+
+begin "--yes takes defaults"
+setup_run none no '' --dry-run --yes --device iPod2,1
+rc 0; has "Answered 2, 4.2.1, its last version, because of --yes."; has "iPod touch 2nd generation, iOS 4.2.1"
+end
+
+begin "--install on-top without SSH is refused"
+setup_run normal-iPhone1,2-3.1.3 no '' --dry-run --yes --device iPhone1,2 --os 3.1.3 --install on-top
+rc 1; has "STOPPED: --install on-top is not possible with the device as it is now; possible: jailbreak restore none"
+end
+
+begin "--install restore with no device is refused"
+setup_run none no '' --dry-run --yes --device iPhone1,1 --install restore
+rc 1; has "needs the iPhone 2G connected over USB"
+end
+
+for bad in "--device iPhone2,1" "--os 4.1" "--device iPhone1,1 --os 4.2.1" "--device iPod1,1 --os 4.2.1" "--voiceover 4" "--install wipe" "--direct-touch-typing maybe"; do
+    begin "bad option: $bad"
+    # shellcheck disable=SC2086
+    setup_run none no '' --dry-run $bad
+    rc 1; has "STOPPED:"
+    end
+done
+
+begin "4.2.1 with a 3.1.3 feature flag"
+setup_run none no '' --dry-run --device iPhone1,2 --os 4.2.1 --voiceover 3.2
+rc 1; has "the 4.2.1 build has no optional features yet"
+end
+
+# ---------------------------------------------------------------- branches as they were before setup
+begin "old 313 branch: no secure character, no braille screen input, iPhone 2G only"
+OUT="$(VOT2G_BRANCH_313=313old VOT2G_BRANCH_BSI=nosuchbranch; export VOT2G_BRANCH_313 VOT2G_BRANCH_BSI; setup_run none no '1\n2\n\n\n' --dry-run; echo "$OUT"; echo "RC=$RC")"
+has "VoiceOver with the iPhone OS 3.2 enhancement Touch Typing, which downloads the iPad's iPhone OS 3.2 IPSW (about 457 MiB) to build it (this branch does not have the secure character sound yet)"
+hasnt "Braille Screen Input"; has "bootstrap.sh --lik-dir $T/lik --touch-typing yes --direct-touch-typing no"; hasnt "bootstrap.sh --lik-dir $T/lik --device"
+end
+
+begin "old 313 branch cannot build for the iPod touch"
+OUT="$(VOT2G_BRANCH_313=313old; export VOT2G_BRANCH_313; setup_run none no '3\n' --dry-run; echo "$OUT")"
+has "builds for the iPhone 2G only so far"
+end
+
+begin "old 421 branch has no 4.2.1 bootstrap"
+OUT="$(VOT2G_BRANCH_421=421old; export VOT2G_BRANCH_421; setup_run none no '2\n2\n' --dry-run; echo "$OUT")"
+has "has no scripts/armv6_421/bootstrap_421.sh yet"
+end
+
+# ---------------------------------------------------------------- add-ons: defaults and Braille Screen Input
+begin "every add-on defaults to no (only Return pressed)"
+setup_run none no '1\n\n\n\n\n' --dry-run
+rc 0; has "You chose 1, VoiceOver as it was in iPhone OS 3.1.3."
+has "iPhone 2G, iOS 3.1.3, branch 313, VoiceOver as in 3.1.3, Direct Touch Typing no, Braille Screen Input no, firmware downloaded automatically. Continue?"
+has "bootstrap.sh --lik-dir $T/lik --device iPhone1,1 --touch-typing no --secure-character no --direct-touch-typing no --ipsw-dir"
+hasnt "--braille-screen-input"; hasnt "BSI-Legacy"
+end
+
+begin "every add-on defaults to no (--yes)"
+setup_run none no '' --dry-run --yes --device iPod1,1
+rc 0; has "iPod touch 1st generation, iOS 3.1.3, branch 313, VoiceOver as in 3.1.3, Direct Touch Typing no, Braille Screen Input no"
+has "--device iPod1,1 --touch-typing no --secure-character no --direct-touch-typing no --ipsw-dir $CLONE/firmware --yes"
+end
+
+begin "every add-on defaults to no (end of input)"
+setup_run none no '1\n' --dry-run
+rc 0; has "VoiceOver as in 3.1.3, Direct Touch Typing no, Braille Screen Input no"; hasnt "--touch-typing yes"
+end
+
+begin "Braille Screen Input yes builds from BSI-Legacy"
+setup_run none no '1\n2\nyes\nyes\n\n' --dry-run
+rc 0; has "Add Braille Screen Input, for typing braille on the screen?"
+has "Braille Screen Input is built from branch BSI-Legacy, which is branch 313 plus Braille Screen Input, so setup builds from that branch, in $CLONE/worktrees/BSI-Legacy."
+has "iPhone 2G, iOS 3.1.3, branch BSI-Legacy, VoiceOver with the 3.2 enhancements, Direct Touch Typing yes, Braille Screen Input yes"
+has "[dry-run] git -C $CLONE worktree add --quiet --track -b BSI-Legacy $CLONE/worktrees/BSI-Legacy origin/BSI-Legacy"
+has "$CLONE/worktrees/BSI-Legacy/bootstrap.sh --lik-dir $T/lik --device iPhone1,1 --touch-typing yes --secure-character yes --direct-touch-typing yes --braille-screen-input yes --ipsw-dir $CLONE/firmware"
+hasnt "worktrees/313"
+end
+
+begin "--braille-screen-input yes from flags, iPod touch 2G"
+setup_run none no '' --dry-run --yes --device iPod2,1 --os 3.1.3 --braille-screen-input yes
+rc 0; has "branch BSI-Legacy, VoiceOver as in 3.1.3, Direct Touch Typing no, Braille Screen Input yes"
+has "--device iPod2,1 --touch-typing no --secure-character no --direct-touch-typing no --braille-screen-input yes --ipsw-dir $CLONE/firmware --yes"
+end
+
+begin "--braille-screen-input no stays on 313"
+setup_run none no '' --dry-run --yes --device iPhone1,1 --braille-screen-input no
+rc 0; has "branch 313,"; hasnt "BSI-Legacy"; hasnt "--braille-screen-input"
+end
+
+begin "--braille-screen-input yes on 4.2.1 is refused"
+setup_run none no '' --dry-run --device iPhone1,2 --os 4.2.1 --braille-screen-input yes
+rc 1; has "the 4.2.1 build has no optional features yet"
+end
+
+begin "--braille-screen-input yes without a BSI-Legacy branch is refused"
+OUT="$(VOT2G_BRANCH_BSI=nosuchbranch; export VOT2G_BRANCH_BSI; setup_run none no '' --dry-run --yes --device iPhone1,1 --braille-screen-input yes; echo "$OUT"; echo "RC=$RC")"
+has "STOPPED: branch 313 has no Braille Screen Input, and this clone has no branch nosuchbranch with it"
+end
+
+begin "a Braille Screen Input branch without --device cannot build for the iPod touch"
+OUT="$(VOT2G_BRANCH_BSI=BSIold; export VOT2G_BRANCH_BSI; setup_run none no '' --dry-run --yes --device iPod1,1 --braille-screen-input yes; echo "$OUT"; echo "RC=$RC")"
+has "branch BSIold builds for the iPhone 2G only so far, so it cannot build for the iPod touch 1st generation yet; branch 313 can, without Braille Screen Input"
+end
+
+# ---------------------------------------------------------------- --firmwarePath by name (dry run)
+mkdir -p "$T/fw"
+for n in iPod1,1_3.1.3_7E18_Restore.ipsw iPod2,1_3.1.3_7E18_Restore.ipsw iPhone2,1_3.1.3_7E18_Restore.ipsw iPhone2,1_4.2.1_8C148a_Restore.ipsw nothing.ipsw; do : > "$T/fw/$n"; done
+begin "--firmwarePath routes each file by what it is"
+setup_run none no '' --dry-run --yes --device iPod1,1 --firmwarePath "$T/fw/iPod1,1_3.1.3_7E18_Restore.ipsw" --firmwarePath "$T/fw/iPhone2,1_3.1.3_7E18_Restore.ipsw" --firmwarePath "$T/fw/iPhone2,1_4.2.1_8C148a_Restore.ipsw"
+rc 0; has "WARNING: iPhone2,1_4.2.1_8C148a_Restore.ipsw is not needed for this build"
+has "your own firmware files, the rest downloaded automatically"; hasnt "Apple no longer offers"
+has "--ipsw-target $T/fw/iPod1,1_3.1.3_7E18_Restore.ipsw --ipsw-3gs $T/fw/iPhone2,1_3.1.3_7E18_Restore.ipsw"
+end
+begin "--firmwarePath for the wrong device"
+setup_run none no '' --dry-run --yes --device iPod1,1 --firmwarePath "$T/fw/iPod2,1_3.1.3_7E18_Restore.ipsw"
+rc 1; has "is the firmware of the iPod touch 2nd generation, but the target is the iPod touch 1st generation"
+end
+begin "--firmwarePath that is not Apple's"
+setup_run none no '' --dry-run --yes --device iPhone1,1 --firmwarePath "$T/fw/nothing.ipsw"
+rc 1; has "nothing.ipsw is not one of the Apple firmware files VOT2G uses"
+end
+begin "--firmwarePath that does not exist"
+setup_run none no '' --dry-run --yes --device iPhone1,1 --firmwarePath "$T/fw/missing.ipsw"
+rc 1; has "does not exist"
+end
+
+# ---------------------------------------------------------------- real runs against the stubs
+begin "real run: worktree created, bootstrap called, nothing installed"
+setup_run none no '' --yes --device iPod2,1 --os 3.1.3
+rc 0; [[ -f $CLONE/worktrees/313/.git ]] || fail "no worktree at worktrees/313"
+called "ARGS --lik-dir $T/lik --device iPod2,1 --touch-typing no --secure-character no --direct-touch-typing no --ipsw-dir $CLONE/firmware --yes"
+[[ -d $CLONE/firmware ]] || fail "no shared firmware folder"; grep -qxF "/firmware/" "$CLONE/.git/info/exclude" || fail "firmware/ not excluded"
+grep -qxF "/worktrees/" "$CLONE/.git/info/exclude" || fail "worktrees/ not excluded"
+[[ -z "$(git -C "$CLONE" status --porcelain)" ]] || fail "main checkout is not clean: $(git -C "$CLONE" status --porcelain)"
+[[ "$(git -C "$CLONE" rev-parse --abbrev-ref HEAD)" == main ]] || fail "main checkout left main"
+has "Setup finished: iPod touch 2nd generation, iOS 3.1.3, built from branch 313"
+end
+
+begin "real run: the worktree is reused"
+setup_run none no '' --yes --device iPhone1,1
+rc 0; has "Its worktree is already there; updating it."; called "--device iPhone1,1"
+end
+
+begin "real run: 4.2.1 worktree"
+setup_run none no '' --yes --device iPhone1,2 --os 4.2.1
+rc 0; [[ -f $CLONE/worktrees/421/.git ]] || fail "no worktree at worktrees/421"; called "bootstrap_421.sh"; called "ARGS --lik-dir $T/lik --device iPhone1,2 --ipsw-dir $CLONE/firmware --yes"
+end
+
+begin "real run: a second device on another branch, same clone"
+setup_run none no '' --yes --device iPhone1,1 --braille-screen-input yes
+rc 0; [[ -f $CLONE/worktrees/BSI-Legacy/.git ]] || fail "no worktree at worktrees/BSI-Legacy"
+called "$CLONE/worktrees/BSI-Legacy/bootstrap.sh"; called "--braille-screen-input yes --ipsw-dir $CLONE/firmware --yes"
+has "Setup finished: iPhone 2G, iOS 3.1.3, built from branch BSI-Legacy in $CLONE/worktrees/BSI-Legacy."
+for b in 313 421 BSI-Legacy; do
+    git -C "$CLONE" worktree list --porcelain | grep -qxF "worktree $CLONE/worktrees/$b" || fail "worktree $b is not registered"
+    [[ -f $CLONE/worktrees/$b/build/ipsw/vot2g.tar ]] || fail "worktree $b lost its payload"
+done
+[[ -z "$(git -C "$CLONE" status --porcelain)" ]] || fail "main checkout is not clean: $(git -C "$CLONE" status --porcelain)"
+[[ "$(git -C "$CLONE" rev-parse --abbrev-ref HEAD)" == main ]] || fail "main checkout left main"
+end
+
+begin "real run: back to the first device, its worktree reused"
+setup_run none no '' --yes --device iPod2,1 --os 3.1.3
+rc 0; has "Its worktree is already there; updating it."; called "$CLONE/worktrees/313/bootstrap.sh"; notcalled "BSI-Legacy"
+end
+
+begin "real run: build failure stops setup"
+TEST_BUILD_FAIL=1; export TEST_BUILD_FAIL
+setup_run none no '' --yes --device iPhone1,1
+unset TEST_BUILD_FAIL
+rc 1; has "STOPPED: the build stopped"
+end
+
+begin "real run: install on top, device comes back"
+setup_run normal-iPhone1,2-4.2.1 yes 'yes\n\n1\n\n'
+rc 0; called "LIVE --tar $CLONE/worktrees/421/build/ipsw/vot2g.tar --device iPhone1,2 --os 4.2.1 --port 2222 --respring"
+called "WRAP=$T/lik/bin/"; called "sshpass -e PASS=set"
+has "The device is back and answers over SSH."; has "VOT2G is installed on top."
+end
+
+begin "real run: install on top fails part-way"
+TEST_LIVE_FAIL=1; export TEST_LIVE_FAIL
+setup_run normal-iPhone1,1-3.1.3 yes '' --yes --device iPhone1,1 --install on-top
+unset TEST_LIVE_FAIL
+rc 1; has "Do not run it again on your own"; has "a clean restore (--install restore) is the way back"
+end
+
+begin "real run: device does not come back after the install"
+TEST_BRICK=1; export TEST_BRICK
+setup_run normal-iPhone1,1-3.1.3 yes '' --yes --device iPhone1,1 --install on-top
+unset TEST_BRICK
+rc 1; has "The device has not come back in two minutes. Stop here and do not try the install again."
+has "--install restore, which erases it"
+end
+
+begin "real run: an old live_install.sh installs on the iPhone 2G only"
+OUT="$(VOT2G_BRANCH_313=313old; export VOT2G_BRANCH_313; setup_run normal-iPhone1,2-3.1.3 yes '' --yes --device iPhone1,2 --os 3.1.3 --install on-top; echo "$OUT RC=$RC")"
+has "this branch's live_install.sh installs on the iPhone 2G only so far"; notcalled "LIVE"
+end
+
+begin "real run: restore needs the keyboard"
+setup_run recovery-s5l8900 no 'yes\n' --yes --device iPhone1,1 --install restore
+rc 0; has "has to be answered at the keyboard"; has "Not restored."; notcalled "RESTORE"; notcalled "LIK"
+end
+
+begin "real run: jailbreak needs the keyboard"
+setup_run normal-iPhone1,1-3.1.3 no '' --yes --device iPhone1,1 --install jailbreak
+rc 1; has "needs you at the keyboard"; notcalled "LIK"
+end
+
+# ---------------------------------------------------------------- real IPSWs (SHA-1)
+find_ipsw() { [[ -n $IPSW_DIR ]] && find "$IPSW_DIR" -maxdepth 3 -name "$1" 2>/dev/null | head -1; }
+P1="$(find_ipsw 'iPod1,1_3.1.3_7E18_Restore.ipsw')"; P2="$(find_ipsw 'iPod2,1_3.1.3_7E18_Restore.ipsw')"
+if [[ -n $P1 && -n $P2 ]]; then
+    begin "real run: --firmwarePath checked by SHA-1"
+    setup_run none no '' --yes --device iPod1,1 --firmwarePath "$P1"
+    rc 0; has "iPod1,1_3.1.3_7E18_Restore.ipsw is Apple's file (5f897990f19d2f093b35e0813d7d77806404fb1f)."
+    called "--ipsw-target $P1"
+    end
+    begin "real run: --firmwarePath of another device, by SHA-1"
+    cp "$P2" "$T/fw/renamed.ipsw" 2>/dev/null || ln -s "$P2" "$T/fw/renamed.ipsw"
+    setup_run none no '' --yes --device iPod1,1 --firmwarePath "$T/fw/renamed.ipsw"
+    rc 1; has "iPod2,1_3.1.3_7E18_Restore.ipsw is the firmware of the iPod touch 2nd generation"
+    end
+else
+    echo "  (no real iPod touch 3.1.3 IPSWs given with --ipsw-dir: SHA-1 cases skipped)"
+fi
+
+echo "setup tests: $PASSED passed, $FAILED failed"
+[[ $FAILED == 0 ]]

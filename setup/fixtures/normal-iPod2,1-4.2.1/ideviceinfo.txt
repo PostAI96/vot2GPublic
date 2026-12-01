@@ -1,0 +1,9 @@
+ActivationState: Activated
+BuildVersion: 8C148
+DeviceClass: iPod
+HardwareModel: N72AP
+ProductType: iPod2,1
+ProductVersion: 4.2.1
+ProtocolVersion: 2
+UniqueChipID: 1234567890
+UniqueDeviceID: 0000000000000000000000000000000000000000

@@ -1,2 +1,0 @@
-# VOT2G: AccessibilitySettings.bundle exports nothing, as on the 3GS (its symbols are all
-# "non-external (was a private external)"). Classes are found through __objc_classlist, not exports.

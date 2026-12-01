@@ -1,0 +1,9 @@
+ActivationState: Activated
+BuildVersion: 10B329
+DeviceClass: iPhone
+HardwareModel: N88AP
+ProductType: iPhone2,1
+ProductVersion: 6.1.3
+ProtocolVersion: 2
+UniqueChipID: 1234567890
+UniqueDeviceID: 0000000000000000000000000000000000000000

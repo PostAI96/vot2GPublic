@@ -1,0 +1,227 @@
+# VOT2G setup: the main branch
+
+The public repository has four branches. `main` holds only the setup scripts. `313` builds VOT2G for
+iPhone OS 3.1.3, `421` for iOS 4.2.1, and `BSI-Legacy` is `313` plus Braille Screen Input. A user clones the repository, which lands on `main`, and runs
+`./setup.sh`. Setup asks which device and iOS version to build for, checks the right branch out into its
+own git worktree, runs that branch's own bootstrap, and then offers to install the result. Nothing here
+has run against a device: everything was tested with `--dry-run`, a fake device layer and stub branches
+(see "What is tested" below).
+
+## How it works, step by step
+
+1. Device. If no `--device` is given, setup looks for a device on USB with Legacy iOS Kit's own tools
+   and parsing (`ideviceinfo -s`, then `ideviceinfo`, then `irecovery -q`, as Legacy iOS Kit's
+   `device_get_info` does). Legacy iOS Kit is cloned into `Legacy-iOS-Kit/` first if it is not there.
+   It says what it found in one sentence and asks yes or no. Yes makes that device and its iOS version
+   the target, with no numbered questions. No, a device that is not one of the four, or a version other
+   than 3.1.3 or 4.2.1, falls back to the menu. In recovery or DFU mode the iOS version cannot be read,
+   so after yes the version question is asked (iPhone 3G and iPod touch 2nd generation only). Like Legacy
+   iOS Kit, an iPhone 2G, iPhone 3G or iPod touch 1st generation in recovery mode (model m68ap) cannot be
+   told apart, so setup says so and shows the menu.
+2. Menu, when needed: the device, then for the iPhone 3G and iPod touch 2nd generation the iOS version
+   (default 4.2.1). The iPhone 2G and iPod touch 1st generation are 3.1.3 only. 3.1.3 means branch `313`,
+   4.2.1 branch `421`. On 3.1.3 the iPhone 3G takes the iPhone 2G build and the iPod touch 2G the iPod
+   touch 1G build (docs/ipod1g-313.md), which setup says.
+3. Features (the optional additions; every one defaults to no, so taking every default builds
+   VoiceOver as it was). Setup reads the target branch's bootstrap (from its worktree, else with `git
+   show` from the branch) and asks only about the options it has. 3.1.3: which VoiceOver (as in 3.1.3,
+   the default, or with the 3.2 enhancements Touch Typing and the secure character sound, which the
+   question says downloads the iPad's iPhone OS 3.2 IPSW, about 457 MiB, to build them), then Direct
+   Touch Typing yes or no, then Braille Screen Input yes or no. Braille Screen Input is on the
+   `BSI-Legacy` branch (`313` plus Braille Screen Input): it is offered when that branch's bootstrap has
+   `--braille-screen-input`, and a yes makes setup build from `BSI-Legacy` in `worktrees/BSI-Legacy`
+   instead of `313`, after checking that it has every option already chosen. (A `313` branch whose own
+   bootstrap has `--braille-screen-input` is asked directly, with no change of branch.) If the branch has
+   no secure character sound (the public `313` before this change), the second choice says Touch Typing
+   only. 4.2.1: none yet, and setup says so.
+4. Firmware given with `--firmwarePath` is recognised by its SHA-1 (by name in a dry run) and passed to
+   the bootstrap option for its role; a file of the wrong device, or not an Apple IPSW VOT2G uses, stops
+   setup. Everything else is downloaded by the branch's bootstrap, SHA-1 checked. The iPod touch 3.1.3
+   IPSWs are no longer on Apple's servers; they come from the mirror Legacy iOS Kit itself uses, checked
+   against Apple's SHA-1 (as docs/ipod1g-313.md records), and setup says so.
+5. One read-back, for example "iPod touch 2nd generation, iOS 4.2.1, branch 421, firmware downloaded
+   automatically. Continue?" No stops with nothing changed.
+6. Worktree. The branch is checked out with `git worktree add` into `worktrees/<branch>` inside the
+   clone (`worktrees/313`, `worktrees/421`, `worktrees/BSI-Legacy`), reused and fast-forwarded if it is
+   already there. The main checkout stays on `main`; `worktrees/`, `firmware/` and `Legacy-iOS-Kit/` are
+   added to `.git/info/exclude` so it stays clean. A local branch is used if it exists, else one
+   tracking `origin/<branch>` is created. Because each branch has its own worktree and all of them share
+   one Legacy iOS Kit and one firmware folder, several devices can be set up from the same clone one
+   after the other (the tests do a 3.1.3, a 4.2.1 and a Braille Screen Input build in one clone). Each run
+   runs the branch's bootstrap for the device it names before installing, so the payload always matches
+   that device, and the restore hooks refuse a payload whose `vot2g.target` names another device.
+7. Build. The branch's own bootstrap runs with every answer as an option, so it asks nothing again:
+   `313`: `bootstrap.sh --lik-dir <shared Legacy-iOS-Kit> --device <model> --touch-typing yes|no
+   --secure-character yes|no --direct-touch-typing yes|no [--ipsw-3gs --ipsw-2g --ipsw-ipad --ipsw-target
+   FILE] --ipsw-dir <clone>/firmware [--yes]` (`BSI-Legacy` the same plus `--braille-screen-input yes`).
+   `421`: `scripts/armv6_421/bootstrap_421.sh --lik-dir <dir> --device <model> [--ipsw FILE ...]
+   --ipsw-dir <clone>/firmware [--yes]`. The 4.2.1 build needs macOS for now (its firmware step copies
+   the device's system volume from an `hdiutil` mount). Options a branch does not have are not
+   passed. Anything after `--` on setup's command line goes to the bootstrap unchanged.
+8. Install, offered after the build according to the device's state now:
+   - normal mode, the target device on the target version, SSH answering (setup starts Legacy iOS Kit's
+     `iproxy` on port 2222 and reads the SSH greeting; it does not log in): 1, install on top (keeps apps
+     and data, backs up every file it replaces); 2, clean restore; 3, not now;
+   - normal mode without SSH: 1, jailbreak with Legacy iOS Kit (its own menus, `--old-menu`, choose
+     Jailbreak Device), then install on top; 2, clean restore; 3, not now. Not for the iPhone 3G on
+     4.2.1: Legacy iOS Kit's ramdisk jailbreak refuses S5L8900 devices on 4.2.1
+     (`device_jailbreak_confirm`: "You will need to go to Restore/Downgrade instead"), so there only the
+     clean restore is offered;
+   - normal mode on another iOS version: 1, clean restore; 2, not now;
+   - recovery or DFU mode: 1, clean restore; 2, not now;
+   - another device, or no device: nothing is installed, and setup says how to install later.
+
+   Install on top runs the branch's `scripts/vot2g/live_install.sh --tar <payload> --device <model> --os
+   <version> --port 2222 --respring`, with Legacy iOS Kit's `sshpass -e` and the root password (asked
+   hidden, Return for alpine, or `VOT2G_SSH_PASSWORD`). Then setup waits up to two minutes for the device
+   to answer over SSH again; if it does not, it stops and points to the restore option and to the backup,
+   and never tries anything more. A clean restore always asks "A clean restore erases everything on the
+   <device> and puts iOS <version> with VOT2G on it. Continue?" and only the word yes, typed at the
+   keyboard, continues: `--yes` never answers it, and outside a dry run it is refused when the input is
+   not a terminal. It then copies the payload and `vot2g.target` (device and version) to Legacy iOS Kit's
+   `build/ipsw/` and runs `scripts/vot2g/run_restore.sh --lik <dir> --old-menu --jailbreak`; the user
+   chooses Restore/Downgrade and the version in Legacy iOS Kit's menus.
+9. A one-sentence summary: device, version, branch and worktree.
+
+## Every prompt, in order (only the ones that apply are asked)
+
+- "Found an iPhone 3G (iPhone1,2) on iOS 4.2.1, connected over USB." then "Build VOT2G for this iPhone 3G
+  on iOS 4.2.1?" (yes or no; Return is yes)
+- "Which device? 1, iPhone 2G. 2, iPhone 3G. 3, iPod touch 1st generation. 4, iPod touch 2nd generation."
+- "Which iOS version for the iPhone 3G? 1, 3.1.3. 2, 4.2.1, its last version." (Return is 2)
+- "Which VoiceOver? 1, VoiceOver as it was in iPhone OS 3.1.3. 2, VoiceOver with the iPhone OS 3.2
+  enhancements, Touch Typing and the secure character sound, which downloads the iPad's iPhone OS 3.2
+  IPSW (about 457 MiB) to build them." (Return is 1)
+- "Add Direct Touch Typing, where a key types as soon as you lift your finger from it?" (Return is no)
+- "Add Braille Screen Input, for typing braille on the screen?" (3.1.3, when the `BSI-Legacy` branch is
+  there; Return is no. After yes: "Braille Screen Input is built from branch BSI-Legacy, which is branch
+  313 plus Braille Screen Input, so setup builds from that branch, in <clone>/worktrees/BSI-Legacy.")
+- The read-back: "<device>, iOS <version>, branch <branch>, <features>, <firmware>. Continue?" (Return is yes)
+- "How should VOT2G be installed?" with the choices above (Return is "not now")
+- "Install VOT2G on top on the <device>, keeping apps and data, after backing up every file it replaces?"
+  (Return is yes)
+- "Type the root password of the device for SSH, or press Return for alpine, the default:" (hidden)
+- The erase question above (only the word yes continues)
+
+Every answer is read back ("You chose 2, iPhone 3G.", "You answered no."). A wrong answer is asked again
+up to five times. When input ends, a question with a default takes it and one without stops setup.
+
+## Every option
+
+- `--device iPhone1,1|iPhone1,2|iPod1,1|iPod2,1`, `--os 3.1.3|4.2.1`
+- `--voiceover 3.1.3|3.2`, `--direct-touch-typing yes|no`, `--braille-screen-input yes|no` (3.1.3 only;
+  all default to no; an option no branch has stops setup rather than being ignored; `--braille-screen-input
+  yes` builds from `BSI-Legacy`)
+- `--firmwarePath FILE` (repeatable; `--firmware-path` also works)
+- `--install on-top|jailbreak|restore|none` (refused if the device's state does not allow it)
+- `--yes` (defaults for every question except the erase question), `--dry-run` (prints every action:
+  git, the bootstrap command, the install commands; it does read the device and the branch)
+- `--no-detect`, `--worktrees DIR`, `--lik-dir DIR`, `--port N`, `-h`/`--help`
+- Environment: `VOT2G_BRANCH_313`, `VOT2G_BRANCH_421` and `VOT2G_BRANCH_BSI` (other branch names; the private repository and
+  the tests use them), `VOT2G_SSH_PASSWORD`, `VOT2G_PHONE_PORT`; for tests `VOT2G_FAKE_DEVICE`,
+  `VOT2G_FAKE_SSH`, `VOT2G_TEST_NO_HARDWARE`, `VOT2G_RECHECK_SLEEP`.
+
+Setup is written for bash 3.2 (macOS's own) and uses no colours or full-screen menus.
+
+## What the build branches gained for setup
+
+These changes are on the `313`, `421` and `BSI-Legacy` branches; setup needs them to build and install
+anything but the iPhone 2G. Without them setup still works, within limits: with the public `313` as it
+was before (commit 8fce6c4) it builds
+for the iPhone 2G and the iPhone 3G on 3.1.3, asks only Touch Typing and Direct Touch Typing, and stops
+with a plain sentence for the iPod touch; with the public `421` as it was before it stops, because that branch has no
+way to make the 4.2.1 build's inputs.
+
+- `bootstrap.sh`: `--device` (iPhone1,1 by default, unchanged behaviour) and `--ipsw-target`. The device's
+  own 3.1.3 IPSW is fetched for the iPhone 3G and both iPod touch models; the iPod touch builds patch
+  N45AP from it (`payload.py --device iPod1,1 --target-rootfs`). The hand-off writes `vot2g.target` and
+  links the device's IPSW next to Legacy iOS Kit's `restore.sh`, where it looks first.
+- `scripts/vot2g/firmware.conf`: `fw_target` with URL, SHA-1 and size of every IPSW the targets need
+  (3.1.3 iPhone 3G and iPod touch 1G and 2G; 4.2.1 iPhone 3G, iPod touch 2G, iPod touch 3G, iPhone 3GS).
+- `scripts/vot2g/firmware.sh`: `--target` and `--ipsw-target` (extracts the device's SpringBoard plists to
+  `vot/target/<device>_3.1.3`). Its download, decrypt and extract helpers moved unchanged into
+  `scripts/vot2g/fw_functions.sh` (the dry-run output before and after is identical, 133 lines).
+- `scripts/vot2g/live_install.sh`: `--device` and `--os`; checks the device's model (M68AP, N82AP, N45AP,
+  N72AP) and build (7E18 or 8C148).
+- `scripts/vot2g/restore_hooks.sh` (hooks version 4): `--vot2g` applies to a jailbroken restore of exactly
+  the device and version in `vot2g.target` (any of the four on 3.1.3, iPhone 3G and iPod touch 2G on
+  4.2.1), and to the iPhone 2G on 3.1.3 when there is no `vot2g.target`, as before. The 512 MiB first-grow
+  limit was measured for the iPhone 2G 3.1.3 image only, so it is enforced only there. Legacy iOS Kit
+  builds all these restores through `ipsw_prepare_jailbreak` (the S5L8900 devices via
+  `ipsw_prepare_s5l8900`, the iPod touch 2G via `ipsw_prepare_custom`), where the hooks sit.
+- `scripts/armv6_421/bootstrap_421.sh` (new): dependencies plus `.venv-armv6`, Legacy iOS Kit with the
+  hooks, `firmware_421.sh`, the Ghidra decompile, `build_421.py`, `verify_421.py` (any failure stops),
+  the payload tar (owner root, group wheel) and the hand-off.
+- `scripts/armv6_421/firmware_421.sh` (new): the extraction the 4.2.1 build was developed on (votdiff's
+  `extract.sh`): images decrypted with Legacy iOS Kit's `dmg`, the ARMv7 sources' VoiceOver parts read
+  with its `hfsplus`. The targets' whole volumes are copied from a read-only `hdiutil` mount with
+  `ditto` on macOS, as votdiff did, because `hfsplus extractall` crashes (segfault, exit 139) part-way
+  through the iPod2,1 8C148 volume's Applications, Library and System folders (at "iOS
+  Diagnostics.app"). On Linux it tries `hfsplus` and stops with a plain sentence if it crashes, so the
+  4.2.1 build needs macOS for that step for now.
+- `scripts/armv6_421/decompile_421.py` (new): votdiff's `run_decompile.py` moved into the repository; the
+  pipeline scripts it drives are byte-identical to the copies it used.
+- `scripts/armv6_421/build_421.py`, `verify_421.py`: `VOT421_TARGETS` limits staging and checks to one
+  device (default both, unchanged).
+
+## Which files go where
+
+- `main`: only `setup.sh`, `setup/lib.sh`, `setup/test_setup.sh`, `setup/fixtures/` (canned device output,
+  no personal data), `docs/setup.md`, `LICENSE` and `README.md`.
+- `313`: the 3.1.3 build: Touch Typing, Direct Touch Typing, the Spotlight crash fix and the secure
+  character sound (SecureCharacter, which also builds from the iPad's 3.2 IPSW), the device-aware
+  `bootstrap.sh` and `scripts/vot2g/` changes above, and the iPod touch 1st generation support
+  (`scripts/vot2g/payload.py --device --target-rootfs`, `scripts/vot2g/verify_target.py`,
+  `docs/ipod1g-313.md`).
+- `421`: everything in `313`, plus the 4.2.1 build (`scripts/armv6_421/`, `docs/armv6-421.md`) with
+  `bootstrap_421.sh`, `firmware_421.sh` and `decompile_421.py`.
+- `BSI-Legacy`: everything in `313`, plus Braille Screen Input (`bsi/`, `docs/bsi-design.md`, the `vot`
+  sources and `bootstrap.sh --braille-screen-input`). 3.1.3 only.
+
+Each is made from a branch of the private repository by `scripts/vot2g/make_public_export.sh`.
+
+## What is tested
+
+- `setup/test_setup.sh` builds a throw-away origin with `main`, `313`, `421` and `BSI-Legacy` (stub
+  bootstraps and install scripts that record how they are called) plus `313old` and `421old` as the
+  public branches were before setup, `BSIold` (Braille Screen Input without `--device`), and a stub
+  Legacy iOS Kit. It drives setup through every path with answers on
+  standard input and with options: no device; each of the four devices detected in normal mode on each
+  of its versions, with and without SSH; a device on another version (4.1); a device that is not one of
+  the four (iPhone 3GS); recovery and DFU mode, including the S5L8900 case; answering no to the detected
+  device; invalid and missing answers; the read-back answered no; every option given with nothing read;
+  every bad option; every addition defaulting to no (Return, end of input and `--yes`); Braille Screen
+  Input routed to `BSI-Legacy` by answer and by option, refused on 4.2.1, without that branch, and for an
+  iPod touch on a branch without `--device`; `--firmwarePath` routing, wrong device and unknown files;
+  the old branches; and real (not dry) runs that create and reuse worktrees, set up a second and third
+  device from the same clone (`313`, `421` and `BSI-Legacy` side by side, each keeping its payload, the
+  main checkout clean and on `main`), share one firmware folder, call the bootstraps, install on top, fail part-way,
+  lose the device after an install, and refuse a restore or jailbreak without a keyboard. With
+  `--ipsw-dir` pointing at real IPSWs it also checks two by SHA-1. 69 cases pass with macOS's bash 3.2
+  (2026-12-01; no other bash is installed on the test Mac). shellcheck was clean on the first version
+  (vot2g-setup); it was not installed for the BSI-Legacy change.
+- `scripts/vot2g/test_restore_hooks.sh`: all earlier cases plus the new target checks pass.
+- Dry runs of `bootstrap.sh --device iPod2,1` and `bootstrap_421.sh --device iPhone1,2` and `iPod2,1`.
+- With real firmware (the IPSWs already on the test Mac, Legacy iOS Kit's universal dmg and hfsplus,
+  run natively): `firmware.sh --target-only --target iPod1,1` extracted M68AP, N45AP and N72AP plists
+  byte-identical to the votdiff copies, and `payload.py --device iPod1,1 --target-rootfs` on them made a
+  payload whose N45AP has `"accessibility" => true` and no Phone, Messages or Voice Memos bundles.
+  `firmware_421.sh` reproduced the votdiff extractions: iPod touch 3G 3,318 files and iPhone 3GS 3,529
+  files with no differences (`diff -rq`), their shared caches and all eight decached libraries
+  byte-identical (`cmp`); and the iPod touch 2G's whole 4.2.1 volume (21,963 entries) matches votdiff's listing except `/.file` (unreadable there too), with no file differing or missing (`diff -rq`; only symlinks into the shared cache and directory loops, the same in both) and the armv6 shared cache byte-identical. (`hdiutil attach` prints a deprecation warning on this macOS but works.)
+- The 4.2.1 payload tar command on the existing iPhone 3G build tree: 2,276 files, all root and wheel,
+  the same count as the build's manifest lists as staged.
+
+## What is not tested
+
+- Anything on a device: detection with real `ideviceinfo`/`irecovery`, the SSH check through `iproxy`,
+  the live install, Legacy iOS Kit's jailbreak and every restore. Only the iPhone 2G on 3.1.3 has been
+  restored or installed on hardware before this work; the other seven device and version combinations
+  have never been installed.
+- Linux (detection there may need Legacy iOS Kit's own usbmuxd), and bash 4 or 5.
+- Full non-dry runs of the bootstraps with `--device` other than the iPhone 2G, and of `bootstrap_421.sh`
+  (download, decompile about 17 minutes, build about 5, verify); the decompile, build and checks were
+  not rerun from the new extraction.
+- Whether the 512 MiB first-grow limit, or another, applies to the other devices' images.
+- Whether iOS 4.2.1's Settings on the iPhone 3G and iPod touch 2G shows VoiceOver once installed
+  (docs/armv6-421.md, "What only hardware can tell").
