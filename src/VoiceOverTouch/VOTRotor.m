@@ -3,6 +3,9 @@
  * one, and remembers the last choice in the VoiceOver preferences: "CurrentRotorTypeSimple", or
  * "CurrentRotorTypeWeb" in web content and Safari. Characters and words (0xc) are always offered. */
 #include "VOTInternal.h"
+#if VOT2G_BRAILLE_SCREEN_INPUT
+#include "VOTBrailleScreenInput.h"
+#endif
 
 @implementation VOTRotor
 
@@ -36,6 +39,13 @@
      * in the iPad's 3.2 vot. It is never preselected. */
     if ([element doesHaveTraits:kAXKeyboardKeyTrait] || [element doesHaveTraits:kAXHasTextCursorTrait]) {
         mask |= kVOTRotorTypeTypingMode;
+    }
+#endif
+#if VOT2G_BRAILLE_SCREEN_INPUT
+    /* Braille Screen Input: in text fields and on the keyboard's keys, as on iOS 8; never preselected
+     * (VOTBrailleScreenInput.h). */
+    if (VOTBSIRotorOffered([element doesHaveTraits:kAXKeyboardKeyTrait], [element doesHaveTraits:kAXHasTextCursorTrait])) {
+        mask |= kVOTRotorTypeBrailleScreenInput;
     }
 #endif
     BOOL web = [element doesHaveTraits:kAXWebContentTrait];
@@ -110,9 +120,17 @@
 #if VOT2G_TYPING_MODES
         case kVOTRotorTypeTypingMode:     key = @"search.rotor.typing.mode"; break;
 #endif
+#if VOT2G_BRAILLE_SCREEN_INPUT
+        case kVOTRotorTypeBrailleScreenInput: key = VOTBSIRotorStringKey(); break;
+#endif
         default: return;
     }
     NSString *string = VOTLocalizedStringForOptionalKey(kVOTLocalizedStringsTable, key, nil);
+#if VOT2G_BRAILLE_SCREEN_INPUT
+    if (string == nil && _currentRotorType == kVOTRotorTypeBrailleScreenInput) {
+        string = VOTBSIRotorName();   /* VOT2G's English name, while no table translates it */
+    }
+#endif
     if (string != nil) {
         VOTOutputRequest *request = [[VOTOutputRequest allocWithZone:NULL] init];
         [request addString:string];

@@ -15,6 +15,9 @@
  * Timing and geometry constants (3GS values, kept; Stephen tunes them on the 2G): see
  * analysis/m5_notes_vot.md. Locations are normalized (0..1 of the screen) until VOTDenormalizePoint. */
 #include "VOTInternal.h"
+#if VOT2G_BRAILLE_SCREEN_INPUT
+#include "VOTBrailleScreenInput.h"
+#endif
 
 /* Start times for the echo, lock-button and retry clocks: "long ago" (the 3GS constant). */
 #define kVOTDistantPastTime (-3061152000.0)
@@ -90,6 +93,9 @@ static void VOTAXEventCallback(AXObserverRef observer, AXUIElementRef element, u
     VOTWorkspace *workspace = (VOTWorkspace *)refcon;
     void *pool = NSPushAutoreleasePool(NULL);
     @try {
+#if VOT2G_BRAILLE_SCREEN_INPUT
+        VOTBSIAXNotification((int)notification);   /* the screen locked, the home screen: off */
+#endif
         switch (notification) {
             case kVOTNotificationGSEvent:
                 [workspace _handleGSEventWithData:(id)data];
@@ -241,6 +247,21 @@ enum {
                           (unsigned)record->flags);
         }
     }
+#if VOT2G_BRAILLE_SCREEN_INPUT
+    /* Braille Screen Input on: the core gets the touches; VoiceOver's gesture factory still sees them,
+     * but -_processGestureEvent: then reads only the way out (VOTBrailleScreenInput.h). */
+    if (event != nil) {
+        switch (VOTBSITakeTouches(record, [_gestureFactory tapSpeed])) {
+            case kVOTBSITouchesDropped:
+                return;
+            case kVOTBSITouchesTaken:
+                [self _processGestureEvent:event];
+                return;
+            default:
+                break;
+        }
+    }
+#endif
     if (event != nil) {
         [self _processGestureEvent:event];
         return;
@@ -250,6 +271,9 @@ enum {
             _vtwFlags.homeButtonHeld = YES;
             break;
         case kVOTGSEventHomeButtonUp:
+#if VOT2G_BRAILLE_SCREEN_INPUT
+            VOTBSILeave();
+#endif
             [self _checkVoiceOverWasConfirmed];
             _vtwFlags.homeButtonHeld = NO;
             [_gestureFactory reset];
@@ -268,6 +292,9 @@ enum {
             break;
         }
         case kVOTGSEventLockButtonDown: {
+#if VOT2G_BRAILLE_SCREEN_INPUT
+            VOTBSILeave();
+#endif
             /* Five lock-button presses less than 0.5 s apart restart voiced and mediaserverd. */
             [self _checkVoiceOverWasConfirmed];
             double now = CFAbsoluteTimeGetCurrent();
@@ -355,6 +382,11 @@ enum {
  *   2 taps, 2 fingers, up: start/stop toggle (23); 2 taps, 3 fingers, up: toggle mute (31);
  *   3 taps, 3 fingers, up: toggle the screen curtain (32). */
 - (void)gestureTappingCallbackWithFactory:(SCRCGestureFactory *)factory {
+#if VOT2G_BRAILLE_SCREEN_INPUT
+    if (VOTBSIIsActive()) {   /* Braille Screen Input has the touches */
+        return;
+    }
+#endif
     unsigned int tapCount = [factory tapCount];
     BOOL down = [factory tapIsDown];
     _fingerCount = [factory fingerCount];
@@ -444,6 +476,11 @@ done:
 
 /* A second finger tapped while the first rests on the screen ("split tap"): activate. */
 - (void)gestureSplitTappingCallbackWithFactory:(SCRCGestureFactory *)factory {
+#if VOT2G_BRAILLE_SCREEN_INPUT
+    if (VOTBSIIsActive()) {
+        return;
+    }
+#endif
     CGPoint point;
     VOTDenormalizePoint(&point, [factory rawLocation]);
     SCRCIndexMap *info = [[SCRCIndexMap allocWithZone:NULL] init];
@@ -456,6 +493,11 @@ done:
 /* A finger moving: speak what is under it (command 2). While the tap-hold timer runs, movement
  * shorter than 0.12 is ignored; longer movement cancels the timer. */
 - (void)gestureTrackingCallbackWithFactory:(SCRCGestureFactory *)factory {
+#if VOT2G_BRAILLE_SCREEN_INPUT
+    if (VOTBSIIsActive()) {
+        return;
+    }
+#endif
     BOOL tapHoldPending = [_tapHoldTimer isPending] && ![_tapHoldTimer isCancelled];
     if (_fingerCount == 0 || _vtwFlags.tapAndHoldMode) {
         return;
@@ -515,6 +557,51 @@ enum {
     BOOL tracked = NO;
     float distance;
     int zone;
+#if VOT2G_BRAILLE_SCREEN_INPUT
+    if (VOTBSIIsActive()) {
+        /* Braille Screen Input has the touches. Of VoiceOver's gestures only the two ways out are read:
+         * the rotor, whose first step turns Braille Screen Input off and moves the rotor on, as on iOS
+         * (the rotation is measured exactly as below), and the pinch, which VOTBSIGestureFrameDone takes
+         * when Braille Screen Input's own checks agree (VOTBrailleScreenInput.h). */
+        if (state == kVOTGestureStateRotating && VOTBSIRotorStepLeaves(1)) {
+            distance = [_gestureFactory distance];
+            zone = (int)((distance < 0.0f) ? floorf(distance / 0.03f) : ceilf(distance / 0.03f));
+            if (zone < _rotorSoundZone) {
+                [[VOTOutputManager outputManager] playSoundFast:@"Sounds/RotorLeft.aiff"];
+            } else if (zone > _rotorSoundZone) {
+                [[VOTOutputManager outputManager] playSoundFast:@"Sounds/RotorRight.aiff"];
+            }
+            _rotorSoundZone = zone;
+            zone = (int)((distance < 0.0f) ? floorf(distance / 0.15f) : ceilf(distance / 0.15f));
+            if (zone < _continuityZone) {
+                event = [VOTEvent simpleEventWithCommand:kVOTCommandRotorLeft info:nil];
+            } else if (zone > _continuityZone) {
+                event = [VOTEvent simpleEventWithCommand:kVOTCommandRotorRight info:nil];
+            }
+            _continuityZone = zone;
+        } else if (state == kVOTGestureStateIdle) {
+            _rotorSoundZone = 0;
+            _continuityZone = 0;
+        } else if (state == kVOTGestureStateRotateEnded) {
+            _rotorSoundZone = 0;
+            _continuityZone = 0;
+            _vtwFlags.rotating = NO;
+        }
+        if (event != nil) {
+            VOTBSILeave();
+            VOT2GDebugLog(@"VOT2G: braille screen input: rotor step %d, off", [event command]);
+            [_elementManager stopReadAll];
+            [event setTouchVelocity:[_gestureFactory velocity]];
+            [event setFingerCount:factoryFingers];
+            [_elementManager handleEvent:event];
+        }
+        _fingerCount = eventFingers;
+        _state = state;
+        _direction = direction;
+        VOTBSIGestureFrameDone(state == kVOTGestureStatePinching ? YES : NO);
+        return;
+    }
+#endif
     switch (state) {
         case kVOTGestureStateIdle:
             _rotorSoundZone = 0;

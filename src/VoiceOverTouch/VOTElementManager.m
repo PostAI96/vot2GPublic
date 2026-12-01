@@ -121,6 +121,10 @@ static NSArray *VOTTouchTypingControlKeyLabels(void) {
 #define kVOTSecureCharacterSound CFSTR(VOT2G_SECURE_CHARACTER_SOUND)
 #endif
 
+#if VOT2G_BRAILLE_SCREEN_INPUT
+#include "VOTBrailleScreenInput.h"
+#endif
+
 #define kVOTDistantPastTime (-3061152000.0)
 
 /* VOTEvent info keys (SCRCIndexMap indexes) */
@@ -633,6 +637,12 @@ scrub:
             [self _handleRotorTypingModeMovement:up ? 2 : 1 withEvent:event];
             return;
 #endif
+#if VOT2G_BRAILLE_SCREEN_INPUT
+        case kVOTRotorTypeBrailleScreenInput:   /* the rotor stayed on the item (Home turned it off): on again */
+            VOTBSIRequestEnter();
+            [_rotor speakRotorType];
+            return;
+#endif
         case kVOTRotorTypeHeader:         attribute = @"Header"; break;
         case kVOTRotorTypeLink:           attribute = @"Link"; break;
         case kVOTRotorTypeFormElement:    attribute = @"FormElement"; break;
@@ -665,6 +675,15 @@ scrub:
     } else if (direction == 1) {
         [_rotor increment:&wrapped];
     }
+#if VOT2G_BRAILLE_SCREEN_INPUT
+    /* Braille Screen Input comes on when the rotor turns onto its item; the workspace has already
+     * turned it off when the rotor turned while it was on (VOTBrailleScreenInput.h). */
+    switch (VOTBSIRotorTransition(VOTBSIIsActive(), [_rotor currentRotorType] == kVOTRotorTypeBrailleScreenInput)) {
+        case kVOTBSIRotorEnter: VOTBSIRequestEnter(); break;
+        case kVOTBSIRotorLeave: VOTBSIRequestLeave(); break;
+        default: break;
+    }
+#endif
     [_rotor speakRotorType];
 }
 
@@ -1775,6 +1794,12 @@ speak:
         if ([speak isEqualToString:@" "]) {
             speak = VOTLocalizedStringForCharacter(0x20, @"UnicodeHex.", @"VOTOutputPunctuation");
         }
+#if VOT2G_BRAILLE_SCREEN_INPUT
+        /* Braille Screen Input already said what this deletion took back. */
+        if ([speak length] != 0 && VOTBSIConsumeDeleteEcho()) {
+            speak = @"";
+        }
+#endif
     } else if (oldLength < newLength || [changeType isEqualToString:(NSString *)kAXValueChangeTypeInsert]) {
         unsigned int difference = (unsigned int)[self findLocationOfDifferenceInOldString:value withNewString:_elementTypingBuffer];
         unsigned int inserted = newLength - oldLength;

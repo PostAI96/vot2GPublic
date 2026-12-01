@@ -9,6 +9,10 @@
 #     (those are reproduced by Homebrew's llvm@21: CLANG=/opt/homebrew/opt/llvm@21/bin/clang).
 #   - On: the same at 0 hard failures, alone and with Touch Typing, Direct Touch Typing and both; and
 #     checked without the iPad firmware (the committed allow-list snapshots).
+#   - On with Braille Screen Input (VOT2G_BRAILLE_SCREEN_INPUT=1), alone and with both typing modes: 0
+#     hard failures, both features in vot, and a different vot from the one without Braille Screen
+#     Input; the builds without it have none of it. VOT2G_BRAILLE_SCREEN_INPUT from the environment is
+#     ignored, so every other build is without it.
 #   - A flagged bundle or vot checked without the flag fails (the checks notice the mismatch).
 #   - scripts/vot2g/payload.py: with both binaries flagged it takes Sounds/SecureCharacter.aiff from the
 #     iPad firmware (and the tar has it, byte for byte), it refuses without the iPad firmware, and it
@@ -18,6 +22,7 @@
 set -uo pipefail
 ROOT="${VO2G_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)}"
 export PYTHONDONTWRITEBYTECODE=1
+unset VOT2G_BRAILLE_SCREEN_INPUT   # only the combinations below that name it build with it
 cd "$ROOT"
 V="$ROOT/stage/rootfs/System/Library/CoreServices/VoiceOverTouch.app/vot"
 U="$ROOT/stage/rootfs/System/Library/AccessibilityBundles/UIKit.axbundle/UIKit"
@@ -108,6 +113,25 @@ for c in "touch 1 0" "direct 0 1" "both 1 1"; do
   want="standard"; [[ $2 == 1 ]] && want+=" touch"; [[ $3 == 1 ]] && want+=" direct"
   got="$(strings -a "$OUT/on+$1/vot" | sed -n 's/^VOT2G typing modes: //p' | head -1)"
   [[ $got == "$want" ]] && pass "on+$1: vot's typing modes '$got'" || fail "on+$1: typing modes '$got', want '$want'"
+done
+
+echo "=== on, with Braille Screen Input (VOT2G_BRAILLE_SCREEN_INPUT=1), alone and with both typing modes"
+BSI_MARKER='VOT2G braille screen input: '
+for c in on on+touch on+direct on+both; do
+  n="$(strings -a "$OUT/$c/vot" | grep -c "$BSI_MARKER")"
+  [[ $n == 0 ]] && pass "$c: no Braille Screen Input in vot" || fail "$c: Braille Screen Input in vot without the flag"
+done
+for c in "bsi 0 0 on" "both+bsi 1 1 on+both"; do
+  set -- $c
+  build_vot "on+$1" 1 "$2" "$3" VOT2G_BRAILLE_SCREEN_INPUT=1
+  cp -f "$OUT/on/UIKit" "$OUT/on+$1/UIKit"
+  markers "on+$1" 1
+  n="$(strings -a "$OUT/on+$1/vot" | grep -c "$BSI_MARKER")"
+  [[ $n != 0 ]] && pass "on+$1: vot has Braille Screen Input" || fail "on+$1: vot does not say it has Braille Screen Input"
+  want=""; [[ $2 == 1 || $3 == 1 ]] && want="standard"; [[ $2 == 1 ]] && want+=" touch"; [[ $3 == 1 ]] && want+=" direct"
+  got="$(strings -a "$OUT/on+$1/vot" | sed -n 's/^VOT2G typing modes: //p' | head -1)"
+  [[ $got == "$want" ]] && pass "on+$1: vot's typing modes '${got:-none}'" || fail "on+$1: typing modes '$got', want '$want'"
+  cmp -s "$OUT/on+$1/vot" "$OUT/$4/vot" && fail "on+$1: the same vot as $4" || pass "on+$1: a different vot from $4 ($(size "$OUT/$4/vot") bytes)"
 done
 
 echo "=== on, checked without the iPad firmware (the committed allow-list snapshots)"
