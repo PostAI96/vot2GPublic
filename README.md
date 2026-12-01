@@ -30,14 +30,19 @@ VOT2G is an independent project. It is not affiliated with, authorized by or end
 
 - **The original iPhone (iPhone1,1) on iPhone OS 3.1.3, build 7E18.**
 
-**Planned, not working yet** (see the roadmap):
+**Built, never installed on a device yet** (`--device`, see "Options"; the payload builds, and the restore and live install accept these devices, but nobody has tried one on hardware):
 
-- **The iPhone 3G** (iPhone1,2).
-- **The first generation iPod touch** (iPod1,1).
-- **The second generation iPod touch** (iPod2,1).
-- **Custom iPhone 3GS builds of 3.1.3.**
+- **The iPhone 3G** (iPhone1,2) on 3.1.3. It takes the original iPhone's build.
+- **The first generation iPod touch** (iPod1,1) on 3.1.3 (`docs/ipod1g-313.md`).
+- **The second generation iPod touch** (iPod2,1) on 3.1.3. It takes the first generation's build.
 
-Why 3.1.3 only for now? 3.1.3 is the last firmware the original iPhone can run, and Legacy iOS Kit's jailbreak for it covers 3.1 to 3.1.3. VOT2G's code and resources are matched to the 3GS's 3.1.3 VoiceOver, build 7E18. The `--vot2g` option deliberately does nothing on any other device or version, and says so. Please don't try it on the planned devices yet.
+iOS 4.2.1 for the iPhone 3G and the second generation iPod touch is on the `421` branch.
+
+**Planned, not working yet:** custom iPhone 3GS builds of 3.1.3.
+
+Why 3.1.3? 3.1.3 is the last firmware the original iPhone can run, and Legacy iOS Kit's jailbreak for it covers 3.1 to 3.1.3. VOT2G's code and resources are matched to the 3GS's 3.1.3 VoiceOver, build 7E18. The `--vot2g` option deliberately does nothing on any other device or version, or on a device other than the one the payload was built for, and says so.
+
+The easiest way in is the `main` branch's `setup.sh`: it asks which device you have, checks this branch out and runs this bootstrap for you with the right options, and offers to install the result.
 
 ## Quick start
 
@@ -58,7 +63,7 @@ When it finishes, connect the iPhone and choose one of the two install routes be
 3. **Firmware** (`scripts/vot2g/firmware.sh`). It downloads Apple's iPhone 3GS and original iPhone 3.1.3 IPSWs from Apple's servers and checks their SHA-1. Or you can give it your own copies with `--ipsw-3gs` and `--ipsw-2g`. It fetches the published root filesystem keys from Legacy iOS Kit's keys repository, decrypts the root filesystems with Legacy iOS Kit's `dmg` tool, and extracts the VoiceOver parts with its `hfsplus` tool. It needs no mounting and no administrator rights, and works the same on macOS and Linux.
 4. **Binaries** (`scripts/vot2g/build_all.sh`). It builds every VOT2G binary from `src/`. First it makes the build inputs that come from your firmware: the original iPhone's link stubs, the 3GS class headers the parity checks compare against, and Ghidra's decompilation of the 3GS binaries. Then it builds everything, translates the 3GS speech daemon `voiced` to ARMv6, and runs the parity checks. Finally it records a build stamp. The payload step refuses any binary the stamp does not list.
 5. **Decompilation.** This runs Ghidra over the 49 3GS binaries into `build/ghidra`. The build step already does this, so here it is usually reported as done.
-6. **Optional parts.** It asks two questions, Touch Typing and Direct Touch Typing (see "Touch Typing and Direct Touch Typing" below). It asks before step 3, because Touch Typing adds the iPad firmware to step 3 and both change the build in step 4.
+6. **Optional parts.** It asks two questions, Touch Typing and Direct Touch Typing (see "Touch Typing and Direct Touch Typing" below). It asks before step 3, because Touch Typing adds the iPad firmware to step 3 and both change the build in step 4. SecureCharacter (see "SecureCharacter" below) is not asked about: only `--secure-character yes` adds it.
 7. **Payload** (`scripts/vot2g/payload.py`). It writes `build/ipsw/vot2g.tar`.
 8. **Hand-off.** It copies the tar into `Legacy-iOS-Kit/build/ipsw/vot2g.tar`, where `restore.sh --vot2g` looks for it, and tells you what to run next.
 
@@ -66,6 +71,8 @@ Every step writes a log to `build/bootstrap/`.
 
 ### Options
 
+- `--device MODEL`: the device the payload is for: `iPhone1,1` (the original iPhone, the default), `iPhone1,2` (iPhone 3G), `iPod1,1` or `iPod2,1` (iPod touch 1st or 2nd generation). For a device other than the original iPhone it also downloads that device's own 3.1.3 IPSW (the iPod touch ones from the mirror Legacy iOS Kit uses, checked against Apple's SHA-1).
+- `--ipsw-target FILE`: your own copy of that device's 3.1.3 IPSW (SHA-1 checked).
 - `--lik-dir DIR`: use a Legacy iOS Kit checkout somewhere else (default `./Legacy-iOS-Kit`).
 - `--no-update-lik`: do not update an existing Legacy iOS Kit checkout.
 - `--ipsw-3gs FILE`, `--ipsw-2g FILE`: use your own IPSWs (`iPhone2,1_3.1.3_7E18_Restore.ipsw` and `iPhone1,1_3.1.3_7E18_Restore.ipsw`). Their SHA-1 is checked against Apple's.
@@ -75,7 +82,8 @@ Every step writes a log to `build/bootstrap/`.
 - `--lproj LIST`, `--tts LIST`: choose exactly which localizations (for example `English,French`) and which voices (for example `en-US,fr-FR`) go in. English and the en-US voice are always included, because everything falls back to them.
 - `--touch-typing yes|no`: answer the Touch Typing question in advance.
 - `--direct-touch-typing yes|no`: answer the Direct Touch Typing question in advance (it needs no iPad firmware).
-- `--ipsw-ipad FILE`: for Touch Typing, use your own iPad IPSW (`iPad1,1_3.2_7B367_Restore.ipsw`, or `iPad1,1_3.2.2_7B500_Restore.ipsw`) instead of downloading it. Its SHA-1 is checked against Apple's.
+- `--secure-character yes|no`: add SecureCharacter, the iPad's sound for typing into password fields (default no; it needs the iPad firmware, like Touch Typing).
+- `--ipsw-ipad FILE`: for Touch Typing or SecureCharacter, use your own iPad IPSW (`iPad1,1_3.2_7B367_Restore.ipsw`, or `iPad1,1_3.2.2_7B500_Restore.ipsw`) instead of downloading it. Its SHA-1 is checked against Apple's.
 - `--measure`: also measure the free space on the system partition with a real merge (`scripts/vot2g/measure_partition.sh`).
 - `--decompile-jobs N`: how many Ghidra workers run at once (default 4).
 - `--skip-decompile`: skip the separate decompilation step. The build still decompiles what it needs.
@@ -161,7 +169,23 @@ Tried by hand on an original iPhone running iPhone OS 3.1.3, with both options b
 - the Typing mode rotor item, moving between Standard typing, Touch typing and Direct Touch Typing;
 - typing on lift on the portrait keyboard, the landscape keyboards and the keyboard of a password field.
 
-Not tried on a phone yet: the keyboard's edges and corners, whether the chosen mode survives a respring, builds with only one of the two options, and an iPhone 3GS. See also "Known issues" below: password fields speak what you type, in every typing mode.
+Not tried on a phone yet: the keyboard's edges and corners, whether the chosen mode survives a respring, builds with only one of the two options, and an iPhone 3GS. See also "Known issues" below: password fields speak what you type, in every typing mode, unless SecureCharacter is built in (not yet tried on a phone).
+
+## SecureCharacter (optional)
+
+On the iPad's iPhone OS 3.2, VoiceOver plays a short sound instead of speaking each character you type into a secure (password) field. The 3GS's iPhone OS 3.1.3 VoiceOver, which VOT2G ports, speaks the characters. SecureCharacter (`VOT2G_SECURE_CHARACTER=1`) reimplements the iPad's behaviour in VOT2G's own source; without it, `vot` and the UIKit accessibility bundle are built exactly as before.
+
+- When the keyboard types or deletes a character in a secure field, the UIKit accessibility bundle sends the iPad's secure text entry announcement, from the same two keyboard methods as the iPad's bundle, and `vot` plays `SecureCharacter.aiff` for it.
+- `vot` does not speak the typed character in a secure field, in every typing mode. Shift, delete, return, the more keys and the international key are still spoken, as on the iPad, where they are buttons. VOT2G recognises them by their spoken names, as Touch Typing does. Exploring the keyboard with your finger still speaks each key.
+- The sound plays whatever the typing feedback setting, as on the iPad.
+
+The bootstrap adds it only with `--secure-character yes`. It then also:
+
+1. downloads the iPad's iPhone OS 3.2 IPSW, or uses yours (`--ipsw-ipad`), as for Touch Typing, and extracts its VoiceOver app, plus two binaries that only the checks read: its UIKit accessibility bundle and its AXRuntime;
+2. builds `vot` and the UIKit accessibility bundle with `VOT2G_SECURE_CHARACTER=1`. The checks allow only the additions listed in `scripts/m5/securecharacter_allow_vot.txt` and `scripts/m5/securecharacter_allow_uikit.txt`, each of which must exist in the iPad's own binaries. Without the iPad firmware they use the committed snapshots `*_resolved.txt`;
+3. adds `SecureCharacter.aiff` from your iPad firmware to the payload. The payload refuses to build without it, or when only one of `vot` and the bundle has SecureCharacter.
+
+No Apple code, text or sound is in this repository. `scripts/vot2g/components/securecharacter.sh run` adds it to an existing build, keeping the typing modes `vot` has. On its own it adds 16,816 bytes to `vot`, most of that because the code crosses a 16 KiB boundary; with Touch Typing it adds 32 bytes. It adds 176 bytes to the bundle and the 24 KiB sound to the payload, which still fits the system partition limit. `docs/securecharacter-plan.md` has the evidence from the iPad's binaries, and what is still inferred. **Not yet tried on a phone.**
 
 ## Install route 1: a custom IPSW (erases the phone)
 
@@ -212,6 +236,7 @@ On Linux and WSL, x86_64 or arm64, your distribution's clang compiles. `scripts/
 - `scripts/vot2g/test_restore_hooks.sh [path to restore.sh]` runs Legacy iOS Kit's real `restore.sh` functions with a stand-in for the IPSW tool. It checks that Legacy iOS Kit's own sizing is kept, that the payload is included and counted, the 512 MiB limit, and that nothing changes without `--vot2g`. Without an argument, it tests the Legacy iOS Kit checkout the bootstrap made.
 - `scripts/vot2g/measure_partition.sh --lik Legacy-iOS-Kit` repeats the IPSW build's grow-and-merge on the real root filesystem, and reports the free space.
 - `scripts/m5/test_touchtyping.sh` tests Touch Typing's decisions on your computer: the key margin, typing on lift, the control keys that stay double-tap keys, Direct Touch Typing, and the rotor. `scripts/m5/test_typing_mode_builds.sh` builds and checks `vot` with each combination of the two options.
+- `scripts/m5/test_securecharacter.sh` tests SecureCharacter's decisions on your computer, and checks a built `vot`'s handling of the announcement against the iPad's. `scripts/m5/test_securecharacter_builds.sh` builds and checks `vot` and the UIKit accessibility bundle with and without it, also together with the typing modes, and checks what the payload does with and without the iPad firmware.
 - `./bootstrap.sh --dry-run` and `scripts/vot2g/live_install.sh --dry-run` print what they would do.
 
 ## Troubleshooting
@@ -229,12 +254,13 @@ On Linux and WSL, x86_64 or arm64, your distribution's clang compiles. `scripts/
 
 ## Known issues
 
-- **Password fields speak what you type.** In a secure (password) field, VoiceOver speaks every character you type, in every typing mode, where later versions of VoiceOver play a short secure-character sound instead. VoiceOver itself correctly says that the field is secure. The 3GS's iPhone OS 3.1.3 VoiceOver, which VOT2G ports, has no such sound: it first appears in the iPad's iPhone OS 3.2. Adding it is on the roadmap.
+- **Password fields speak what you type: fixed when built with `VOT2G_SECURE_CHARACTER=1`, not yet tried on a phone.** Without SecureCharacter, VoiceOver speaks every character you type into a secure (password) field, in every typing mode, where later versions of VoiceOver play a short secure-character sound instead. VoiceOver itself correctly says that the field is secure. The 3GS's iPhone OS 3.1.3 VoiceOver, which VOT2G ports, has no such sound: it first appears in the iPad's iPhone OS 3.2. With SecureCharacter (see above), the field plays the iPad's sound instead. That build has passed every check on a computer but has not been tried on a phone yet.
 
 ## Deliberate differences from the 3GS port
 
 The accessibility bundles are exact ports of the 3GS's, and the checks in `scripts/m5/` hold them to that. Where VOT2G changes the 3GS's behaviour on purpose, the check lists the change with its reason instead of failing:
 
+- **SecureCharacter (optional; UIKit.axbundle and `vot`).** Only in a build with `VOT2G_SECURE_CHARACTER=1`. The checks then allow exactly the iPad's 3.2 additions (see "SecureCharacter" above). The bundle's two new keyboard methods are compared with the iPad's. One difference is listed: they leave the iPad's extra value-changed notification to the 3GS's text views, which already send it.
 - **Spotlight respring (UIKit.axbundle).** On an original iPhone, SpringBoard crashed when VoiceOver read the Spotlight results: the 3GS bundle asks the table for a section header as it is, and SpringBoard's search table raises when that section is out of date. `-[UITableViewSectionElement accessibilityChildren]` now checks the section against the table's `numberOfSections` and catches an exception from the table, which then gives that header no children. `scripts/m5/check_uikit_ax.sh` reports it as a known difference.
 
 ## Roadmap
@@ -255,9 +281,16 @@ When each one works, it will be listed under Supported devices.
 
 Custom iPhone 3GS builds of 3.1.3 are planned.
 
-### The secure-character sound in password fields
+### SecureCharacter on a phone, and one question for the 3.2 improvements
 
-On the iPad's iPhone OS 3.2, VoiceOver plays a sound instead of speaking each character typed into a password field: the UIKit accessibility bundle sends a secure text entry announcement, and `vot` plays `SecureCharacter.aiff` when it arrives. The 3GS's 3.1.3 VoiceOver has neither part, which is why VOT2G speaks the characters (see "Known issues"). The plan is to add both parts to VOT2G, with the sound taken from your own iPad firmware when you build, like the Touch Typing strings.
+SecureCharacter is built and checked (see "SecureCharacter" above), but it has not been tried on a phone. Still to try:
+
+- typing and deleting in password fields in each typing mode;
+- shift, delete and return in those fields;
+- the lock screen and Settings passcode keypads;
+- a web page's password field.
+
+Later, the bootstrap is planned to ask one question for the iPhone OS 3.2 improvements, which turns on Touch Typing and SecureCharacter together. Direct Touch Typing stays a question of its own.
 
 ### Touch Typing on more hardware
 

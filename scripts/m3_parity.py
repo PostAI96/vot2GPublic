@@ -14,10 +14,12 @@ Two modes, usable together:
                                        (a standalone Mach-O, a decached dylib, or a
                                        dyld_shared_cache with --reference-cache-image).
 
-  --allow FILE --allow-source BIN      The flagged Touch Typing vot: add the entries of FILE
-                                       (scripts/m5/touchtyping_allow.txt), as BIN (the iPad's 3.2
-                                       vot) has them, to the 3GS reference before comparing; an
-                                       entry BIN lacks is a hard failure.
+  --allow FILE --allow-source BIN      A flagged build (Touch Typing's vot, SecureCharacter's
+                                       UIKit.axbundle): add the entries of FILE (scripts/m5/
+                                       touchtyping_allow.txt, securecharacter_allow_uikit.txt), as BIN
+                                       (the iPad's 3.2 binary, or its resolved snapshot) has them, to
+                                       the 3GS reference before comparing, category methods included;
+                                       an entry BIN lacks is a hard failure.
 
 Exit status is 0 when every hard check matches, 1 otherwise. Protocol metadata and method
 ordering are reported but never fail the run: the runtime keeps the first protocol definition it

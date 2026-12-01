@@ -137,6 +137,21 @@ grep -q 'ERROR: VOT2G: the ipsw tool would have to grow the stock root filesyste
   && pass "a first grow above 512 MiB (the stock image's bitmap) is refused" || fail "first-grow limit not enforced"
 grep -q 'FAKE-IPSW' <<< "$out" && fail "ipsw ran despite the size error" || pass "ipsw not run after the size error"
 
+mk "$W/lik/build/ipsw/vot2g.tar" 10485760   # a 10 MiB payload, for the target checks
+echo "iPod1,1 3.1.3" > "$W/lik/build/ipsw/vot2g.target"
+out="$(run_case wrongtarget VOTARG=--vot2g)"; echo "$out"
+grep -q 'WARN: --vot2g only applies .* iPod1,1 3.1.3' <<< "$out" && pass "a payload built for the iPod1,1 is not put into an iPhone1,1 restore" || fail "payload for another device accepted"
+grep -q 'tar vot2g.tar' <<< "$out" && fail "the other device's tar went in" || pass "wrong target: no tar added"
+out="$(run_case ipod1 VOTARG=--vot2g DT=iPod1,1)"; echo "$out"
+grep -q 'tar vot2g.tar' <<< "$out" && pass "iPod1,1 3.1.3 with its own payload: tar added" || fail "iPod1,1 payload not added"
+grep -q 'limit not measured for this firmware' <<< "$out" && pass "iPod1,1: first-grow limit reported as not measured" || fail "iPod1,1 limit line"
+echo "iPhone1,2 4.2.1" > "$W/lik/build/ipsw/vot2g.target"
+out="$(run_case iphone3g421 VOTARG=--vot2g DT=iPhone1,2 DV=4.2.1)"; echo "$out"
+grep -q 'tar vot2g.tar' <<< "$out" && pass "iPhone1,2 4.2.1 with its own payload: tar added" || fail "iPhone1,2 4.2.1 payload not added"
+out="$(run_case iphone3g313 VOTARG=--vot2g DT=iPhone1,2 DV=3.1.3)"; echo "$out"
+grep -q 'tar vot2g.tar' <<< "$out" && fail "a 4.2.1 payload went into a 3.1.3 restore" || pass "a 4.2.1 payload is not put into a 3.1.3 restore"
+rm -f "$W/lik/build/ipsw/vot2g.target"
+
 rm -f "${W:?}/lik/build/ipsw/vot2g.tar"
 out="$(run_case notar VOTARG=--vot2g)"; echo "$out"
 grep -q 'ERROR: VOT2G payload tar not found' <<< "$out" && pass "missing tar is a clear error" || fail "missing tar not reported"

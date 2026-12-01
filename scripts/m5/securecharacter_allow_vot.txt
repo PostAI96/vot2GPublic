@@ -1,0 +1,14 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# SecureCharacter (VOT2G_SECURE_CHARACTER=1), vot: everything the flagged vot may add to the 3GS 3.1.3
+# vot, and nothing else. scripts/m5/touchtyping_allow.py checks each entry against the iPad's own 3.2
+# vot (vot/ipad_3.2/..., from scripts/vot2g/firmware.sh --ipad) and reads the constant's value from the
+# iPad's 3.2 AXRuntime, decached by the same step. Interface names only, not Apple text; the sound
+# itself comes from the user's iPad firmware at build time (scripts/vot2g/payload.py).
+# The resolved form is committed as securecharacter_allow_vot_resolved.txt (checks without the iPad
+# firmware use it). No method, ivar or export is added: vot's Objective-C metadata stays the 3GS's.
+#
+#   cfstring <value>       a CFString of the iPad's vot
+#   constant <symbol>      imported by the iPad's vot from AXRuntime, which 3.1.3 lacks; VOT2G makes its
+#                          own CFString of the value (src/include/VOT2GSecureCharacter.h)
+cfstring Sounds/SecureCharacter.aiff
+constant _kAXAnnouncementTypeSecureTextEntrySound

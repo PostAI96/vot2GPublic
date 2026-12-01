@@ -1,0 +1,18 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# SecureCharacter (VOT2G_SECURE_CHARACTER=1), UIKit.axbundle: everything the flagged bundle may add to
+# the 3GS 3.1.3 bundle, and nothing else. scripts/m5/touchtyping_allow.py checks each entry against
+# the iPad's own 3.2 UIKit.axbundle (vot/ipad_3.2/..., from scripts/vot2g/firmware.sh --ipad), takes
+# the method type encodings from it, and reads the constant's value from the iPad's 3.2 AXRuntime.
+# Interface names only, not Apple text. The resolved form is committed as
+# securecharacter_allow_uikit_resolved.txt (checks without the iPad firmware use it).
+#
+#   method <Class>(<Category>) -<selector>   a method of the iPad's category, with its encoding
+#   selector <name>                          a selector the iPad's bundle references
+#   constant <symbol>                        imported by the iPad's bundle from AXRuntime, which 3.1.3
+#                                            lacks; VOT2G makes its own CFString of the value
+method UIKeyboardImplAccessibility(SafeCategory) -callShouldDelete
+method UIKeyboardImplAccessibility(SafeCategory) -callShouldInsertText:
+selector callShouldDelete
+selector callShouldInsertText:
+selector isSecureTextEntry
+constant _kAXAnnouncementTypeSecureTextEntrySound

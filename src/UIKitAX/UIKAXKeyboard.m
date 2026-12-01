@@ -1,4 +1,7 @@
 #include "UIKAXInternal.h"
+#if VOT2G_SECURE_CHARACTER
+#include "VOT2GSecureCharacter.h"
+#endif
 
 /* The keyboard family: what VoiceOver finds and hears on UIKit's keyboards.
  *   UIKeyboardLayoutStar (the 3.x keyboard) and UIKeyboardLayoutRoman (the older sublayout keyboard)
@@ -13,7 +16,9 @@
  *     ScreenChanged (1000) after a rotation.
  *   The emoji keyboard, the inline candidate bar and the autocorrection prompt get labels and traits.
  * The typed characters themselves are announced by the text views (UITextField / UITextView
- * -keyboardInput:shouldInsertText:isMarkedText:, ValueChanged 1005, in UIKAXText.m).
+ * -keyboardInput:shouldInsertText:isMarkedText:, ValueChanged 1005, in UIKAXText.m). With
+ * VOT2G_SECURE_CHARACTER=1, UIKeyboardImpl also sends the iPad's 3.2 secure text entry sound
+ * announcement for a secure field (below).
  * Method order follows the 3GS category method lists. */
 
 /* ---- GraphicsServices hand events (both returned by value, as GraphicsServices 3.1.3 does) ---- */
@@ -116,6 +121,11 @@ _Static_assert(__builtin_offsetof(UIKAXRomanKey, string) == 0x50 && __builtin_of
 - (void)acceptWord:(id)word firstDelete:(unsigned int)firstDelete addString:(id)string;
 - (void)updateAutocorrectPrompt:(id)prompt;
 - (void)setInputModeToNextInPreferredList;
+#if VOT2G_SECURE_CHARACTER
+- (BOOL)callShouldDelete;
+- (BOOL)callShouldInsertText:(id)text;
+- (BOOL)isSecureTextEntry;
+#endif
 - (void)updateLayoutForInterfaceOrientation:(int)orientation;
 - (void)_showBackground;
 - (void)setCandidates:(id)candidates type:(int)type inlineText:(id)text inlineRect:(CGRect)rect maxX:(float)maxX
@@ -774,6 +784,33 @@ UIKAX_DEFINE_SAFE_CATEGORY(UIKeyboardImplAccessibility, @"UIKeyboardImpl")
     [super setInputModeToNextInPreferredList];
     UIAccessibilityPostNotification(UIAccessibilityKeyboardChangedNotification, [self safeValueForKey:@"inputModeLastChosen"]);
 }
+
+#if VOT2G_SECURE_CHARACTER
+/* SecureCharacter (VOT2G_SECURE_CHARACTER=1; VOT2GSecureCharacter.h): two methods of the iPad's 3.2
+ * bundle, which the 3GS's 3.1.3 one lacks. UIKit's keyboard calls them for every insertion and deletion
+ * it makes (-addInputString:fromVariantKey:, -deleteFromInput); they ask the text view. When the text
+ * view accepts and the keyboard's input traits are secure, vot is sent the secure text entry sound
+ * announcement, so it plays the secure character sound instead of speaking. Unlike 3.2, they do not
+ * post ValueChanged: VOT2G keeps 3.1.3's posts in the text views (UIKAXText.m), which the original
+ * methods have just reached. */
+- (BOOL)callShouldDelete {
+    BOOL accepted = [super callShouldDelete];
+    if (accepted && [[self textInputTraits] isSecureTextEntry]) {
+        UIAccessibilityPostNotification(UIAccessibilityAnnouncementNotification,
+                                        (void *)CFSTR(VOT2G_AX_ANNOUNCEMENT_TYPE_SECURE_TEXT_ENTRY_SOUND));
+    }
+    return accepted;
+}
+
+- (BOOL)callShouldInsertText:(id)text {
+    BOOL accepted = [super callShouldInsertText:text];
+    if (accepted && [[self textInputTraits] isSecureTextEntry]) {
+        UIAccessibilityPostNotification(UIAccessibilityAnnouncementNotification,
+                                        (void *)CFSTR(VOT2G_AX_ANNOUNCEMENT_TYPE_SECURE_TEXT_ENTRY_SOUND));
+    }
+    return accepted;
+}
+#endif
 
 @end
 

@@ -67,7 +67,11 @@ case "${1:-}" in
             [[ -f $STAMP && -f $START_MARK ]] \
                 || die "Touch Typing needs VOT2G built from source on this machine first (scripts/vot2g/build_all.sh)"
             mkdir -p "$R/build/bootstrap"
-            if ! VOT2G_TOUCH_TYPING=$TT VOT2G_DIRECT_TOUCH_TYPING=$DT bash "$R/scripts/m5/build_vot.sh" > "$R/build/bootstrap/build_touchtyping.log" 2>&1; then
+            # Keep SecureCharacter as the staged vot has it (VOT2G_SECURE_CHARACTER wins when set), so
+            # vot still matches UIKit.axbundle (scripts/vot2g/components/securecharacter.sh).
+            SC="${VOT2G_SECURE_CHARACTER:-}"
+            [[ -z $SC ]] && { [[ -f $STAGED ]] && grep -q -a 'Sounds/SecureCharacter.aiff' "$STAGED" && SC=1 || SC=0; }
+            if ! VOT2G_TOUCH_TYPING=$TT VOT2G_DIRECT_TOUCH_TYPING=$DT VOT2G_SECURE_CHARACTER=$SC bash "$R/scripts/m5/build_vot.sh" > "$R/build/bootstrap/build_touchtyping.log" 2>&1; then
                 tail -25 "$R/build/bootstrap/build_touchtyping.log"
                 die "Touch Typing: building or checking vot failed (build/bootstrap/build_touchtyping.log)"
             fi

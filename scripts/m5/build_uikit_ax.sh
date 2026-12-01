@@ -33,10 +33,19 @@ for f in UIKAXScrollAndWindows.m UIKAXElements.m UIKAXNavigation.m UIKAXControls
   SRCS+=("$S/$f")
 done
 
+# VOT2G_SECURE_CHARACTER=1: SecureCharacter, the iPad's 3.2 secure text entry sound announcement
+# (src/include/VOT2GSecureCharacter.h; build vot with it too). check_uikit_ax.sh then allows what
+# scripts/m5/securecharacter_allow_uikit.txt lists. Without it the bundle is the exact 3GS port.
+FLAGS=()
+if [[ ${VOT2G_SECURE_CHARACTER:-0} == 1 ]]; then
+  FLAGS+=(--cflag -DVOT2G_SECURE_CHARACTER=1)
+  echo "== SecureCharacter: on (VOT2G_SECURE_CHARACTER=1)"
+fi
+
 # The 3GS bundle links exactly these 13 libraries (otool -L); WebCore (WebThreadLock) and libicucore
 # (uscript_getScript) are used by the web and PDF code.
 "$ROOT/scripts/build_local.sh" --type bundle --out "$OUT" --objc \
-  --cflag -Wall --cflag -Wextra --ldflag -no_objc_category_merging \
+  --cflag -Wall --cflag -Wextra --ldflag -no_objc_category_merging ${FLAGS[@]+"${FLAGS[@]}"} \
   --framework Foundation --pframework GraphicsServices --framework CoreGraphics --framework CoreFoundation \
   --pframework UIAccessibility --framework QuartzCore --framework UIKit --pframework WebCore \
   --pframework AXRuntime --lib icucore.A \

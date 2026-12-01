@@ -24,6 +24,12 @@
 
 #define UIKAX_HIDDEN __attribute__((visibility("hidden")))
 
+/* VOT2G_SECURE_CHARACTER=1 (scripts/m5/build_uikit_ax.sh): the iPad's 3.2 secure text entry sound
+ * announcement (VOT2GSecureCharacter.h, UIKAXKeyboard.m). Without it, the bundle is the 3GS port. */
+#ifndef VOT2G_SECURE_CHARACTER
+#define VOT2G_SECURE_CHARACTER 0
+#endif
+
 #ifdef __cplusplus
 extern "C" {
 #endif

@@ -10,7 +10,9 @@
 # VOT2G_TOUCH_TYPING=1 builds the optional Touch Typing (src/VoiceOverTouch/VOTTouchTyping.h, the
 # iPad's 3.2 behaviour) and VOT2G_DIRECT_TOUCH_TYPING=1 the optional Direct Touch Typing (a VOT2G
 # addition: later iOS versions have it, 3.2 does not); either or both. check_vot.sh then holds vot to
-# scripts/m5/touchtyping_allow.txt. Without either (the default) vot is the exact 3GS 3.1.3 port.
+# scripts/m5/touchtyping_allow.txt. VOT2G_SECURE_CHARACTER=1 builds SecureCharacter, the iPad's 3.2
+# secure-field sound (src/include/VOT2GSecureCharacter.h; build UIKit.axbundle with it too), held to
+# scripts/m5/securecharacter_allow_vot.txt. Without any (the default) vot is the exact 3GS 3.1.3 port.
 set -euo pipefail
 
 ROOT="${VO2G_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)}"
@@ -47,6 +49,10 @@ fi
 if [[ ${VOT2G_DIRECT_TOUCH_TYPING:-0} == 1 ]]; then
   COMMON+=(--cflag -DVOT2G_DIRECT_TOUCH_TYPING=1)
   echo "== Direct Touch Typing: on (VOT2G_DIRECT_TOUCH_TYPING=1)"
+fi
+if [[ ${VOT2G_SECURE_CHARACTER:-0} == 1 ]]; then
+  COMMON+=(--cflag -DVOT2G_SECURE_CHARACTER=1)
+  echo "== SecureCharacter: on (VOT2G_SECURE_CHARACTER=1)"
 fi
 
 echo "== vot"

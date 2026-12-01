@@ -11,6 +11,12 @@
 # here, which must then still match the committed snapshot scripts/m5/touchtyping_allow_resolved.txt;
 # without the iPad firmware, from that snapshot. Nothing else may differ. The host test of the
 # typing-mode decisions (scripts/m5/test_touchtyping.sh) runs too.
+# VOT2G_SECURE_CHARACTER=1 (SecureCharacter, the iPad's 3.2 secure-field sound): the CFString check also
+# allows what scripts/m5/securecharacter_allow_vot.txt lists (Sounds/SecureCharacter.aiff, a CFString of
+# the iPad's vot, and the value of the announcement constant the iPad's vot imports, read from its 3.2
+# AXRuntime), resolved from vot/ipad_3.2 when it is here (then it must match the committed snapshot
+# securecharacter_allow_vot_resolved.txt), else from that snapshot; and scripts/m5/test_securecharacter.sh
+# runs (vot's decisions, and its _handleAnnouncement: against the iPad's).
 # Ends with "=== vot static checks: hard failures = N" and exits N.
 set -uo pipefail
 
@@ -32,6 +38,13 @@ TT_SNAPSHOT="$ROOT/scripts/m5/touchtyping_allow_resolved.txt"
 TT_SRC="${VOT2G_TOUCH_TYPING_REF:-$ROOT/vot/ipad_3.2/System/Library/CoreServices/VoiceOverTouch.app/vot}"
 ALLOW_ARGS=()
 TT_PY_ALLOW=""; TT_PY_SRC=""
+SC=0; [[ ${VOT2G_SECURE_CHARACTER:-0} == 1 ]] && SC=1
+SC_ALLOW="$ROOT/scripts/m5/securecharacter_allow_vot.txt"
+SC_SNAPSHOT="$ROOT/scripts/m5/securecharacter_allow_vot_resolved.txt"
+SC_IPAD="${VOT2G_SECURE_CHARACTER_REF:-$ROOT/vot/ipad_3.2}"
+SC_IPAD_VOT="$SC_IPAD/System/Library/CoreServices/VoiceOverTouch.app/vot"
+SC_IPAD_AX="$SC_IPAD/System/Library/PrivateFrameworks/AXRuntime.framework/AXRuntime"
+SC_PY_ALLOW=""; SC_PY_SRC=""
 
 # Classes and categories that must match the 3GS exactly (M4's plus what M5 has finished).
 DONE="VOTMain,VOTOutputRequest,VOTOutputAction,VOTOutputComponent,VOTOutputManager,VOTOutputRequestRunner,VOTConfiguration,VOTOutputTextComponent,VOTSound,VOTEvent,VOTOutputSoundComponent,VOTOutputSpeechComponent,VOTSpringBoardConnection,VOTDisplayManager,VOTGestureFactory,VOTWorkspace,VOTGestureEvent,VOTElementManager,VOTRotor,VOTCommandHelper,VOTScrubberMarker,VOTScrubber,VOTScrubberManager,VOTTesterHelper,NSValue(VOTSortAdditions),NSString(VOTStringExtras),NSObject(VOTScrubberDelegateCategory)"
@@ -69,6 +82,25 @@ if [[ $TT == 1 ]]; then
   fi
 elif strings -a "$BIN" | grep -q '^VOT2G typing modes:'; then
   echo "FAIL vot: built with typing modes, but neither VOT2G_TOUCH_TYPING nor VOT2G_DIRECT_TOUCH_TYPING is set"; FAILS=$((FAILS+1))
+fi
+if [[ $SC == 1 ]]; then
+  echo "INFO vot: SecureCharacter build (VOT2G_SECURE_CHARACTER=1): the 3GS CFStrings plus scripts/m5/securecharacter_allow_vot.txt, as the iPad's 3.2 vot has them"
+  if [[ -f $SC_IPAD_VOT && -f $SC_IPAD_AX ]]; then
+    if cmp -s <(python3 "$ROOT/scripts/m5/touchtyping_allow.py" --snapshot --constants "$SC_IPAD_AX" "$SC_ALLOW" "$SC_IPAD_VOT") "$SC_SNAPSHOT"; then
+      echo "PASS vot: the SecureCharacter allow-list snapshot matches the iPad's 3.2 vot and AXRuntime"
+    else
+      echo "FAIL vot: scripts/m5/securecharacter_allow_vot_resolved.txt no longer matches the iPad's 3.2 vot and AXRuntime (renew it with touchtyping_allow.py --snapshot --constants)"; FAILS=$((FAILS+1))
+    fi
+  else
+    echo "INFO vot: no iPad 3.2 vot and AXRuntime here; the SecureCharacter allow-list is taken from the committed snapshot securecharacter_allow_vot_resolved.txt"
+  fi
+  SC_PY_ALLOW="$SC_ALLOW"; SC_PY_SRC="$SC_SNAPSHOT"
+fi
+# The secure character sound's path is in vot exactly when it was built with SecureCharacter.
+if grep -q -a 'Sounds/SecureCharacter.aiff' "$BIN"; then
+  [[ $SC == 1 ]] || { echo "FAIL vot: built with SecureCharacter, but VOT2G_SECURE_CHARACTER is not set"; FAILS=$((FAILS+1)); }
+elif [[ $SC == 1 ]]; then
+  echo "FAIL vot: VOT2G_SECURE_CHARACTER=1, but vot has no secure character sound"; FAILS=$((FAILS+1))
 fi
 ls -l "$BIN" | awk '{print "size " $5 " bytes"}'
 lipo -info "$BIN"
@@ -159,13 +191,22 @@ print(f"PASS vot: {len(o & r)}/{len(r)} 3GS EXPORTS PRESENT, 0 extra (not ported
       + (f"; +{len(tt)} Touch Typing exports of the iPad's 3.2 vot" if tt else ""))
 PY
   # Every CFString must be a 3GS vot CFString, except the flag-gated VOT2G debug trace.
-  python3 - "$ROOT" "$BIN" "$REF" "$TT_PY_ALLOW" "$TT_PY_SRC" <<'PY' || FAILS=$((FAILS+1))
+  python3 - "$ROOT" "$BIN" "$REF" "$TT_PY_ALLOW" "$TT_PY_SRC" "$SC_PY_ALLOW" "$SC_PY_SRC" <<'PY' || FAILS=$((FAILS+1))
 import sys
 sys.path.insert(0, sys.argv[1] + "/scripts")
 from macho_objc_dump import MachOImage
 from m3_parity import cfstrings
 with MachOImage(sys.argv[2]) as ours, MachOImage(sys.argv[3]) as ref:
     o, r = cfstrings(ours), cfstrings(ref)
+sc = set()
+if sys.argv[6]:   # SecureCharacter build: its allowed CFStrings (the iPad's 3.2 vot and AXRuntime)
+    sys.path.insert(0, sys.argv[1] + "/scripts/m5")
+    import touchtyping_allow
+    sc = touchtyping_allow.resolve(touchtyping_allow.load(sys.argv[6]), sys.argv[7])[0]["cfstrings"]
+    missing_sc = sorted(sc - o)
+    if missing_sc:
+        print(f"FAIL vot __cfstring: SecureCharacter build without its CFStrings {missing_sc}")
+        sys.exit(1)
 tt = set()
 if sys.argv[4]:   # Touch Typing build: its allowed CFStrings (each one of the iPad's 3.2 vot)
     sys.path.insert(0, sys.argv[1] + "/scripts/m5")
@@ -176,15 +217,18 @@ if sys.argv[4]:   # Touch Typing build: its allowed CFStrings (each one of the i
         print(f"FAIL vot __cfstring: Touch Typing build without its CFStrings {missing_tt}")
         sys.exit(1)
     r = r | tt
+r = r | sc
 allowed = {x for x in o if x[0].startswith("VOT2G: ")}   # the flag-gated VOT2G debug trace
 extra = sorted(o - r - allowed)
 if extra:
     print(f"FAIL vot __cfstring: {len(o)} strings, not in the 3GS vot: {extra}")
     sys.exit(1)
 print(f"PASS vot: {len(o - allowed)}/{len(o - allowed)} CFSTRINGS ARE 3GS vot STRINGS (byte for byte; "
-      f"+{len(allowed)} flag-gated 'VOT2G: ' debug trace strings; the 3GS vot has {len(r - tt)}, "
+      f"+{len(allowed)} flag-gated 'VOT2G: ' debug trace strings; the 3GS vot has {len(r - tt - sc)}, "
       f"{len(r - o)} of them not used yet)"
-      + (f"; +{len(tt)} Touch Typing strings of the iPad's 3.2 vot" if tt else ""))
+      + (f"; +{len(tt)} Touch Typing strings of the iPad's 3.2 vot" if tt else "")
+      + (f"; +{len(sc)} SecureCharacter strings, as the iPad's 3.2 vot and AXRuntime have them "
+         f"({' '.join(v for v, _n in sorted(sc))})" if sc else ""))
 PY
 else
   echo "INFO vot: 3GS vot not present here; export/library parity vs the original skipped"
@@ -196,6 +240,13 @@ if [[ $TT == 1 ]]; then
   echo "$TTOUT" | grep -E '^(FAIL|test_touchtyping)' | sed 's/^/  /'
   if [[ $ttrc == 0 ]]; then echo "PASS vot: Touch Typing host test ($(echo "$TTOUT" | grep -c '^PASS') checks)"
   else echo "FAIL vot: Touch Typing host test (exit $ttrc)"; FAILS=$((FAILS+1)); fi
+fi
+if [[ $SC == 1 ]]; then
+  # SecureCharacter's decisions on this machine, and this vot's _handleAnnouncement: against the iPad's.
+  SCOUT="$(VOT2G_SECURE_CHARACTER_VOT="$BIN" bash "$ROOT/scripts/m5/test_securecharacter.sh" 2>&1)"; scrc=$?
+  echo "$SCOUT" | grep -E '^(FAIL|test_securecharacter)' | sed 's/^/  /'
+  if [[ $scrc == 0 ]]; then echo "PASS vot: SecureCharacter host test ($(echo "$SCOUT" | grep -c '^PASS') checks)"
+  else echo "FAIL vot: SecureCharacter host test (exit $scrc)"; FAILS=$((FAILS+1)); fi
 fi
 
 echo "=== vot static checks: hard failures = $FAILS"

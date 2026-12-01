@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-3.0-or-later
 # VOT2G bootstrap: from a blank macOS or Linux machine (Windows through WSL) to a VoiceOver payload
-# for the original iPhone, ready for a Legacy iOS Kit IPSW build (--vot2g) or a live install.
+# for iPhone OS 3.1.3 on the iPhone 2G (or, with --device, the iPhone 3G and iPod touch 1G and 2G), ready for a Legacy iOS Kit IPSW build (--vot2g) or a live install.
 #
 #   ./bootstrap.sh [options]
 #
@@ -23,10 +23,19 @@
 #                         Direct Touch Typing (every key types on lift, as later iOS does; a VOT2G
 #                         addition beyond 3.2) builds with VOT2G_DIRECT_TOUCH_TYPING=1 and needs no
 #                         iPad firmware. With neither, vot is the exact 3GS port.
+#                         SecureCharacter (the iPad's 3.2 secure-field sound) asks no question: only
+#                         --secure-character yes adds it (the iPad firmware, and VOT2G_SECURE_CHARACTER=1
+#                         for vot and UIKit.axbundle; scripts/vot2g/components/securecharacter.sh).
 #   7. payload            scripts/vot2g/payload.py: build/ipsw/vot2g.tar, every language by default
 #   8. hand-off           the tar goes to <Legacy iOS Kit>/build/ipsw/vot2g.tar; prints what to run
 #
 # Options:
+#   --device MODEL         the device it is for: iPhone1,1 (iPhone 2G, the default), iPhone1,2 (iPhone 3G),
+#                          iPod1,1 or iPod2,1 (iPod touch 1st or 2nd generation). On 3.1.3 the iPhone 3G
+#                          takes the iPhone 2G build and the iPod touch 2G the iPod touch 1G build
+#                          (docs/ipod1g-313.md); for a device other than the iPhone 2G its own 3.1.3
+#                          IPSW is fetched too (its SpringBoard plists; Legacy iOS Kit restores it)
+#   --ipsw-target FILE     your own copy of that device's 3.1.3 IPSW (SHA-1 checked)
 #   --lik-dir DIR          Legacy iOS Kit checkout (default: ./Legacy-iOS-Kit here)
 #   --no-update-lik        do not git pull an existing Legacy iOS Kit checkout
 #   --ipsw-3gs FILE        your own iPhone2,1_3.1.3_7E18_Restore.ipsw (SHA-1 checked)
@@ -39,7 +48,10 @@
 #   --lproj LIST / --tts LIST   choose languages: .lproj names (English,French,...) and voices (en-US,fr-FR,...)
 #   --touch-typing yes|no  answer the Touch Typing question up front
 #   --direct-touch-typing yes|no  answer the Direct Touch Typing question up front
-#   --ipsw-ipad FILE       your own iPad1,1_3.2_7B367 or iPad1,1_3.2.2_7B500 IPSW for Touch Typing (SHA-1 checked)
+#   --secure-character yes|no  add SecureCharacter, the iPad's 3.2 sound for typing into password fields
+#                          (default no; it is not asked; needs the iPad firmware, like Touch Typing)
+#   --ipsw-ipad FILE       your own iPad1,1_3.2_7B367 or iPad1,1_3.2.2_7B500 IPSW for Touch Typing or
+#                          SecureCharacter (SHA-1 checked)
 #   --measure              also measure the partition's free space with the real merge (scripts/vot2g/measure_partition.sh)
 #   --skip-deps            do not install anything (you manage the tools yourself)
 #   --yes                  take the default answer to every question (non-interactive)
@@ -55,10 +67,12 @@ export VOT2G_REPO="$HERE"
 # shellcheck source=scripts/vot2g/lib.sh
 source "$HERE/scripts/vot2g/lib.sh"
 
-LIK_DIR="$HERE/Legacy-iOS-Kit"; UPDATE_LIK=1; IPSW_3GS=""; IPSW_2G=""; IPSW_IPAD=""; IPSW_DIR="$HERE/vot/ipsw"; FORCE_FW=0
-DECOMPILE=1; JOBS=4; PAYLOAD_ARGS=(); TOUCH_TYPING=""; DIRECT_TOUCH_TYPING=""; MEASURE=0; SKIP_DEPS=0
+DEVICE=iPhone1,1; IPSW_TARGET=""; LIK_DIR="$HERE/Legacy-iOS-Kit"; UPDATE_LIK=1; IPSW_3GS=""; IPSW_2G=""; IPSW_IPAD=""; IPSW_DIR="$HERE/vot/ipsw"; FORCE_FW=0
+DECOMPILE=1; JOBS=4; PAYLOAD_ARGS=(); TOUCH_TYPING=""; DIRECT_TOUCH_TYPING=""; SECURE_CHARACTER=no; MEASURE=0; SKIP_DEPS=0
 while [[ $# -gt 0 ]]; do
     case "$1" in
+        --device) DEVICE="$2"; shift 2 ;;
+        --ipsw-target) IPSW_TARGET="$2"; shift 2 ;;
         --lik-dir) LIK_DIR="$2"; shift 2 ;;
         --no-update-lik) UPDATE_LIK=0; shift ;;
         --ipsw-3gs) IPSW_3GS="$2"; shift 2 ;;
@@ -72,6 +86,7 @@ while [[ $# -gt 0 ]]; do
         --tts) PAYLOAD_ARGS+=(--tts "$2"); shift 2 ;;
         --touch-typing) TOUCH_TYPING="$2"; shift 2 ;;
         --direct-touch-typing) DIRECT_TOUCH_TYPING="$2"; shift 2 ;;
+        --secure-character) SECURE_CHARACTER="$2"; shift 2 ;;
         --ipsw-ipad) IPSW_IPAD="$2"; shift 2 ;;
         --measure) MEASURE=1; shift ;;
         --skip-deps) SKIP_DEPS=1; shift ;;
@@ -83,7 +98,16 @@ while [[ $# -gt 0 ]]; do
 done
 case "$TOUCH_TYPING" in ""|yes|no) ;; *) die "--touch-typing takes yes or no" ;; esac
 case "$DIRECT_TOUCH_TYPING" in ""|yes|no) ;; *) die "--direct-touch-typing takes yes or no" ;; esac
+case "$SECURE_CHARACTER" in yes|no) ;; *) die "--secure-character takes yes or no" ;; esac
 [[ $JOBS =~ ^[1-9][0-9]*$ ]] || die "--decompile-jobs takes a number"
+# Which build the device takes on 3.1.3 (docs/ipod1g-313.md): the second generation reuses the first's.
+case "$DEVICE" in
+    iPhone1,1|iPhone1,2) BUILD_DEVICE=iPhone1,1 ;;
+    iPod1,1|iPod2,1) BUILD_DEVICE=iPod1,1 ;;
+    *) die "--device takes iPhone1,1, iPhone1,2, iPod1,1 or iPod2,1" ;;
+esac
+[[ -n $IPSW_TARGET && $IPSW_TARGET != /* ]] && IPSW_TARGET="$PWD/$IPSW_TARGET"
+[[ -z $IPSW_TARGET || $DEVICE != iPhone1,1 ]] || die "--ipsw-target is for the other devices; the iPhone 2G's IPSW is --ipsw-2g"
 export VOT2G_DRY_RUN VOT2G_ASSUME_YES
 [[ $LIK_DIR == /* ]] || LIK_DIR="$PWD/$LIK_DIR"
 LOGS="$HERE/build/bootstrap"; [[ $VOT2G_DRY_RUN == 1 ]] || mkdir -p "$LOGS"
@@ -92,6 +116,7 @@ START=$(date +%s)
 echo "VOT2G bootstrap on $VOT2G_OS $VOT2G_ARCH$([[ $VOT2G_WSL == 1 ]] && echo ' (WSL)'), $(date)$([[ $VOT2G_DRY_RUN == 1 ]] && echo ', DRY RUN: nothing will change')"
 echo "  VOT2G repo:     $HERE ($(git -C "$HERE" log --oneline -1 2>/dev/null || echo 'not a git checkout'))"
 echo "  Legacy iOS Kit: $LIK_DIR"
+echo "  Device:         $DEVICE$([[ $BUILD_DEVICE != "$DEVICE" ]] && echo " (takes the $BUILD_DEVICE build)")"
 
 # A step's log goes to build/bootstrap/<name>.log; on failure the end of it is shown.
 logged() { # <name> <cmd...>
@@ -168,18 +193,25 @@ if [[ -f $TT_COMPONENT && -z $DIRECT_TOUCH_TYPING ]]; then
 fi
 [[ -z $TOUCH_TYPING ]] && TOUCH_TYPING=no
 [[ -z $DIRECT_TOUCH_TYPING ]] && DIRECT_TOUCH_TYPING=no
-PAYLOAD_ARGS+=(--touch-typing "$TOUCH_TYPING" --direct-touch-typing "$DIRECT_TOUCH_TYPING")
+PAYLOAD_ARGS+=(--device "$BUILD_DEVICE")
+# The iPod touch build patches N45AP, read from the device's own firmware (the 3GS has none).
+[[ $BUILD_DEVICE == iPod1,1 ]] && PAYLOAD_ARGS+=(--target-rootfs "$HERE/vot/target/${DEVICE}_3.1.3")
+PAYLOAD_ARGS+=(--touch-typing "$TOUCH_TYPING" --direct-touch-typing "$DIRECT_TOUCH_TYPING" --secure-character "$SECURE_CHARACTER")
 [[ -n $IPSW_IPAD && $IPSW_IPAD != /* ]] && IPSW_IPAD="$PWD/$IPSW_IPAD"
 
 # ---------------------------------------------------------------- 3. firmware
 step "3/8 Apple firmware (decrypted and extracted locally; never committed)"
 fw_args=(--lik "$LIK_DIR" --ipsw-dir "$IPSW_DIR")
-if [[ $TOUCH_TYPING == yes ]]; then
+if [[ $TOUCH_TYPING == yes || $SECURE_CHARACTER == yes ]]; then
     fw_args+=(--ipad)
     [[ -n $IPSW_IPAD ]] && fw_args+=(--ipsw-ipad "$IPSW_IPAD")
 fi
 [[ -n $IPSW_3GS ]] && fw_args+=(--ipsw-3gs "$IPSW_3GS")
 [[ -n $IPSW_2G ]] && fw_args+=(--ipsw-2g "$IPSW_2G")
+if [[ $DEVICE != iPhone1,1 ]]; then
+    fw_args+=(--target "$DEVICE")
+    [[ -n $IPSW_TARGET ]] && fw_args+=(--ipsw-target "$IPSW_TARGET")
+fi
 (( FORCE_FW )) && fw_args+=(--force)
 [[ $VOT2G_DRY_RUN == 1 ]] && fw_args+=(--dry-run)
 bash "$HERE/scripts/vot2g/firmware.sh" "${fw_args[@]}" || die "the firmware step failed (see above)"
@@ -191,6 +223,7 @@ step "4/8 VOT2G's armv6 binaries"
 export LDID VOT2G_PYTHON="${VOT2G_PYTHON:-$HERE/.venv-vot2g/bin/python}" VOT2G_DECOMPILE_JOBS="$JOBS"
 if [[ $TOUCH_TYPING == yes ]]; then export VOT2G_TOUCH_TYPING=1; else unset VOT2G_TOUCH_TYPING; fi
 if [[ $DIRECT_TOUCH_TYPING == yes ]]; then export VOT2G_DIRECT_TOUCH_TYPING=1; else unset VOT2G_DIRECT_TOUCH_TYPING; fi
+if [[ $SECURE_CHARACTER == yes ]]; then export VOT2G_SECURE_CHARACTER=1; else unset VOT2G_SECURE_CHARACTER; fi
 MODE=source
 if [[ $MODE == source ]]; then
     if [[ $VOT2G_DRY_RUN == 1 ]]; then
@@ -228,6 +261,8 @@ for c in "$HERE"/scripts/vot2g/components/*.sh; do
     want=""
     if [[ $name == touchtyping ]]; then
         want=no; [[ $TOUCH_TYPING == yes || $DIRECT_TOUCH_TYPING == yes ]] && want=yes
+    elif [[ $name == securecharacter ]]; then
+        want="$SECURE_CHARACTER"   # only --secure-character yes; no question (yet)
     elif ask "Add $desc?" 0; then want=yes; else want=no; fi
     if [[ $want == yes ]]; then
         VOT2G_LIK_DIR="$LIK_DIR" VOT2G_IPSW_DIR="$IPSW_DIR" VOT2G_IPSW_IPAD="$IPSW_IPAD" bash "$c" run; rc=$?
@@ -251,15 +286,28 @@ run py "$HERE/scripts/vot2g/payload.py" tar --out "$TAR" ${PAYLOAD_ARGS[@]+"${PA
 # ---------------------------------------------------------------- 8. hand-off
 step "8/8 Hand-off to Legacy iOS Kit"
 run cp -f "$TAR" "$LIK_DIR/build/ipsw/vot2g.tar"
-ok "payload at $LIK_DIR/build/ipsw/vot2g.tar (where restore.sh --vot2g looks)"
+# Which device and version the payload is for: restore_hooks.sh refuses a restore of anything else.
+run_sh "echo '$DEVICE 3.1.3' > '$LIK_DIR/build/ipsw/vot2g.target'"
+ok "payload at $LIK_DIR/build/ipsw/vot2g.tar (where restore.sh --vot2g looks), for $DEVICE on 3.1.3"
+# The device's own IPSW next to restore.sh, where Legacy iOS Kit looks for it first, so it is not
+# downloaded twice (a hard link where possible).
+# shellcheck source=scripts/vot2g/firmware.conf
+source "$HERE/scripts/vot2g/firmware.conf"
+fw_target "$DEVICE" 3.1.3
+T_IPSW="$IPSW_DIR/$FW_T_FILE"
+[[ $DEVICE == iPhone1,1 && -n $IPSW_2G ]] && T_IPSW="$IPSW_2G"
+[[ $DEVICE != iPhone1,1 && -n $IPSW_TARGET ]] && T_IPSW="$IPSW_TARGET"
+if [[ $VOT2G_DRY_RUN == 1 || -s $T_IPSW ]] && [[ ! -s $LIK_DIR/$FW_T_FILE ]]; then
+    run ln -f "$T_IPSW" "$LIK_DIR/$FW_T_FILE" 2>/dev/null || run cp -f "$T_IPSW" "$LIK_DIR/$FW_T_FILE"
+fi
 if (( MEASURE )); then
     bash "$HERE/scripts/vot2g/measure_partition.sh" --lik "$LIK_DIR" --tar "$TAR" | grep -E 'Measuring|RESULT|STOPPED' | sed 's/^/    /'
 fi
 echo
-echo "BOOTSTRAP DONE in $(( $(date +%s) - START )) s. Next, with the iPhone 2G connected:"
+echo "BOOTSTRAP DONE in $(( $(date +%s) - START )) s. Next, with the $DEVICE connected (setup.sh offers both):"
 echo "  IPSW route (restores the phone, erasing it):"
 echo "      scripts/vot2g/run_restore.sh"
 echo "    then in Legacy iOS Kit: Restore/Downgrade, iOS 3.1.3, and answer Y to the jailbreak option."
 echo "    It builds ...CustomJ...-VOT2G-<hash>.ipsw with the payload (and Legacy iOS Kit's usual partition expansion)."
 echo "  Live route (phone already restored and jailbroken by Legacy iOS Kit, OpenSSH on):"
-echo "      iproxy 2222 22 &   then   scripts/vot2g/live_install.sh --respring"
+echo "      iproxy 2222 22 &   then   scripts/vot2g/live_install.sh --device $DEVICE --respring"

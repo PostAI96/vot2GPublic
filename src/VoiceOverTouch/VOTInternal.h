@@ -37,6 +37,13 @@
 #define VOT2G_DIRECT_TOUCH_TYPING 0
 #endif
 #define VOT2G_TYPING_MODES (VOT2G_TOUCH_TYPING || VOT2G_DIRECT_TOUCH_TYPING)
+/* VOT2G_SECURE_CHARACTER=1: the iPad's 3.2 secure-field sound (VOT2GSecureCharacter.h), built only
+ * when asked for. It needs Touch typing's control-key labels (VOTTouchTyping.h) too, so a secure field
+ * still speaks shift, delete and return; VOT2G_CONTROL_KEYS compiles them for either feature. */
+#ifndef VOT2G_SECURE_CHARACTER
+#define VOT2G_SECURE_CHARACTER 0
+#endif
+#define VOT2G_CONTROL_KEYS (VOT2G_TOUCH_TYPING || VOT2G_SECURE_CHARACTER)
 
 /* ---- SCRCIndexMap keys of the events that move between the output threads ----
  * (vot is stripped, so these names are VOT2G's; the numbers are the 3GS ones.) */

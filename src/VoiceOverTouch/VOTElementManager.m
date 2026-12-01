@@ -10,8 +10,13 @@
  *
  * Constants (3GS values, kept): see analysis/m5_notes_vot.md. */
 #include "VOTInternal.h"
-#if VOT2G_TYPING_MODES
+#if VOT2G_TYPING_MODES || VOT2G_SECURE_CHARACTER
 #include "VOTTouchTyping.h"
+#endif
+#if VOT2G_SECURE_CHARACTER
+#include "VOT2GSecureCharacter.h"
+#endif
+#if VOT2G_TYPING_MODES
 
 /* The typing modes (VOTTouchTyping.h). The names are the iPad's 3.2 vot's; the spoken names come from
  * VOTLocalizedStrings, which the payload fills (scripts/vot2g/payload.py). Both names are in every
@@ -64,9 +69,11 @@ static int VOTTypingModeOfName(NSString *name) {
     }
     return kVOTTouchTypingModeStandard;
 }
+#endif /* VOT2G_TYPING_MODES */
 
-#if VOT2G_TOUCH_TYPING
-/* Foundation's NSFileManager (iPhone OS 2.0), which the rest of vot does not use. */
+#if VOT2G_CONTROL_KEYS
+/* Touch typing and SecureCharacter: the keys that type no character (VOTTouchTyping.h).
+ * Foundation's NSFileManager (iPhone OS 2.0), which the rest of vot does not use. */
 @interface NSFileManager : NSObject
 + (NSFileManager *)defaultManager;
 - (NSArray *)contentsOfDirectoryAtPath:(NSString *)path error:(id *)error;
@@ -104,7 +111,14 @@ static NSArray *VOTTouchTypingControlKeyLabels(void) {
     VOT2GDebugLog(@"VOT2G: touch typing: %u control key labels", (unsigned)[labels count]);
     return labels;
 }
-#endif /* VOT2G_TOUCH_TYPING */
+#endif /* VOT2G_CONTROL_KEYS */
+
+#if VOT2G_SECURE_CHARACTER
+/* SecureCharacter (VOT2GSecureCharacter.h): the announcement UIKit.axbundle sends for a character
+ * typed into a secure field (iPhone OS 3.2's kAXAnnouncementTypeSecureTextEntrySound, which 3.1.3's
+ * AXRuntime lacks), and the sound vot plays for it. */
+#define kVOTAnnouncementTypeSecureTextEntrySound CFSTR(VOT2G_AX_ANNOUNCEMENT_TYPE_SECURE_TEXT_ENTRY_SOUND)
+#define kVOTSecureCharacterSound CFSTR(VOT2G_SECURE_CHARACTER_SOUND)
 #endif
 
 #define kVOTDistantPastTime (-3061152000.0)
@@ -256,6 +270,11 @@ extern NSString *const NSLocaleIdentifier;
         [[VOTOutputManager outputManager] playSoundFast:@"Sounds/Reorder.aiff"];
     } else if ([announcement isEqualToString:(NSString *)kAXAnnouncementTypeScrollSound]) {
         [[VOTOutputManager outputManager] playSoundFast:@"Sounds/ScrollPage.aiff"];
+#if VOT2G_SECURE_CHARACTER
+    } else if ([announcement isEqualToString:(NSString *)kVOTAnnouncementTypeSecureTextEntrySound]) {
+        /* SecureCharacter: a character typed into or deleted from a secure field (3.2's place). */
+        [[VOTOutputManager outputManager] playSoundFast:(NSString *)kVOTSecureCharacterSound];
+#endif
     } else if ([announcement isEqualToString:(NSString *)kAXAnnouncementTypeStopSpeech]) {
         [[VOTOutputManager outputManager] stopSpeakingAtBoundary:0];
     } else if ([announcement isAXAttributedString]) {
@@ -357,6 +376,21 @@ extern NSString *const NSLocaleIdentifier;
         if (feedback != 0 && feedback != 2) {
             return YES;
         }
+#if VOT2G_SECURE_CHARACTER
+        /* SecureCharacter (VOT2G's adaptation, VOT2GSecureCharacter.h): in a secure field a key that
+         * types a character is not spoken; UIKit.axbundle's announcement plays the secure character
+         * sound for it. Buttons and control keys are still spoken. The first responder is asked
+         * afresh: focus may just have moved into the field. */
+        if ([[_currentApplication firstResponderElement] doesHaveTraits:kAXSecureTextFieldTrait]) {
+            BOOL isButton = [element doesHaveTraits:kAXButtonTrait];
+            id label = isButton ? nil : [element label];
+            BOOL isControl = label != nil && [VOTTouchTypingControlKeyLabels() containsObject:label];
+            if (VOT2GSecureCharacterKeyIsSilent(YES, isButton, isControl)) {
+                VOT2GDebugLog(@"VOT2G: secure character: key not spoken in a secure field");
+                return YES;
+            }
+        }
+#endif
         request = [[VOTOutputRequest allocWithZone:NULL] init];
         notKey = NO;
     }
@@ -1702,6 +1736,13 @@ speak:
     VOTElement *previousResponder = _firstResponderElement;
     [self _updateFirstResponder];
     VOTElement *responder = _firstResponderElement;
+#if VOT2G_SECURE_CHARACTER
+    /* SecureCharacter, as the iPad's 3.2 vot: nothing is spoken for a change to a secure field (the
+     * secure character sound comes as an announcement), and its typing buffer is left alone. */
+    if (VOT2GSecureCharacterIgnoresValueChange([responder doesHaveTraits:kAXSecureTextFieldTrait])) {
+        return;
+    }
+#endif
     [responder updateValue];
     NSString *value = [responder value];
     if (value == nil) {

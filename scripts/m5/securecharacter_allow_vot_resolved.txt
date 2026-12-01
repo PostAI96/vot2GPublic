@@ -1,0 +1,3 @@
+# touchtyping_allow resolved snapshot (scripts/m5/touchtyping_allow.py --snapshot; from the iPad's 3.2 vot and AXRuntime)
+cfstring	Sounds/SecureCharacter.aiff	27
+constant	_kAXAnnouncementTypeSecureTextEntrySound	AXAnnouncementTypeSecureTextEntrySound	38

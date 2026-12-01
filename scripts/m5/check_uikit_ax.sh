@@ -12,6 +12,13 @@
 # reason; anything else fails).
 # With the 2G dyld shared cache present (vot/incoming): every safe category's target class exists in
 # the 2G UIKit, WebCore or WebKit.
+# VOT2G_SECURE_CHARACTER=1 (SecureCharacter, the iPad's 3.2 secure text entry sound): the 3GS reference
+# also gets what scripts/m5/securecharacter_allow_uikit.txt lists (two UIKeyboardImpl category methods
+# with their encodings, three selectors, the announcement constant's CFString), resolved from the
+# iPad's 3.2 UIKit.axbundle and AXRuntime (vot/ipad_3.2, from scripts/vot2g/firmware.sh --ipad) when
+# they are here, which must then still match the committed snapshot
+# securecharacter_allow_uikit_resolved.txt; without them, from that snapshot. The two methods'
+# reference sets are compared with the iPad's when its bundle is here. Nothing else may differ.
 # Prints PASS/FAIL/INFO lines and exits with the number of hard failures.
 set -uo pipefail
 
@@ -25,10 +32,38 @@ HDR="$ROOT/analysis/headers_3gs/UIKit_axbundle.h"
 DSC_2G="$ROOT/vot/incoming/2g_dyld_shared_cache_armv6"
 REF2G_DIR="${UIKAX_REF2G_DIR:-$ROOT/build/m6/uikitax/ref2g}"
 FAILS=0
+SC=0; [[ ${VOT2G_SECURE_CHARACTER:-0} == 1 ]] && SC=1
+SC_ALLOW="$ROOT/scripts/m5/securecharacter_allow_uikit.txt"
+SC_SNAPSHOT="$ROOT/scripts/m5/securecharacter_allow_uikit_resolved.txt"
+IPAD="${VOT2G_SECURE_CHARACTER_REF:-$ROOT/vot/ipad_3.2}"
+SC_IPAD_BIN="$IPAD/System/Library/AccessibilityBundles/UIKit.axbundle/UIKit"
+SC_IPAD_AX="$IPAD/System/Library/PrivateFrameworks/AXRuntime.framework/AXRuntime"
+SC_ARGS=(); SC_PY_ALLOW=""; SC_PY_SRC=""; SC_PY_IPAD=""; SC_METHODS=0
 UIKAX_LIBS="Foundation GraphicsServices CoreGraphics CoreFoundation UIAccessibility QuartzCore UIKit WebCore AXRuntime libicucore.A.dylib libgcc_s.1.dylib libSystem.B.dylib libobjc.A.dylib"
 
 echo "=== UIKit.axbundle"
 if [[ ! -f "$BIN" ]]; then echo "FAIL uikit_ax: $BIN missing"; echo "=== uikit_ax static checks: hard failures = 1"; exit 1; fi
+if [[ $SC == 1 ]]; then
+  echo "INFO uikit_ax: SecureCharacter build (VOT2G_SECURE_CHARACTER=1): the 3GS reference plus scripts/m5/securecharacter_allow_uikit.txt, as the iPad's 3.2 UIKit.axbundle has it"
+  if [[ -f $SC_IPAD_BIN && -f $SC_IPAD_AX ]]; then
+    if cmp -s <(python3 "$ROOT/scripts/m5/touchtyping_allow.py" --snapshot --constants "$SC_IPAD_AX" "$SC_ALLOW" "$SC_IPAD_BIN") "$SC_SNAPSHOT"; then
+      echo "PASS uikit_ax: the SecureCharacter allow-list snapshot matches the iPad's 3.2 UIKit.axbundle and AXRuntime"
+    else
+      echo "FAIL uikit_ax: scripts/m5/securecharacter_allow_uikit_resolved.txt no longer matches the iPad's 3.2 UIKit.axbundle and AXRuntime (renew it with touchtyping_allow.py --snapshot --constants)"; FAILS=$((FAILS+1))
+    fi
+    SC_PY_IPAD="$SC_IPAD_BIN"
+  else
+    echo "INFO uikit_ax: no iPad 3.2 UIKit.axbundle and AXRuntime here; the allow-list is taken from the committed snapshot securecharacter_allow_uikit_resolved.txt"
+  fi
+  SC_ARGS=(--allow "$SC_ALLOW" --allow-source "$SC_SNAPSHOT"); SC_PY_ALLOW="$SC_ALLOW"; SC_PY_SRC="$SC_SNAPSHOT"
+  SC_METHODS="$(grep -c '^method' "$SC_SNAPSHOT")"
+fi
+# The secure text entry sound announcement's CFString is in the bundle exactly when it was built with SecureCharacter.
+if grep -q -a 'AXAnnouncementTypeSecureTextEntrySound' "$BIN"; then
+  [[ $SC == 1 ]] || { echo "FAIL uikit_ax: built with SecureCharacter, but VOT2G_SECURE_CHARACTER is not set"; FAILS=$((FAILS+1)); }
+elif [[ $SC == 1 ]]; then
+  echo "FAIL uikit_ax: VOT2G_SECURE_CHARACTER=1, but the bundle has no secure text entry sound announcement"; FAILS=$((FAILS+1))
+fi
 ls -l "$BIN" | awk '{print "size " $5 " bytes"}'
 lipo -info "$BIN"
 if lipo -info "$BIN" | grep -q "architecture: armv6" && otool -hv "$BIN" | tail -1 | grep -q BUNDLE; then
@@ -56,7 +91,7 @@ else
 fi
 
 # Full metadata parity (no class list: every class and category of the header must match exactly).
-HDROUT="$(python3 "$ROOT/scripts/m3_parity.py" --label uikit_ax --headers "$HDR" "$BIN" | grep -v "order differs")"
+HDROUT="$(python3 "$ROOT/scripts/m3_parity.py" --label uikit_ax --headers "$HDR" ${SC_ARGS[@]+"${SC_ARGS[@]}"} "$BIN" | grep -v "order differs")"
 echo "$HDROUT" | cut -c1-400
 if echo "$HDROUT" | grep -q "^FAIL" || ! echo "$HDROUT" | grep -q "EXACT 211/211 CLASS MATCH" \
    || ! echo "$HDROUT" | grep -q "EXACT 112/112 CATEGORY MATCH"; then
@@ -64,39 +99,49 @@ if echo "$HDROUT" | grep -q "^FAIL" || ! echo "$HDROUT" | grep -q "EXACT 211/211
 fi
 nmeth="$(echo "$HDROUT" | sed -n 's/.*CLASS MATCH.* \([0-9]*\)\/[0-9]* method names.*/\1/p' | head -1)"
 ncatm="$(echo "$HDROUT" | sed -n 's/.*CATEGORY MATCH (\([0-9]*\) methods).*/\1/p' | head -1)"
-if [[ -n "$nmeth" && -n "$ncatm" && $((nmeth + ncatm)) -eq 843 ]]; then
-  echo "PASS uikit_ax: EXACT 843/843 METHOD NAMES+TYPE ENCODINGS ($nmeth in classes, $ncatm in categories)"
+NMETHODS=$((843 + SC_METHODS))   # the 3GS's, plus SecureCharacter's two from the iPad's bundle
+if [[ -n "$nmeth" && -n "$ncatm" && $((nmeth + ncatm)) -eq $NMETHODS ]]; then
+  echo "PASS uikit_ax: EXACT $NMETHODS/$NMETHODS METHOD NAMES+TYPE ENCODINGS ($nmeth in classes, $ncatm in categories$( ((SC_METHODS)) && echo "; $SC_METHODS of them SecureCharacter's, as the iPad's 3.2 bundle has them"))"
 else
-  echo "FAIL uikit_ax: method count ${nmeth:-?}+${ncatm:-?} != 843"; FAILS=$((FAILS+1))
+  echo "FAIL uikit_ax: method count ${nmeth:-?}+${ncatm:-?} != $NMETHODS"; FAILS=$((FAILS+1))
 fi
 
 if [[ -f "$REF" ]]; then
-  REFOUT="$(python3 "$ROOT/scripts/m3_parity.py" --label uikit_ax --reference "$REF" "$BIN" \
+  REFOUT="$(python3 "$ROOT/scripts/m3_parity.py" --label uikit_ax --reference "$REF" ${SC_ARGS[@]+"${SC_ARGS[@]}"} "$BIN" \
     | grep -v "__cfstring\|hard failures\|order differs")"
   echo "$REFOUT" | cut -c1-400
   if echo "$REFOUT" | grep -q "^FAIL" || ! echo "$REFOUT" | grep -q "EXACT 472/472 EXPORT SYMBOL MATCH"; then
     echo "FAIL uikit_ax: binary parity (classes, categories, 472 exports, dylibs) vs the 3GS"; FAILS=$((FAILS+1))
   fi
-  python3 - "$ROOT" "$BIN" "$REF" <<'PY' || FAILS=$((FAILS+1))
+  python3 - "$ROOT" "$BIN" "$REF" "$SC_PY_ALLOW" "$SC_PY_SRC" "$SC_PY_IPAD" <<'PY' || FAILS=$((FAILS+1))
 import os, re, struct, subprocess, sys
-root, ours_path, ref_path = sys.argv[1:4]
+root, ours_path, ref_path, sc_allow, sc_src, sc_ipad = sys.argv[1:7]
 sys.path.insert(0, root + "/scripts")
 from macho_objc_dump import MachOImage
 from m3_parity import cfstrings
 OBJ = os.environ.get("LLVM_OBJDUMP", "llvm-objdump")
 fails = 0
+# SecureCharacter (VOT2G_SECURE_CHARACTER=1): its allowed CFStrings, selectors and methods, each one of
+# the iPad's 3.2 UIKit.axbundle (scripts/m5/securecharacter_allow_uikit.txt).
+sc = {"cfstrings": set(), "selectors": set(), "methods": {}, "constants": {}}
+if sc_allow:
+    sys.path.insert(0, root + "/scripts/m5")
+    import touchtyping_allow
+    sc = touchtyping_allow.resolve(touchtyping_allow.load(sc_allow), sc_src)[0]
 
 # 1. __cfstring: ours minus the "VOT2G: " trace formats == the 3GS set, byte for byte.
 with MachOImage(ours_path) as ours, MachOImage(ref_path) as ref:
     oc, rc = cfstrings(ours), cfstrings(ref)
 trace = {x for x in oc if x[0].startswith("VOT2G: ")}
-extra, missing = sorted(oc - rc - trace), sorted(rc - oc)
+extra, missing = sorted(oc - rc - trace - sc["cfstrings"]), sorted((rc | sc["cfstrings"]) - oc)
 if extra or missing:
     print(f"FAIL uikit_ax __cfstring: not 3GS strings={extra} 3GS strings missing={missing}")
     fails += 1
 else:
     print(f"PASS uikit_ax: EXACT {len(rc)}/{len(rc)} 3GS __cfstring VALUES (byte for byte; "
-          f"+{len(trace)} 'VOT2G: ' debug-trace formats)")
+          f"+{len(trace)} 'VOT2G: ' debug-trace formats)"
+          + (f"; +{len(sc['cfstrings'])} SecureCharacter: {' '.join(v for v, _n in sorted(sc['cfstrings']))} "
+             f"(the value of the iPad's 3.2 AXRuntime constant {' '.join(sorted(sc['constants']))})" if sc_allow else ""))
 
 # 2. Selectors and imported classes referenced by the code.
 def refs(path):
@@ -116,12 +161,16 @@ def refs(path):
 os_, oc_ = refs(ours_path)
 rs_, rc_ = refs(ref_path)
 TRACE_SELS = {"UTF8String", "initWithFormat:arguments:", "_accessibilityIsSystemWideServer"}  # UIKAXDebug.m, start trace
-if (rs_ - os_) or (os_ - rs_ - TRACE_SELS):
-    print(f"FAIL uikit_ax selectors: 3GS-only={sorted(rs_ - os_)} ours-only={sorted(os_ - rs_ - TRACE_SELS)}")
+sc_missing = sorted(sc["selectors"] - os_)
+if (rs_ - os_) or (os_ - rs_ - TRACE_SELS - sc["selectors"]) or sc_missing:
+    print(f"FAIL uikit_ax selectors: 3GS-only={sorted(rs_ - os_)} ours-only={sorted(os_ - rs_ - TRACE_SELS - sc['selectors'])}"
+          + (f" SecureCharacter selectors missing={sc_missing}" if sc_missing else ""))
     fails += 1
 else:
     print(f"PASS uikit_ax: ALL {len(rs_)} 3GS SELECTORS REFERENCED, no other selector but the "
-          f"{len(os_ - rs_)} of the VOT2G trace ({' '.join(sorted(os_ - rs_))})")
+          f"{len(os_ - rs_ - sc['selectors'])} of the VOT2G trace ({' '.join(sorted(os_ - rs_ - sc['selectors']))})"
+          + (f" and SecureCharacter's {len(sc['selectors'])}, as the iPad's 3.2 bundle references them "
+             f"({' '.join(sorted(sc['selectors']))})" if sc_allow else ""))
 # The 3GS gcc code also lists NSObject, UIResponder and UIScrollView as superrefs for [super ...] in
 # plain categories; clang sends those through the category's own class with objc_msgSendSuper2.
 SUPER_ONLY = {"_OBJC_CLASS_$_NSObject", "_OBJC_CLASS_$_UIResponder", "_OBJC_CLASS_$_UIScrollView"}
@@ -156,106 +205,9 @@ else:
     print(f"PASS uikit_ax: ALL {len(ri & oi)} 3GS IMPORTS AND NO OTHERS (but {len(oi - ri)} for the trace and clang: "
           f"{' '.join(sorted(oi - ri))}; 3GS-only: {' '.join(sorted(ri - oi))})")
 
-# 3. Per-function reference sets (selectors, CFStrings, classes, ivars, bound symbols, callees).
-def load(path):
-    img = MachOImage(path)
-    S = {k[1]: v for k, v in img.sections.items()}
-    thumb = struct.unpack("<I", img.read_at_offset(8, 4))[0] == 9   # armv7 = Thumb-2 code
-    syms = {}
-    for line in subprocess.run(["nm", "-n", path], capture_output=True, text=True).stdout.split("\n"):
-        m = re.match(r"([0-9a-f]{8}) ([tTdDsSbB]) (.*)", line)
-        if m:
-            syms.setdefault(int(m.group(1), 16), m.group(3))
-    ind = {}
-    for line in subprocess.run(["otool", "-Iv", path], capture_output=True, text=True).stdout.split("\n"):
-        m = re.match(r"0x([0-9a-f]+)\s+\S+\s+(\S+)", line)
-        if m:
-            ind[int(m.group(1), 16)] = m.group(2)
-    return img, S, thumb, syms, ind
-
-def describe(img, S, syms, ind, a):
-    for n, v in S.items():
-        if v["addr"] <= a < v["addr"] + v["size"]:
-            break
-    else:
-        return None
-    if n == "__cfstring":
-        base = a - ((a - v["addr"]) % 16)
-        _i, fl, ptr, ln = struct.unpack("<4I", img.read_at_offset(img.vmaddr_to_offset(base), 16))
-        if fl == 0x7d0:
-            return ("str", img.read_at_offset(img.vmaddr_to_offset(ptr), ln * 2).decode("utf-16-le", "replace"))
-        return ("str", img.read_cstring_va(ptr, ln + 1))
-    if n == "__objc_selrefs":
-        return ("sel", img.read_cstring_va(img.read_u32_va(a), 300))
-    if n in ("__objc_classrefs", "__objc_superrefs"):
-        nm = img.bindings[a][2] if a in img.bindings else syms.get(img.read_u32_va(a), "?")
-        return ("cls", nm.replace("_OBJC_CLASS_$_", "").replace("_OBJC_METACLASS_$_", ""))
-    if n == "__nl_symbol_ptr":
-        if a in img.bindings:
-            return ("sym", img.bindings[a][2])
-        return ("sym", ind.get(a, syms.get(img.read_u32_va(a), "?")))
-    if n == "__objc_ivar" or (a in syms and syms[a].startswith("_OBJC_IVAR_$_")):
-        return ("ivar", syms.get(a, hex(a)))
-    return None
-
-def signatures(path):
-    img, S, thumb, syms, ind = load(path)
-    text = S["__text"]
-    starts = {a & ~1: n for a, n in syms.items() if text["addr"] <= a < text["addr"] + text["size"]}
-    triple = "thumbv7-apple-ios" if thumb else "armv6-apple-ios"
-    cpu = "cortex-a8" if thumb else "arm1176jzf-s"
-    out = subprocess.run([OBJ, "-d", "--triple=" + triple, "--mcpu=" + cpu, "--section=__text", path],
-                         capture_output=True, text=True).stdout
-    sig, cur, reg = {}, None, {}
-    for line in out.split("\n"):
-        m = re.match(r"\s*([0-9a-f]+):\s+(?:[0-9a-f]{2,8} ?){1,4}\s+(\S+)\s*(.*)", line)
-        if not m:
-            continue
-        addr = int(m.group(1), 16)
-        if addr in starts:
-            cur = starts[addr]; sig[cur] = set(); reg = {}
-        if cur is None:
-            continue
-        op, ops = m.group(2), re.sub(r"\s*@.*", "", m.group(3))
-        pcv = addr + (4 if thumb else 8)
-        mm = re.match(r"(r\d+|lr|ip|r12), \[pc, #(-?0x[0-9a-f]+|-?\d+)\]$", ops)
-        if op.startswith("ldr") and mm:
-            lit = (pcv & ~3) + int(mm.group(2), 0) if thumb else pcv + int(mm.group(2), 0)
-            try:
-                reg[mm.group(1)] = img.read_u32_va(lit)
-            except Exception:
-                pass
-            continue
-        mm = re.match(r"(r\d+), #(0x[0-9a-f]+|\d+)$", ops)
-        if op.startswith("movw") and mm:
-            reg[mm.group(1)] = int(mm.group(2), 0); continue
-        if op.startswith("movt") and mm and mm.group(1) in reg:
-            reg[mm.group(1)] = (reg[mm.group(1)] & 0xffff) | (int(mm.group(2), 0) << 16); continue
-        targets = []
-        if thumb:
-            mm = re.match(r"(r\d+), pc$", ops)
-            if op == "add" and mm and mm.group(1) in reg:
-                targets.append((reg[mm.group(1)] + pcv) & 0xffffffff)
-        else:
-            mm = re.match(r"(r\d+), pc, (r\d+)$", ops)
-            if op.startswith("add") and mm and mm.group(2) in reg:
-                targets.append((reg[mm.group(2)] + pcv) & 0xffffffff)
-            mm = re.match(r"(r\d+), \[pc, (r\d+)\]$", ops)
-            if op.startswith("ldr") and mm and mm.group(2) in reg:
-                targets.append((reg[mm.group(2)] + pcv) & 0xffffffff)
-        if op.startswith("b"):
-            mm = re.match(r"#?(0x[0-9a-f]+)", ops)
-            if mm:
-                t = int(mm.group(1), 16)
-                if t in ind:
-                    sig[cur].add(("call", ind[t]))
-                elif t in starts and starts[t] != cur and not starts[t].startswith(("-[", "+[")):
-                    sig[cur].add(("call", starts[t]))
-        for a in targets:
-            d = describe(img, S, syms, ind, a)
-            if d:
-                sig[cur].add(d)
-    return sig
+# 3. Per-function reference sets (selectors, CFStrings, classes, ivars, bound symbols, callees):
+# scripts/func_refs.py.
+from func_refs import signatures
 
 hdr = open(root + "/analysis/headers_3gs/UIKit_axbundle.h").read()
 rootsubs = set(re.findall(r"^@interface (\S+) : NSObject\b", hdr, re.M))
@@ -319,6 +271,38 @@ else:
           f"({methods} 3GS methods), {len(expected_seen)} known differences:")
     for f, ro, oo in expected_seen:
         print(f"INFO uikit_ax refs {f}: {EXPECTED[f]}")
+
+# 4. SecureCharacter's methods, which the 3GS lacks: each must be in ours, and reference what the iPad's
+# 3.2 method of the same name does (when the iPad's bundle is here), with these deliberate differences:
+# the announcement constant is VOT2G's own CFString of the same value (3.1.3's AXRuntime lacks it), and
+# the iPad's ValueChanged post stays in 3.1.3's text views (UIKAXText.m), so it is not repeated here.
+SC_EXPECTED = {("sym", "_UIAccessibilityValueChangedNotification"):
+               "the iPad also posts ValueChanged here; VOT2G keeps 3.1.3's posts in the text views"}
+sc_funcs = [f"{'+' if k == 'class_methods' else '-'}[{cls} {m['name']}]"
+            for cls, methods in sc["methods"].items() for k, m in methods]
+for f in sc_funcs:
+    if f not in ours:
+        print(f"FAIL uikit_ax refs {f}: SecureCharacter method missing")
+        fails += 1
+if sc_funcs and sc_ipad:
+    ipad = signatures(sc_ipad)
+    const = {("sym", s): ("str", v) for s, (v, _n) in sc["constants"].items()}
+    for f in sc_funcs:
+        if f not in ours:
+            continue
+        r = {const.get(norm(x), norm(x)) for x in ipad.get(f, ()) if keep(x)}
+        o = {norm(x) for x in ours[f] if keep(x)}
+        if not r:
+            print(f"FAIL uikit_ax refs {f}: not a function of the iPad's 3.2 UIKit.axbundle")
+            fails += 1
+        elif (o - r) or (r - o - set(SC_EXPECTED)):
+            print(f"FAIL uikit_ax refs {f}: only iPad 3.2={sorted(r - o)} only ours={sorted(o - r)}")
+            fails += 1
+        else:
+            print(f"PASS uikit_ax refs {f}: the iPad's 3.2 references ({len(o)}), its constant as VOT2G's own CFString; "
+                  + "; ".join(f"{k[1]} not referenced: {why}" for k, why in SC_EXPECTED.items() if k in r - o))
+elif sc_funcs:
+    print("INFO uikit_ax refs: no iPad 3.2 UIKit.axbundle here; SecureCharacter's methods not compared with the iPad's")
 sys.exit(1 if fails else 0)
 PY
 else

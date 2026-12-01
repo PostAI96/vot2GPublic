@@ -1,22 +1,38 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""The Touch Typing allow-list (scripts/m5/touchtyping_allow.txt) for the flagged vot's parity checks.
+"""The allow-lists of the optional iPhone OS 3.2 features, for the flagged builds' parity checks:
+Touch Typing (scripts/m5/touchtyping_allow.txt, the flagged vot) and SecureCharacter
+(scripts/m5/securecharacter_allow_vot.txt and scripts/m5/securecharacter_allow_uikit.txt, the
+flagged vot and UIKit.axbundle).
 
-Each entry must exist in the iPad's 3.2 vot exactly as named; method type encodings and ivar types
-are taken from that binary, so the flagged build is held to Apple's 3.2 interface, not to ours.
-scripts/m3_parity.py (--allow/--allow-source) adds the entries to the 3GS reference before it
-compares, and scripts/m5/check_vot.sh uses the allowed exports and CFStrings.
+Each entry must exist in the iPad's own 3.2 binary exactly as named (its vot, or its UIKit.axbundle);
+method type encodings and ivar types are taken from that binary, so the flagged build is held to
+Apple's 3.2 interface, not to ours. scripts/m3_parity.py (--allow/--allow-source) adds the entries to
+the 3GS reference before it compares, and scripts/m5/check_vot.sh and check_uikit_ax.sh use the
+allowed exports, CFStrings and selectors.
 
-  touchtyping_allow.py <allow-list> <3.2 vot>   print what is allowed; exit 1 if an entry is not in it
-  touchtyping_allow.py --snapshot <allow-list> <3.2 vot>
+  touchtyping_allow.py [--constants LIB] <allow-list> <3.2 binary>
+                                               print what is allowed; exit 1 if an entry is not in it
+  touchtyping_allow.py --snapshot [--constants LIB] <allow-list> <3.2 binary>
                                                print the resolved snapshot (scripts/m5/
-                                               touchtyping_allow_resolved.txt)
+                                               touchtyping_allow_resolved.txt and the like)
 
-The snapshot holds what resolve() takes from the 3.2 vot for each entry (ivar types and sizes, method
-type encodings, CFString lengths, export names): interface data only, like the allow-list itself. It
-lets a typing-mode vot be checked without the iPad firmware (Direct Touch Typing alone needs no iPad
-IPSW); scripts/m5/check_vot.sh uses the 3.2 vot itself when it is there and then also checks that the
-snapshot still matches it.
+Entries (one per line; # starts a comment):
+  ivar     <Class> <name>               an ivar, appended after the class's 3GS ivars
+  method   <Class> -<selector>          or +<selector>; <Class>(<Category>) for a category's method
+  cfstring <value>                      a CFString of the 3.2 binary
+  export   <symbol>                     an export of the 3.2 binary
+  selector <name>                       a selector the 3.2 binary references (__objc_selrefs)
+  constant <symbol>                     a CFString constant the 3.2 binary imports and VOT2G defines
+                                        itself, because 3.1.3's libraries lack it: its value, from
+                                        LIB (the iPad's 3.2 library that exports it, --constants),
+                                        becomes an allowed CFString
+
+The snapshot holds what resolve() takes from the 3.2 binary for each entry (ivar types and sizes,
+method type encodings, CFString lengths, export and selector names, constant values): interface data
+only, like the allow-list itself. It lets a flagged build be checked without the iPad firmware
+(Direct Touch Typing alone needs no iPad IPSW); the check scripts use the 3.2 binaries themselves when
+they are there and then also check that the snapshot still matches them.
 """
 
 import copy
@@ -36,7 +52,7 @@ def load(path):
         parts = line.split(None, 2) if line.startswith(("ivar", "method")) else line.split(None, 1)
         if parts[0] in ("ivar", "method") and len(parts) == 3:
             entries.append((parts[0], parts[1], parts[2]))
-        elif parts[0] in ("cfstring", "export") and len(parts) == 2:
+        elif parts[0] in ("cfstring", "export", "selector", "constant") and len(parts) == 2:
             entries.append((parts[0], None, parts[1]))
         else:
             raise SystemExit(f"{path}:{n}: cannot read {raw.rstrip()!r}")
@@ -54,24 +70,30 @@ def is_snapshot(path):
         return False
 
 
-def snapshot_text(allowed):
-    out = [SNAPSHOT_HEADER + " (scripts/m5/touchtyping_allow.py --snapshot; from the iPad's 3.2 vot)"]
+def snapshot_text(allowed, source="the iPad's 3.2 vot"):
+    out = [SNAPSHOT_HEADER + f" (scripts/m5/touchtyping_allow.py --snapshot; from {source})"]
     for cls, ivars in allowed["ivars"].items():
         for iv in ivars:
             out.append("\t".join(("ivar", cls, iv["name"], iv["type"], str(iv["size"]))))
     for cls, methods in allowed["methods"].items():
         for key, m in methods:
             out.append("\t".join(("method", cls, ("+" if key == "class_methods" else "-") + m["name"], m["types"])))
-    for value, n in sorted(allowed["cfstrings"]):
+    # A constant's value is an allowed CFString too; it is written once, as its constant line.
+    constant_values = set(allowed["constants"].values())
+    for value, n in sorted(allowed["cfstrings"] - constant_values):
         out.append("\t".join(("cfstring", value, str(n))))
     for e in sorted(allowed["exports"]):
         out.append("\t".join(("export", e)))
+    for sel in sorted(allowed["selectors"]):
+        out.append("\t".join(("selector", sel)))
+    for sym, (value, n) in sorted(allowed["constants"].items()):
+        out.append("\t".join(("constant", sym, value, str(n))))
     return "\n".join(out) + "\n"
 
 
 def resolve_snapshot(entries, path):
     """resolve() from a snapshot instead of the 3.2 vot: every allow-list entry must be in it."""
-    allowed = {"ivars": {}, "methods": {}, "cfstrings": set(), "exports": set()}
+    allowed = new_allowed()
     have = set()
     for raw in open(path, encoding="utf-8"):
         line = raw.rstrip("\n")
@@ -91,6 +113,13 @@ def resolve_snapshot(entries, path):
         elif f[0] == "export":
             allowed["exports"].add(f[1])
             have.add(("export", None, f[1]))
+        elif f[0] == "selector":
+            allowed["selectors"].add(f[1])
+            have.add(("selector", None, f[1]))
+        elif f[0] == "constant":
+            allowed["constants"][f[1]] = (f[2], int(f[3]))
+            allowed["cfstrings"].add((f[2], int(f[3])))
+            have.add(("constant", None, f[1]))
     problems = [f"{k} {c + ' ' if c else ''}{n}: not in the snapshot {os.path.basename(path)}"
                 for k, c, n in entries if (k, c, n) not in have]
     if len(have) != len(entries):
@@ -98,24 +127,84 @@ def resolve_snapshot(entries, path):
     return allowed, problems
 
 
-def resolve(entries, source):
-    """-> (allowed, problems). allowed = {"ivars": {cls: [ivar dict]}, "methods": {cls: [(kind, m)]},
-    "cfstrings": {(value, length)}, "exports": {symbol}}, everything copied from source (the 3.2 vot,
-    or a snapshot of it)."""
+def new_allowed():
+    return {"ivars": {}, "methods": {}, "cfstrings": set(), "exports": set(), "selectors": set(),
+            "constants": {}}
+
+
+def split_category(cls):
+    """"Class(Category)" -> ("Class", "Category"); "Class" -> ("Class", None)."""
+    if cls.endswith(")") and "(" in cls:
+        c, cat = cls[:-1].split("(", 1)
+        return c, cat
+    return cls, None
+
+
+def selrefs(img):
+    """The selector names a binary references (__objc_selrefs)."""
+    out = set()
+    for (seg, sect), v in img.sections.items():
+        if sect == "__objc_selrefs":
+            for a in range(v["addr"], v["addr"] + v["size"], 4):
+                name = img.read_cstring_va(img.read_u32_va(a), 300)
+                if name:
+                    out.add(name)
+    return out
+
+
+def constant_value(lib, symbol):
+    """(value, length) of the CFString constant symbol (a CFStringRef in __DATA) that lib exports,
+    or None."""
+    import struct
+    with MachOImage(lib) as img:
+        addr = next((a for a, _thumb, n in img.symbols["defined_funcs"] if n == symbol), None)
+        if addr is None:
+            return None
+        ptr = img.read_u32_va(addr)
+        off = img.vmaddr_to_offset(ptr)
+        if off is None:
+            return None
+        _isa, flags, data, length = struct.unpack("<4I", img.read_at_offset(off, 16))
+        if flags == 0x7d0:
+            return (img.read_at_offset(img.vmaddr_to_offset(data), length * 2).decode("utf-16-le"), length)
+        return (img.read_cstring_va(data, length + 1), length)
+
+
+def resolve(entries, source, constants=None):
+    """-> (allowed, problems). allowed = {"ivars": {cls: [ivar dict]}, "methods": {cls: [(kind, m)]}
+    (cls may be "Class(Category)"), "cfstrings": {(value, length)}, "exports": {symbol},
+    "selectors": {name}, "constants": {symbol: (value, length)}}, everything copied from source (the
+    3.2 binary, or a snapshot of it), the constants' values from constants (the 3.2 library that
+    exports them)."""
     if is_snapshot(source):
         return resolve_snapshot(entries, source)
     from m3_parity import cfstrings, meta_from_image
-    allowed = {"ivars": {}, "methods": {}, "cfstrings": set(), "exports": set()}
+    allowed = new_allowed()
     problems = []
+    name_of = os.path.basename(source)
     with MachOImage(source) as img:
         meta = meta_from_image(img)
         cfs = cfstrings(img)
         exports = img.all_exported_symbols()
+        sels = selrefs(img)
+        imports = {sym: lib for lib, sym, _weak in img.all_imported_symbols()}
     for kind, cls, name in entries:
+        if kind == "method" and split_category(cls)[1] is not None:
+            c = meta["categories"].get(split_category(cls))
+            if c is None:
+                problems.append(f"method {cls} {name}: no category {cls} in the 3.2 {name_of}")
+                continue
+            key = "class_methods" if name.startswith("+") else "instance_methods"
+            m = next((x for x in c[key] if x["name"] == name[1:]), None)
+            if m is None:
+                problems.append(f"method {cls} {name}: not a method of the 3.2 {cls}")
+            else:
+                allowed["methods"].setdefault(cls, []).append((key, {"name": m["name"], "types": m["types"]}))
+            continue
         if kind in ("ivar", "method"):
             c = meta["classes"].get(cls)
             if c is None:
-                problems.append(f"{kind} {cls} {name}: no class {cls} in the 3.2 vot")
+                problems.append(f"{kind} {cls} {name}: no class {cls} in the 3.2 {name_of}")
                 continue
             if kind == "ivar":
                 iv = next((i for i in c["ivars"] if i["name"] == name), None)
@@ -134,19 +223,37 @@ def resolve(entries, source):
         elif kind == "cfstring":
             hit = {x for x in cfs if x[0] == name}
             if not hit:
-                problems.append(f"cfstring {name!r}: not a CFString of the 3.2 vot")
+                problems.append(f"cfstring {name!r}: not a CFString of the 3.2 {name_of}")
             allowed["cfstrings"] |= hit
         elif kind == "export":
             if name not in exports:
-                problems.append(f"export {name}: not exported by the 3.2 vot")
+                problems.append(f"export {name}: not exported by the 3.2 {name_of}")
             else:
                 allowed["exports"].add(name)
+        elif kind == "selector":
+            if name not in sels:
+                problems.append(f"selector {name}: not referenced by the 3.2 {name_of}")
+            else:
+                allowed["selectors"].add(name)
+        elif kind == "constant":
+            if name not in imports:
+                problems.append(f"constant {name}: not imported by the 3.2 {name_of}")
+            elif not constants:
+                problems.append(f"constant {name}: no library to read its value from (--constants)")
+            else:
+                value = constant_value(constants, name)
+                if value is None:
+                    problems.append(f"constant {name}: not a CFString constant of {os.path.basename(constants)}")
+                else:
+                    allowed["constants"][name] = value
+                    allowed["cfstrings"].add(value)
     return allowed, problems
 
 
 def augment(ref, allowed):
     """A copy of a 3GS metadata dict (m3_parity format) with the allowed ivars appended (natural
-    alignment, after the 3GS instance size) and the allowed methods added."""
+    alignment, after the 3GS instance size) and the allowed methods added (to a category for
+    "Class(Category)")."""
     out = copy.deepcopy(ref)
     for cls, ivars in allowed["ivars"].items():
         c = out["classes"].get(cls)
@@ -160,7 +267,8 @@ def augment(ref, allowed):
             end = off + iv["size"]
         c["instance_size"] = end
     for cls, methods in allowed["methods"].items():
-        c = out["classes"].get(cls)
+        klass, cat = split_category(cls)
+        c = out["classes"].get(cls) if cat is None else out["categories"].get((klass, cat))
         if c is None:
             continue
         for key, m in methods:
@@ -169,15 +277,25 @@ def augment(ref, allowed):
 
 
 def main():
-    if len(sys.argv) == 4 and sys.argv[1] == "--snapshot":
-        allowed, problems = resolve(load(sys.argv[2]), sys.argv[3])
+    args = sys.argv[1:]
+    snapshot = bool(args) and args[0] == "--snapshot"
+    if snapshot:
+        args = args[1:]
+    constants = None
+    if len(args) >= 2 and args[0] == "--constants":
+        constants, args = args[1], args[2:]
+    if len(args) != 2:
+        raise SystemExit(__doc__)
+    allowed, problems = resolve(load(args[0]), args[1], constants)
+    if snapshot:
         if problems:
             raise SystemExit("\n".join("PROBLEM " + p for p in problems))
-        sys.stdout.write(snapshot_text(allowed))
+        parent = os.path.basename(os.path.dirname(os.path.abspath(args[1])))
+        label = "the iPad's 3.2 " + (parent if parent.endswith(".axbundle") else os.path.basename(args[1]))
+        if constants:
+            label += " and " + os.path.basename(constants)
+        sys.stdout.write(snapshot_text(allowed, label))
         return 0
-    if len(sys.argv) != 3:
-        raise SystemExit(__doc__)
-    allowed, problems = resolve(load(sys.argv[1]), sys.argv[2])
     for cls, ivars in allowed["ivars"].items():
         for iv in ivars:
             print(f"ivar {cls}.{iv['name']} {iv['type']}")
@@ -188,6 +306,10 @@ def main():
         print(f"cfstring {s!r} ({n})")
     for e in sorted(allowed["exports"]):
         print(f"export {e}")
+    for sel in sorted(allowed["selectors"]):
+        print(f"selector {sel}")
+    for sym, (value, n) in sorted(allowed["constants"].items()):
+        print(f"constant {sym} = {value!r} ({n})")
     for p in problems:
         print("PROBLEM " + p)
     return 1 if problems else 0

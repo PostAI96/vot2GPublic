@@ -1,0 +1,7 @@
+# touchtyping_allow resolved snapshot (scripts/m5/touchtyping_allow.py --snapshot; from the iPad's 3.2 UIKit.axbundle and AXRuntime)
+method	UIKeyboardImplAccessibility(SafeCategory)	-callShouldDelete	c8@0:4
+method	UIKeyboardImplAccessibility(SafeCategory)	-callShouldInsertText:	c12@0:4@8
+selector	callShouldDelete
+selector	callShouldInsertText:
+selector	isSecureTextEntry
+constant	_kAXAnnouncementTypeSecureTextEntrySound	AXAnnouncementTypeSecureTextEntrySound	38
