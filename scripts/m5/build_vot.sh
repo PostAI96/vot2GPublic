@@ -12,7 +12,9 @@
 # addition: later iOS versions have it, 3.2 does not); either or both. check_vot.sh then holds vot to
 # scripts/m5/touchtyping_allow.txt. VOT2G_SECURE_CHARACTER=1 builds SecureCharacter, the iPad's 3.2
 # secure-field sound (src/include/VOT2GSecureCharacter.h; build UIKit.axbundle with it too), held to
-# scripts/m5/securecharacter_allow_vot.txt. Without any (the default) vot is the exact 3GS 3.1.3 port.
+# scripts/m5/securecharacter_allow_vot.txt. VOT2G_PIEZO_EARCONS=1 builds the iPod touch 1G's piezo
+# earcons (src/VoiceOverTouch/VOT2GPiezo.{h,m}; docs/piezo-earcons.md): vot also links IOKit, held to
+# scripts/m5/piezo_allow_vot.txt. Without any (the default) vot is the exact 3GS 3.1.3 port.
 set -euo pipefail
 
 ROOT="${VO2G_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)}"
@@ -53,6 +55,12 @@ fi
 if [[ ${VOT2G_SECURE_CHARACTER:-0} == 1 ]]; then
   COMMON+=(--cflag -DVOT2G_SECURE_CHARACTER=1)
   echo "== SecureCharacter: on (VOT2G_SECURE_CHARACTER=1)"
+fi
+if [[ ${VOT2G_PIEZO_EARCONS:-0} == 1 ]]; then
+  COMMON+=(--cflag -DVOT2G_PIEZO_EARCONS=1)
+  LINK+=(--framework IOKit)
+  VOT_SRCS+=($S/VOT2GPiezo.m)
+  echo "== piezo earcons (iPod touch 1G): on (VOT2G_PIEZO_EARCONS=1)"
 fi
 
 echo "== vot"

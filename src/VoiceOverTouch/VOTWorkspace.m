@@ -152,6 +152,9 @@ static void VOTAXEventCallback(AXObserverRef observer, AXUIElementRef element, u
     (void)notification;
     id route = [[AVSystemController sharedAVSystemController] attributeForKey:AVController_ActiveAudioRouteAttribute];
     _vtwFlags.audioIsRoutedToSpeaker = [route isEqualToString:@"Speaker"];
+#if VOT2G_PIEZO_EARCONS
+    VOT2GPiezoSetAudioRoute((CFTypeRef)route);   /* the buzzer's lead-in rule (VOT2GPiezo.h) */
+#endif
     [[VOTOutputManager outputManager] updateVolume];
 }
 

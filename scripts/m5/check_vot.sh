@@ -17,6 +17,9 @@
 # AXRuntime), resolved from vot/ipad_3.2 when it is here (then it must match the committed snapshot
 # securecharacter_allow_vot_resolved.txt), else from that snapshot; and scripts/m5/test_securecharacter.sh
 # runs (vot's decisions, and its _handleAnnouncement: against the iPad's).
+# VOT2G_PIEZO_EARCONS=1 (the iPod touch 1G's piezo earcons, VOT2G's own code): vot may also link IOKit
+# and hold the CFStrings scripts/m5/piezo_allow_vot.txt lists (and must hold them); no export, class,
+# method or selector is added; scripts/m5/test_piezo.sh runs (the dictionary, route rule and request order).
 # Ends with "=== vot static checks: hard failures = N" and exits N.
 set -uo pipefail
 
@@ -45,6 +48,10 @@ SC_IPAD="${VOT2G_SECURE_CHARACTER_REF:-$ROOT/vot/ipad_3.2}"
 SC_IPAD_VOT="$SC_IPAD/System/Library/CoreServices/VoiceOverTouch.app/vot"
 SC_IPAD_AX="$SC_IPAD/System/Library/PrivateFrameworks/AXRuntime.framework/AXRuntime"
 SC_PY_ALLOW=""; SC_PY_SRC=""
+PZ=0; [[ ${VOT2G_PIEZO_EARCONS:-0} == 1 ]] && PZ=1
+PZ_ALLOW="$ROOT/scripts/m5/piezo_allow_vot.txt"
+PZ_DYLIB="/System/Library/Frameworks/IOKit.framework/Versions/A/IOKit"
+PARITY_ARGS=()
 
 # Classes and categories that must match the 3GS exactly (M4's plus what M5 has finished).
 DONE="VOTMain,VOTOutputRequest,VOTOutputAction,VOTOutputComponent,VOTOutputManager,VOTOutputRequestRunner,VOTConfiguration,VOTOutputTextComponent,VOTSound,VOTEvent,VOTOutputSoundComponent,VOTOutputSpeechComponent,VOTSpringBoardConnection,VOTDisplayManager,VOTGestureFactory,VOTWorkspace,VOTGestureEvent,VOTElementManager,VOTRotor,VOTCommandHelper,VOTScrubberMarker,VOTScrubber,VOTScrubberManager,VOTTesterHelper,NSValue(VOTSortAdditions),NSString(VOTStringExtras),NSObject(VOTScrubberDelegateCategory)"
@@ -55,6 +62,7 @@ PARTIAL="SCRCUIElement,VOTElement"
 # (Empty now: every 3GS vot class is in DONE or PARTIAL.)
 OPTIONAL=""
 VOT_LIBS="VoiceServices AudioToolbox Foundation CoreFoundation libobjc.A.dylib GraphicsServices AppSupport CoreGraphics libicucore.A.dylib Celestial ScreenReaderCore AXRuntime libAccessibility.dylib SpringBoardServices libgcc_s.1.dylib libSystem.B.dylib"
+[[ $PZ == 1 ]] && VOT_LIBS+=" IOKit" && PARITY_ARGS+=(--allow-dylib "$PZ_DYLIB")
 
 echo "=== vot"
 if [[ ! -f "$BIN" ]]; then echo "FAIL vot: $BIN missing"; echo "=== vot static checks: hard failures = 1"; exit 1; fi
@@ -102,6 +110,16 @@ if grep -q -a 'Sounds/SecureCharacter.aiff' "$BIN"; then
 elif [[ $SC == 1 ]]; then
   echo "FAIL vot: VOT2G_SECURE_CHARACTER=1, but vot has no secure character sound"; FAILS=$((FAILS+1))
 fi
+# The piezo earcons' marker (the buzzer's property key) is in vot exactly when it was built with them.
+if grep -q -a 'hertz_millisecs' "$BIN"; then
+  if [[ $PZ == 1 ]]; then
+    echo "INFO vot: piezo earcons build (VOT2G_PIEZO_EARCONS=1): IOKit and the CFStrings of scripts/m5/piezo_allow_vot.txt allowed"
+  else
+    echo "FAIL vot: built with the piezo earcons, but VOT2G_PIEZO_EARCONS is not set"; FAILS=$((FAILS+1))
+  fi
+elif [[ $PZ == 1 ]]; then
+  echo "FAIL vot: VOT2G_PIEZO_EARCONS=1, but vot has no piezo earcons"; FAILS=$((FAILS+1))
+fi
 ls -l "$BIN" | awk '{print "size " $5 " bytes"}'
 lipo -info "$BIN"
 otool -hv "$BIN" | tail -1
@@ -115,7 +133,7 @@ otool -l "$BIN" | grep -q LC_CODE_SIGNATURE && echo "PASS vot: signed (LC_CODE_S
 got="$(otool -L "$BIN" | tail -n +2 | awk '{n=$1; sub(".*/","",n); print n}' | sort | tr '\n' ' ')"
 want="$(echo $VOT_LIBS | tr ' ' '\n' | sort | tr '\n' ' ')"
 if [[ "$got" == "$want" ]]; then
-  echo "PASS vot: EXACT 16/16 LINKED LIBRARY SET MATCH WITH 3GS"
+  n_libs=$(echo $VOT_LIBS | wc -w | tr -d " "); echo "PASS vot: EXACT $n_libs/$n_libs LINKED LIBRARY SET MATCH WITH 3GS$([[ $PZ == 1 ]] && echo " (+ IOKit for the piezo earcons)")"
 else
   echo "FAIL vot: linked libraries [$got] != 3GS [$want]"; FAILS=$((FAILS+1))
 fi
@@ -152,11 +170,11 @@ PY
 echo "INFO vot: checked exactly: $(echo "$CLASSES" | tr ',' '\n' | grep -cv "^\($(echo "$PARTIAL_NOW" | sed 's/,/\\|/g')\)$") classes/categories; partial: ${PARTIAL_NOW:-none}; not ported: $NOT_YET"
 
 python3 "$ROOT/scripts/m3_parity.py" --label vot --headers "$HDR" --classes "$CLASSES" --partial-classes "$PARTIAL_NOW" \
-  ${ALLOW_ARGS[@]+"${ALLOW_ARGS[@]}"} "$BIN" \
+  ${ALLOW_ARGS[@]+"${ALLOW_ARGS[@]}"} ${PARITY_ARGS[@]+"${PARITY_ARGS[@]}"} "$BIN" \
   || FAILS=$((FAILS+1))
 if [[ -f "$REF" ]]; then
   REFOUT="$(python3 "$ROOT/scripts/m3_parity.py" --label vot --reference "$REF" --classes "$CLASSES" --partial-classes "$PARTIAL_NOW" \
-    ${ALLOW_ARGS[@]+"${ALLOW_ARGS[@]}"} "$BIN" \
+    ${ALLOW_ARGS[@]+"${ALLOW_ARGS[@]}"} ${PARITY_ARGS[@]+"${PARITY_ARGS[@]}"} "$BIN" \
     | grep -v "__cfstring\|exports:\|hard failures")"
   echo "$REFOUT"
   echo "$REFOUT" | grep -q "^FAIL" && FAILS=$((FAILS+1))
@@ -191,7 +209,8 @@ print(f"PASS vot: {len(o & r)}/{len(r)} 3GS EXPORTS PRESENT, 0 extra (not ported
       + (f"; +{len(tt)} Touch Typing exports of the iPad's 3.2 vot" if tt else ""))
 PY
   # Every CFString must be a 3GS vot CFString, except the flag-gated VOT2G debug trace.
-  python3 - "$ROOT" "$BIN" "$REF" "$TT_PY_ALLOW" "$TT_PY_SRC" "$SC_PY_ALLOW" "$SC_PY_SRC" <<'PY' || FAILS=$((FAILS+1))
+  PZ_PY_ALLOW=""; [[ $PZ == 1 ]] && PZ_PY_ALLOW="$PZ_ALLOW"
+  python3 - "$ROOT" "$BIN" "$REF" "$TT_PY_ALLOW" "$TT_PY_SRC" "$SC_PY_ALLOW" "$SC_PY_SRC" "$PZ_PY_ALLOW" <<'PY' || FAILS=$((FAILS+1))
 import sys
 sys.path.insert(0, sys.argv[1] + "/scripts")
 from macho_objc_dump import MachOImage
@@ -218,15 +237,29 @@ if sys.argv[4]:   # Touch Typing build: its allowed CFStrings (each one of the i
         sys.exit(1)
     r = r | tt
 r = r | sc
+pz = set()
+if sys.argv[8]:   # piezo earcons build: VOT2G's own CFStrings (scripts/m5/piezo_allow_vot.txt), each one required
+    for line in open(sys.argv[8], encoding="utf-8"):
+        line = line.strip()
+        if line.startswith("cfstring "):
+            v = line[len("cfstring "):]
+            pz.add((v, len(v)))
+    missing_pz = sorted(pz - o)
+    if missing_pz:
+        print(f"FAIL vot __cfstring: piezo earcons build without its CFStrings {missing_pz}")
+        sys.exit(1)
+    pz = pz - r          # those the 3GS vot has anyway are not counted as additions
+    r = r | pz
 allowed = {x for x in o if x[0].startswith("VOT2G: ")}   # the flag-gated VOT2G debug trace
 extra = sorted(o - r - allowed)
 if extra:
     print(f"FAIL vot __cfstring: {len(o)} strings, not in the 3GS vot: {extra}")
     sys.exit(1)
 print(f"PASS vot: {len(o - allowed)}/{len(o - allowed)} CFSTRINGS ARE 3GS vot STRINGS (byte for byte; "
-      f"+{len(allowed)} flag-gated 'VOT2G: ' debug trace strings; the 3GS vot has {len(r - tt - sc)}, "
+      f"+{len(allowed)} flag-gated 'VOT2G: ' debug trace strings; the 3GS vot has {len(r - tt - sc - pz)}, "
       f"{len(r - o)} of them not used yet)"
       + (f"; +{len(tt)} Touch Typing strings of the iPad's 3.2 vot" if tt else "")
+      + (f"; +{len(pz)} piezo earcons strings ({' '.join(v for v, _n in sorted(pz))})" if pz else "")
       + (f"; +{len(sc)} SecureCharacter strings, as the iPad's 3.2 vot and AXRuntime have them "
          f"({' '.join(v for v, _n in sorted(sc))})" if sc else ""))
 PY
@@ -247,6 +280,13 @@ if [[ $SC == 1 ]]; then
   echo "$SCOUT" | grep -E '^(FAIL|test_securecharacter)' | sed 's/^/  /'
   if [[ $scrc == 0 ]]; then echo "PASS vot: SecureCharacter host test ($(echo "$SCOUT" | grep -c '^PASS') checks)"
   else echo "FAIL vot: SecureCharacter host test (exit $scrc)"; FAILS=$((FAILS+1)); fi
+fi
+if [[ $PZ == 1 ]]; then
+  # The piezo earcons' decisions on this machine, with the IOKit calls mocked.
+  PZOUT="$(bash "$ROOT/scripts/m5/test_piezo.sh" 2>&1)"; pzrc=$?
+  echo "$PZOUT" | grep -E '^(FAIL|test_piezo)' | sed 's/^/  /'
+  if [[ $pzrc == 0 ]]; then echo "PASS vot: piezo earcons host test ($(echo "$PZOUT" | grep -c '^PASS') checks)"
+  else echo "FAIL vot: piezo earcons host test (exit $pzrc)"; FAILS=$((FAILS+1)); fi
 fi
 
 echo "=== vot static checks: hard failures = $FAILS"

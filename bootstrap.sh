@@ -26,6 +26,9 @@
 #                         SecureCharacter (the iPad's 3.2 secure-field sound) asks no question: only
 #                         --secure-character yes adds it (the iPad firmware, and VOT2G_SECURE_CHARACTER=1
 #                         for vot and UIKit.axbundle; scripts/vot2g/components/securecharacter.sh).
+#                         Piezo earcons (iPod touch 1G only) ask no question either: only
+#                         --piezo-earcons yes adds them (vot built with VOT2G_PIEZO_EARCONS=1, and
+#                         VOT2G's buzzer dictionary in VoiceOverTouch.app; docs/piezo-earcons.md).
 #   7. payload            scripts/vot2g/payload.py: build/ipsw/vot2g.tar, every language by default
 #   8. hand-off           the tar goes to <Legacy iOS Kit>/build/ipsw/vot2g.tar; prints what to run
 #
@@ -50,6 +53,8 @@
 #   --direct-touch-typing yes|no  answer the Direct Touch Typing question up front
 #   --secure-character yes|no  add SecureCharacter, the iPad's 3.2 sound for typing into password fields
 #                          (default no; it is not asked; needs the iPad firmware, like Touch Typing)
+#   --piezo-earcons yes|no every VoiceOver sound also on the iPod touch 1st generation's piezo buzzer
+#                          (default no; only with --device iPod1,1, refused for any other device)
 #   --ipsw-ipad FILE       your own iPad1,1_3.2_7B367 or iPad1,1_3.2.2_7B500 IPSW for Touch Typing or
 #                          SecureCharacter (SHA-1 checked)
 #   --measure              also measure the partition's free space with the real merge (scripts/vot2g/measure_partition.sh)
@@ -69,6 +74,7 @@ source "$HERE/scripts/vot2g/lib.sh"
 
 DEVICE=iPhone1,1; IPSW_TARGET=""; LIK_DIR="$HERE/Legacy-iOS-Kit"; UPDATE_LIK=1; IPSW_3GS=""; IPSW_2G=""; IPSW_IPAD=""; IPSW_DIR="$HERE/vot/ipsw"; FORCE_FW=0
 DECOMPILE=1; JOBS=4; PAYLOAD_ARGS=(); TOUCH_TYPING=""; DIRECT_TOUCH_TYPING=""; SECURE_CHARACTER=no; MEASURE=0; SKIP_DEPS=0
+PIEZO_EARCONS=no
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --device) DEVICE="$2"; shift 2 ;;
@@ -87,6 +93,7 @@ while [[ $# -gt 0 ]]; do
         --touch-typing) TOUCH_TYPING="$2"; shift 2 ;;
         --direct-touch-typing) DIRECT_TOUCH_TYPING="$2"; shift 2 ;;
         --secure-character) SECURE_CHARACTER="$2"; shift 2 ;;
+        --piezo-earcons) PIEZO_EARCONS="$2"; shift 2 ;;
         --ipsw-ipad) IPSW_IPAD="$2"; shift 2 ;;
         --measure) MEASURE=1; shift ;;
         --skip-deps) SKIP_DEPS=1; shift ;;
@@ -99,6 +106,7 @@ done
 case "$TOUCH_TYPING" in ""|yes|no) ;; *) die "--touch-typing takes yes or no" ;; esac
 case "$DIRECT_TOUCH_TYPING" in ""|yes|no) ;; *) die "--direct-touch-typing takes yes or no" ;; esac
 case "$SECURE_CHARACTER" in yes|no) ;; *) die "--secure-character takes yes or no" ;; esac
+case "$PIEZO_EARCONS" in yes|no) ;; *) die "--piezo-earcons takes yes or no" ;; esac
 [[ $JOBS =~ ^[1-9][0-9]*$ ]] || die "--decompile-jobs takes a number"
 # Which build the device takes on 3.1.3 (docs/ipod1g-313.md): the second generation reuses the first's.
 case "$DEVICE" in
@@ -106,6 +114,12 @@ case "$DEVICE" in
     iPod1,1|iPod2,1) BUILD_DEVICE=iPod1,1 ;;
     *) die "--device takes iPhone1,1, iPhone1,2, iPod1,1 or iPod2,1" ;;
 esac
+# The piezo earcons are for the iPod touch 1st generation only (Stephen, 2026-12-01): the iPod touch 2G
+# takes the same build but has a speaker and no piezo, and the iPhones have none.
+if [[ $PIEZO_EARCONS == yes && $DEVICE != iPod1,1 ]]; then
+    case "$DEVICE" in iPhone1,1) dname="iPhone 2G" ;; iPhone1,2) dname="iPhone 3G" ;; iPod2,1) dname="iPod touch 2nd generation" ;; *) dname="$DEVICE" ;; esac
+    die "The piezo earcons are only for the iPod touch 1st generation (--device iPod1,1), not the $dname, so nothing was built. Run again without --piezo-earcons."
+fi
 [[ -n $IPSW_TARGET && $IPSW_TARGET != /* ]] && IPSW_TARGET="$PWD/$IPSW_TARGET"
 [[ -z $IPSW_TARGET || $DEVICE != iPhone1,1 ]] || die "--ipsw-target is for the other devices; the iPhone 2G's IPSW is --ipsw-2g"
 export VOT2G_DRY_RUN VOT2G_ASSUME_YES
@@ -117,6 +131,7 @@ echo "VOT2G bootstrap on $VOT2G_OS $VOT2G_ARCH$([[ $VOT2G_WSL == 1 ]] && echo ' 
 echo "  VOT2G repo:     $HERE ($(git -C "$HERE" log --oneline -1 2>/dev/null || echo 'not a git checkout'))"
 echo "  Legacy iOS Kit: $LIK_DIR"
 echo "  Device:         $DEVICE$([[ $BUILD_DEVICE != "$DEVICE" ]] && echo " (takes the $BUILD_DEVICE build)")"
+[[ $PIEZO_EARCONS == yes ]] && echo "  Add-on:         piezo earcons (every VoiceOver sound also on the buzzer)"
 
 # A step's log goes to build/bootstrap/<name>.log; on failure the end of it is shown.
 logged() { # <name> <cmd...>
@@ -197,6 +212,7 @@ PAYLOAD_ARGS+=(--device "$BUILD_DEVICE")
 # The iPod touch build patches N45AP, read from the device's own firmware (the 3GS has none).
 [[ $BUILD_DEVICE == iPod1,1 ]] && PAYLOAD_ARGS+=(--target-rootfs "$HERE/vot/target/${DEVICE}_3.1.3")
 PAYLOAD_ARGS+=(--touch-typing "$TOUCH_TYPING" --direct-touch-typing "$DIRECT_TOUCH_TYPING" --secure-character "$SECURE_CHARACTER")
+PAYLOAD_ARGS+=(--piezo-earcons "$PIEZO_EARCONS")
 [[ -n $IPSW_IPAD && $IPSW_IPAD != /* ]] && IPSW_IPAD="$PWD/$IPSW_IPAD"
 
 # ---------------------------------------------------------------- 3. firmware
@@ -224,7 +240,11 @@ export LDID VOT2G_PYTHON="${VOT2G_PYTHON:-$HERE/.venv-vot2g/bin/python}" VOT2G_D
 if [[ $TOUCH_TYPING == yes ]]; then export VOT2G_TOUCH_TYPING=1; else unset VOT2G_TOUCH_TYPING; fi
 if [[ $DIRECT_TOUCH_TYPING == yes ]]; then export VOT2G_DIRECT_TOUCH_TYPING=1; else unset VOT2G_DIRECT_TOUCH_TYPING; fi
 if [[ $SECURE_CHARACTER == yes ]]; then export VOT2G_SECURE_CHARACTER=1; else unset VOT2G_SECURE_CHARACTER; fi
+if [[ $PIEZO_EARCONS == yes ]]; then export VOT2G_PIEZO_EARCONS=1; else unset VOT2G_PIEZO_EARCONS; fi
 MODE=source
+# The committed prebuilt vot has no piezo earcons; they need a build from source.
+[[ $PIEZO_EARCONS == no || $MODE == source ]] \
+    || die "The piezo earcons need vot built from source on this machine, which is not possible here (above), so nothing was packed. Run again without --piezo-earcons, or on a Mac that can build."
 if [[ $MODE == source ]]; then
     if [[ $VOT2G_DRY_RUN == 1 ]]; then
         bash "$HERE/scripts/vot2g/build_all.sh" --dry-run || die "the build step failed"

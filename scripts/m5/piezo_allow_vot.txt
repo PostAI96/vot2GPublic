@@ -1,0 +1,15 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Piezo earcons (VOT2G_PIEZO_EARCONS=1, the iPod touch 1G add-on; src/VoiceOverTouch/VOT2GPiezo.{h,m}),
+# vot: the CFStrings the flagged vot may add to the 3GS 3.1.3 vot, and must have. VOT2G's own code, not
+# Apple's: the buzzer driver's property keys (docs/ipod1-piezo.md), the dictionary's keys
+# (scripts/earcons/make_earcons.py) and its file name. scripts/m5/check_vot.sh also allows IOKit
+# (/System/Library/Frameworks/IOKit.framework/Versions/A/IOKit) as a 17th library. No export, class,
+# method or ivar is added: vot's Objective-C metadata stays the 3GS's.
+#
+#   cfstring <value>
+cfstring hertz_millisecs
+cfstring repeat
+cfstring requests
+cfstring reset_gap_ms
+cfstring VoiceOverBuzzToneSequences
+cfstring plist

@@ -44,6 +44,11 @@
 #define VOT2G_SECURE_CHARACTER 0
 #endif
 #define VOT2G_CONTROL_KEYS (VOT2G_TOUCH_TYPING || VOT2G_SECURE_CHARACTER)
+/* VOT2G_PIEZO_EARCONS=1: every earcon also on the iPod touch 1G's piezo buzzer (VOT2GPiezo.h and .m,
+ * docs/piezo-earcons.md), an add-on offered for the iPod1,1 build only, off by default. */
+#ifndef VOT2G_PIEZO_EARCONS
+#define VOT2G_PIEZO_EARCONS 0
+#endif
 
 /* ---- SCRCIndexMap keys of the events that move between the output threads ----
  * (vot is stripped, so these names are VOT2G's; the numbers are the 3GS ones.) */
@@ -133,6 +138,10 @@ extern void VOTInitializeUtilities(void);
 #ifdef __OBJC__
 VOT_HIDDEN extern void VOT2GDebugLog(NSString *format, ...);
 VOT_HIDDEN extern BOOL VOT2GDebugEnabled(void);   /* the flag file exists (checked once) */
+#endif
+#if VOT2G_PIEZO_EARCONS
+VOT_HIDDEN extern void VOT2GPiezoSetAudioRoute(CFTypeRef route);      /* VOT2GPiezo.m */
+VOT_HIDDEN extern void VOT2GPiezoPlaySoundPath(CFStringRef soundPath);
 #endif
 extern void VOTNormalizePoint(CGPoint *out, CGPoint point);
 extern void VOTDenormalizePoint(CGPoint *out, CGPoint point);

@@ -51,6 +51,12 @@ Filters (default: every language):
                                     the user's own iPad firmware (--ipad DIR, made by firmware.sh
                                     --ipad); it refuses without it, and when only one of vot and
                                     UIKit.axbundle has SecureCharacter
+  --piezo-earcons auto|yes|no      the iPod touch 1G's piezo earcons, an add-on for --device iPod1,1
+                                    only (default auto: on when the staged vot was built with
+                                    VOT2G_PIEZO_EARCONS=1). On, the payload gets VOT2G's buzzer
+                                    dictionary as VoiceOverTouch.app/VoiceOverBuzzToneSequences.plist
+                                    (scripts/earcons/; docs/piezo-earcons.md); refused for any other
+                                    device, and when the staged vot does not match the choice
 
 The tar is written for two consumers: xpwn's hfs_untar (Legacy iOS Kit's ipsw tool, which merges
 it into the custom IPSW's root filesystem) and tar on the phone (a live install). hfs_untar reads
@@ -114,6 +120,13 @@ SC_SOUND = VOT_APP + "/Sounds/SecureCharacter.aiff"
 UIKIT_AX = AXB + "/UIKit.axbundle/UIKit"
 SC_VOT_MARKER = b"Sounds/SecureCharacter.aiff\0"
 SC_UIKIT_MARKER = b"AXAnnouncementTypeSecureTextEntrySound\0"
+# Piezo earcons (the iPod touch 1G add-on, VOT2G_PIEZO_EARCONS=1): vot reads VOT2G's own buzzer dictionary
+# (scripts/earcons/make_earcons.py made it; no Apple data) from its app folder. A vot built with them
+# holds the buzzer's property key.
+PZ_DICT = VOT_APP + "/VoiceOverBuzzToneSequences.plist"
+PZ_SOURCE = "scripts/earcons/VoiceOverBuzzToneSequences.plist"
+PZ_VOT_MARKER = b"hertz_millisecs\0"
+PZ_DEVICES = ("iPod1,1",)
 
 
 class Component:
@@ -299,10 +312,13 @@ def with_tt_strings(src, lang, tt):
     return plistlib.dumps(table, fmt=plistlib.FMT_BINARY)
 
 
-def plan(rootfs, stage_root, lproj_keep, tts_keep, need_rootfs=True, tt=None, sc_sound=None):
+def plan(rootfs, stage_root, lproj_keep, tts_keep, need_rootfs=True, tt=None, sc_sound=None, pz_dict=None):
     """Every file of the payload, in no particular order. Raises SystemExit with a clear message
-    when a required source is missing. sc_sound: SecureCharacter's sound, from the iPad firmware."""
+    when a required source is missing. sc_sound: SecureCharacter's sound, from the iPad firmware.
+    pz_dict: the piezo earcons' dictionary (VOT2G's own), for the iPod touch 1G add-on."""
     entries, missing = [], []
+    if pz_dict is not None:
+        entries.append(Entry(PZ_DICT, pz_dict, origin="vot2g", component=VOT_APP))
     if sc_sound is not None:
         entries.append(Entry(SC_SOUND, sc_sound, component=VOT_APP))
     for comp in components(stage_root):
@@ -515,7 +531,7 @@ def cmd_tar(args, entries):
     else:
         print("note: no build stamp; packing the binaries in %s as they are (prebuilt)" % args.stage)
     for e in entries:
-        if e.origin == "vot2g":
+        if e.origin == "vot2g" and e.mode & 0o111:   # VOT2G's executables (its data files, the piezo dictionary, are not)
             ok, why = is_armv6_macho(e.src)
             if not ok:
                 bad.append("%s: %s" % (e.dest, why))
@@ -584,6 +600,8 @@ def cmd_list(args):
     print("  plus VOT2G's own %s (English in every language)" % ", ".join(TT_VOT2G_STRINGS))
     print("With SecureCharacter (vot and UIKit.axbundle built with VOT2G_SECURE_CHARACTER=1), also, from the")
     print("  iPad1,1 3.2 or 3.2.2 root filesystem: %s" % SC_SOUND)
+    print("With the piezo earcons (iPod1,1 only; vot built with VOT2G_PIEZO_EARCONS=1), also VOT2G's own")
+    print("  %s, from %s (no firmware file)" % (PZ_DICT, PZ_SOURCE))
 
 
 def touch_typing(args):
@@ -648,6 +666,32 @@ def secure_character(args):
     return sound
 
 
+def piezo_earcons(args):
+    """None without the piezo earcons, else the path of VOT2G's buzzer dictionary for the payload. They
+    are an add-on for the iPod touch 1G only (Stephen, 2026-12-01): refused for any other device, and
+    when the staged vot was not built to match."""
+    built = has_marker(os.path.join(args.stage, VOT_APP, "vot"), PZ_VOT_MARKER)
+    want = built if args.piezo_earcons == "auto" else args.piezo_earcons == "yes"
+    if want and args.device not in PZ_DEVICES:
+        raise SystemExit("The piezo earcons are an add-on for the iPod touch 1st generation only (--device iPod1,1); "
+                         "this payload is for the %s, so they were not added%s." % (
+                             DEVICES[args.device]["name"],
+                             (". The staged vot was built with VOT2G_PIEZO_EARCONS=1: rebuild it without it "
+                              "(scripts/m5/build_vot.sh)") if built else ""))
+    if args.piezo_earcons == "no" and built:
+        raise SystemExit("--piezo-earcons no, but the staged vot was built with VOT2G_PIEZO_EARCONS=1; rebuild it "
+                         "without it (scripts/m5/build_vot.sh) or use --piezo-earcons yes")
+    if want and not built:
+        raise SystemExit("--piezo-earcons yes, but the staged vot was built without them: rebuild it with "
+                         "VOT2G_PIEZO_EARCONS=1 (scripts/m5/build_vot.sh)")
+    if not want:
+        return None
+    src = os.path.join(args.root, PZ_SOURCE)
+    if not os.path.isfile(src):
+        raise SystemExit("the piezo earcons' dictionary is missing: no %s" % src)
+    return src
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("command", choices=["list", "report", "stage", "tar", "stamp"])
@@ -669,6 +713,8 @@ def main():
     ap.add_argument("--touch-typing", choices=["auto", "yes", "no"], default="auto")
     ap.add_argument("--direct-touch-typing", choices=["auto", "yes", "no"], default="auto")
     ap.add_argument("--secure-character", choices=["auto", "yes", "no"], default="auto")
+    ap.add_argument("--piezo-earcons", choices=["auto", "yes", "no"], default="auto",
+                    help="the iPod touch 1G's piezo earcons (iPod1,1 only; default auto: as the staged vot was built)")
     ap.add_argument("--ipad", help="the iPad's extracted VoiceOver (default: <root>/vot/ipad_3.2)")
     ap.add_argument("--mtime", default=os.environ.get("SOURCE_DATE_EPOCH", "1261180800"),
                     help="mtime for every tar entry (default 2009-12-19, so the tar is reproducible)")
@@ -696,7 +742,9 @@ def main():
     need = not (args.command == "report" and args.allow_missing)
     tt = touch_typing(args)
     sc_sound = secure_character(args)
-    entries, missing = plan(args.rootfs, args.stage, lproj_keep, tts_keep, need_rootfs=need, tt=tt, sc_sound=sc_sound)
+    pz_dict = piezo_earcons(args)
+    entries, missing = plan(args.rootfs, args.stage, lproj_keep, tts_keep, need_rootfs=need, tt=tt, sc_sound=sc_sound,
+                            pz_dict=pz_dict)
     if missing:
         print("WARNING: %d sources missing (sizes below leave them out):" % len(missing))
         for m in missing:
@@ -712,6 +760,7 @@ def main():
         else:
             print("Touch Typing: off")
         print("SecureCharacter: %s" % (("on; its sound from " + os.path.relpath(sc_sound, args.root)) if sc_sound else "off"))
+        print("Piezo earcons: %s" % (("on; " + PZ_DICT.split("/")[-1] + " from " + PZ_SOURCE) if pz_dict else "off"))
         cmd_report(args, entries)
     elif args.command == "stage":
         cmd_stage(args, entries)

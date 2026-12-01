@@ -286,7 +286,7 @@ def cfstrings(img):
     return out
 
 
-def compare_reference(ref_img, our_img, rep, label):
+def compare_reference(ref_img, our_img, rep, label, extra_dylibs=()):
     ref_exp, our_exp = ref_img.all_exported_symbols(), our_img.all_exported_symbols()
     missing, extra = sorted(ref_exp - our_exp), sorted(our_exp - ref_exp)
     if missing or extra:
@@ -297,10 +297,13 @@ def compare_reference(ref_img, our_img, rep, label):
     def libs(img):
         return {(d["path"], d["kind"]) for d in img.dylibs if d["kind"] != "ID"}
     ref_libs, our_libs = libs(ref_img), libs(our_img)
+    # A flagged build may link more (--allow-dylib; the iPod touch 1G's piezo earcons link IOKit).
+    ref_libs |= {(p, k) for (p, k) in our_libs if p in extra_dylibs}
     if ref_libs != our_libs:
         rep.fail(f"{label} linked dylibs: missing={sorted(ref_libs - our_libs)} extra={sorted(our_libs - ref_libs)}")
     else:
-        rep.ok(f"{label}: EXACT {len(ref_libs)}/{len(ref_libs)} LINKED DYLIB MATCH (incl. weak flags)")
+        rep.ok(f"{label}: EXACT {len(ref_libs)}/{len(ref_libs)} LINKED DYLIB MATCH (incl. weak flags)"
+               + (f"; allowed in addition: {sorted(extra_dylibs)}" if extra_dylibs else ""))
 
     ref_cf, our_cf = cfstrings(ref_img), cfstrings(our_img)
     if ref_cf != our_cf:
@@ -321,6 +324,8 @@ def main():
     ap.add_argument("--partial-classes", default="", help="comma-separated classes ported in part")
     ap.add_argument("--allow", help="allow-list of additions (scripts/m5/touchtyping_allow.txt)")
     ap.add_argument("--allow-source", help="binary the allowed additions are taken from (the iPad's 3.2 vot)")
+    ap.add_argument("--allow-dylib", action="append", default=[],
+                    help="install name of a library a flagged build may link in addition to the 3GS ones")
     args = ap.parse_args()
     names = set(args.classes.split(",")) if args.classes else None
     partial = set(filter(None, args.partial_classes.split(",")))
@@ -356,7 +361,7 @@ def main():
             dsc = DyldSharedCache(args.reference) if args.reference_cache_image else None
             with MachOImage(args.reference, dsc=dsc, image_path=args.reference_cache_image) as ref:
                 compare_objc(ref_meta(meta_from_image(ref)), our_meta, rep, f"{label} vs 3GS binary", partial)
-                compare_reference(ref, ours, rep, f"{label} vs 3GS binary")
+                compare_reference(ref, ours, rep, f"{label} vs 3GS binary", tuple(args.allow_dylib))
     for line in rep.lines:
         print(line)
     print(f"{label}: hard failures = {rep.hard_failures}")

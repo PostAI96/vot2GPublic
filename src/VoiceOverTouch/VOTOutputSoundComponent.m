@@ -29,6 +29,11 @@
     VOTSound *sound = [self _findSound:action];
     [sound setDelegate:nil];
     [sound play];
+#if VOT2G_PIEZO_EARCONS
+    if (![VOTSharedWorkspace soundMuted]) {
+        VOT2GPiezoPlaySoundPath((CFStringRef)[action soundPath]);   /* the iPod touch 1G's buzzer too */
+    }
+#endif
 }
 
 - (void)_handlePerformAction:(SCRCIndexMap *)event {
@@ -39,6 +44,11 @@
     [sound setDelegate:self];
     [sound setVolume:_volume];
     [sound play];
+#if VOT2G_PIEZO_EARCONS
+    if (![VOTSharedWorkspace soundMuted]) {
+        VOT2GPiezoPlaySoundPath((CFStringRef)[action soundPath]);   /* the iPod touch 1G's buzzer too */
+    }
+#endif
 }
 
 - (VOTSound *)_findSound:(VOTOutputAction *)action {
