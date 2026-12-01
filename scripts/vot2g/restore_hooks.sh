@@ -4,8 +4,11 @@
 # VOT2G hooks for Legacy iOS Kit's restore.sh. Sourced by restore.sh near its top (the VOT2G patch,
 # scripts/vot2g/patch_restore.py, adds the source line, --vot2g and six one-line hook calls); not run directly.
 #
-# What --vot2g does (iPhone1,1 on 3.1.3 with the jailbreak option only; ignored with a warning
-# otherwise):
+# What --vot2g does (a jailbroken restore of the device and version the payload was built for, as
+# written next to it in vot2g.target by setup.sh or bootstrap.sh, "<device> <version>": iPhone1,1,
+# iPhone1,2, iPod1,1 or iPod2,1 on 3.1.3, iPhone1,2 or iPod2,1 on 4.2.1. Without vot2g.target, an
+# older payload, only iPhone1,1 on 3.1.3. Ignored with a warning otherwise. Only the iPhone1,1 3.1.3
+# restore has been run on hardware):
 #   * appends the VOT2G payload tar to the jailbreak tars that Legacy iOS Kit's ipsw tool merges
 #     into the custom IPSW's root filesystem, exactly like Legacy iOS Kit's own tars;
 #   * leaves the system partition to Legacy iOS Kit's normal expansion ("-S $system_partition_add",
@@ -24,14 +27,17 @@
 # Settings (environment or before sourcing): ipsw_vot2g=1 (same as --vot2g), vot2g_tar=<path>
 # (default <Legacy iOS Kit>/build/ipsw/vot2g.tar).
 
-export VOT2G_HOOKS_VERSION=3
+export VOT2G_HOOKS_VERSION=4
 ipsw_vot2g="${ipsw_vot2g:-0}"
 # The ipsw tool first grows the stock root filesystem in one step to RootFilesystemSize + tars,
 # before it adds -S. The stock iPhone1,1 3.1.3 root filesystem is completely full and its
 # allocation bitmap covers exactly 512 MiB (16384 bytes at 4 KiB blocks), so that first step fails
 # above 512 MiB with "rawfile.c: allocate" (reproduced with Legacy iOS Kit's hfsplus grow: 512
 # grows, 513 does not). That limit does not depend on -S.
-vot2g_first_grow_limit="${vot2g_first_grow_limit:-512}"
+# It was measured for the iPhone1,1 3.1.3 image only; for the other firmwares the check is skipped
+# (set vot2g_first_grow_limit to enforce one) and the ipsw tool's own error is what shows a payload
+# that is too big.
+vot2g_first_grow_limit="${vot2g_first_grow_limit:-}"
 # restore.sh works inside <Legacy iOS Kit>/tmp<pid>, so a relative vot2g_tar given by the user is
 # resolved now, against the directory restore.sh was started from. The default is relative to the
 # tmp folder on purpose: ../build/ipsw/vot2g.tar is <Legacy iOS Kit>/build/ipsw/vot2g.tar.
@@ -43,9 +49,22 @@ vot2g_tar_path() {
     echo "${vot2g_tar:-../build/ipsw/vot2g.tar}"
 }
 
+# "<device> <version>" the payload is for: vot2g.target next to the tar, else the original iPhone 2G.
+vot2g_payload_target() {
+    local t f
+    f="$(dirname "$(vot2g_tar_path)")/vot2g.target"
+    [[ -s $f ]] && t="$(head -1 "$f")"
+    echo "${t:-iPhone1,1 3.1.3}"
+}
+
 # True when this restore gets the VOT2G payload.
 vot2g_applies() {
-    [[ $ipsw_vot2g == 1 && $device_type == "iPhone1,1" && $device_target_vers == "3.1.3" && $ipsw_jailbreak == 1 ]]
+    [[ $ipsw_vot2g == 1 && $ipsw_jailbreak == 1 ]] || return 1
+    [[ "$device_type $device_target_vers" == "$(vot2g_payload_target)" ]] || return 1
+    case "$device_type $device_target_vers" in
+        "iPhone1,1 3.1.3"|"iPhone1,2 3.1.3"|"iPod1,1 3.1.3"|"iPod2,1 3.1.3"|"iPhone1,2 4.2.1"|"iPod2,1 4.2.1") return 0 ;;
+    esac
+    return 1
 }
 
 # Called at the end of ipsw_preference_set, once every option is known: says whether the payload
@@ -55,7 +74,7 @@ vot2g_hook_preferences() {
     if vot2g_applies; then
         log "VOT2G: the payload $(vot2g_tar_path) will be added to the jailbreak tars."
     else
-        warn "--vot2g only applies to a jailbroken iPhone1,1 (iPhone 2G) restore to 3.1.3 (jailbreak option on). It is ignored for this restore."
+        warn "--vot2g only applies to a jailbroken restore (jailbreak option on) of the device and version the payload was built for, $(vot2g_payload_target). It is ignored for this restore."
     fi
 }
 
@@ -116,9 +135,12 @@ vot2g_hook_check() {
         n=$(wc -c < "$f" | tr -d ' ')
         sum=$(( sum + (n + 1048575) / 1048576 ))
     done
-    log "VOT2G: stock root filesystem $base MiB + tars $sum MiB = $(( base + sum )) MiB first grow (limit $vot2g_first_grow_limit); system partition $(( base + sum + add )) MiB"
-    if (( base + sum > vot2g_first_grow_limit )); then
-        error "VOT2G: the ipsw tool would have to grow the stock root filesystem to $(( base + sum )) MiB in one step; above $vot2g_first_grow_limit MiB that fails on the iPhone 2G 3.1.3 image" \
-              "* The stock image is full and its allocation bitmap covers $vot2g_first_grow_limit MiB. Build a smaller payload (fewer voices with bootstrap.sh --tts, or --english-only)."
+    local limit="$vot2g_first_grow_limit"
+    [[ -z $limit && "$device_type $device_target_vers" == "iPhone1,1 3.1.3" ]] && limit=512
+    log "VOT2G: stock root filesystem $base MiB + tars $sum MiB = $(( base + sum )) MiB first grow (limit ${limit:-not measured for this firmware}); system partition $(( base + sum + add )) MiB"
+    [[ -n $limit ]] || return 0
+    if (( base + sum > limit )); then
+        error "VOT2G: the ipsw tool would have to grow the stock root filesystem to $(( base + sum )) MiB in one step; above $limit MiB that fails on the iPhone 2G 3.1.3 image" \
+              "* The stock image is full and its allocation bitmap covers $limit MiB. Build a smaller payload (fewer voices with bootstrap.sh --tts, or --english-only)."
     fi
 }

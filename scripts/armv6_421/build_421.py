@@ -36,6 +36,9 @@ OUT = os.path.join(ROOT, "build", "armv6_421")
 IPOD3, GS3 = os.path.join(VOTDIFF, "ipod3_4.2.1"), os.path.join(VOTDIFF, "3gs_4.2.1")
 AXB = "System/Library/AccessibilityBundles"
 CFG = json.load(open(os.path.join(HERE, "targets.json")))
+# VOT421_TARGETS="iPhone1,2" (space-separated) stages and verifies only those targets (setup.sh builds
+# for one device, and only that device's firmware is then extracted). Default: every target.
+TARGETS = [t for t in CFG["targets"] if t in (os.environ.get("VOT421_TARGETS") or " ".join(CFG["targets"])).split()]
 
 
 def tool(name, default):
@@ -274,7 +277,7 @@ def main():
     if fails:
         sys.exit(f"translation failed: {fails}")
     if not a.no_stage and not a.only:
-        for t in CFG["targets"]:
+        for t in TARGETS:
             stage(t)
 
 

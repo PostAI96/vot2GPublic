@@ -1,0 +1,193 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-3.0-or-later
+# VOT2G 4.2.1 bootstrap: from a blank macOS or Linux machine to a VoiceOver payload for iOS 4.2.1 on
+# the iPhone 3G or the iPod touch 2nd generation (docs/armv6-421.md). setup.sh runs it; it can also
+# be run by itself. Each step is skipped when its result is already there.
+#
+#   scripts/armv6_421/bootstrap_421.sh --device iPhone1,2|iPod2,1 [options]
+#
+#   1. dependencies    scripts/vot2g/deps.sh (git, Python, LLVM, JDK 21, Ghidra), then .venv-armv6 with
+#                      the translator's pinned Python packages (capstone 5.0.7, lief, unicorn 2.1.4,
+#                      cryptography)
+#   2. Legacy iOS Kit  clone it if needed and add the VOT2G restore hooks (as bootstrap.sh does)
+#   3. firmware        scripts/armv6_421/firmware_421.sh: the iPod touch 3G and iPhone 3GS 4.2.1 IPSWs
+#                      (the ARMv7 VoiceOver that is translated) and the device's own 4.2.1 IPSW, from
+#                      Apple, SHA-1 checked; decrypted and laid out under vot/421 (never committed)
+#   4. decompilation   Ghidra over the iPod touch 3G's VoiceOver (scripts/armv6_421/decompile_421.py),
+#                      for the translator's function starts; about 17 minutes
+#   5. build           scripts/armv6_421/build_421.py for this device (about 5 minutes)
+#   6. verify          scripts/armv6_421/verify_421.py: the static checks and, unless --quick, the
+#                      differential emulation test; any failure stops here
+#   7. payload         build/ipsw/vot2g.tar from build/armv6_421/rootfs/<device> (owner root, group wheel)
+#   8. hand-off        the tar and vot2g.target to <Legacy iOS Kit>/build/ipsw/, the device's IPSW next
+#                      to Legacy iOS Kit's restore.sh
+#
+# Options:
+#   --device MODEL     iPhone1,2 (iPhone 3G) or iPod2,1 (iPod touch 2nd generation)
+#   --ipsw FILE        your own copy of any of the three IPSWs (repeatable; recognised by SHA-1)
+#   --ipsw-dir DIR     where downloaded IPSWs go (default: vot/ipsw)
+#   --lik-dir DIR      Legacy iOS Kit checkout (default: ./Legacy-iOS-Kit here)
+#   --no-update-lik    do not git pull an existing Legacy iOS Kit checkout
+#   --decompile-jobs N parallel Ghidra workers (default 2)
+#   --quick            skip the differential emulation test in step 6 (the static checks still run)
+#   --force-firmware   decrypt and extract again
+#   --skip-deps        do not install anything
+#   --yes              take the default answer to every question
+#   --dry-run          print what would run; change nothing
+#   -h, --help
+#
+# NOT YET RUN END TO END: the steps it drives (build_421.py, verify_421.py, the decompile pipeline)
+# were run on this project's votdiff extractions; this script and firmware_421.sh, which make those
+# extractions inside the repository, were checked with --dry-run only (docs/setup.md on the main branch).
+set -uo pipefail
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+export VOT2G_REPO="$HERE"
+# shellcheck source=scripts/vot2g/lib.sh
+source "$HERE/scripts/vot2g/lib.sh"
+# shellcheck source=scripts/vot2g/firmware.conf
+source "$HERE/scripts/vot2g/firmware.conf"
+
+DEVICE=""; FW_ARGS=(); IPSW_DIR="$HERE/vot/ipsw"; LIK_DIR="$HERE/Legacy-iOS-Kit"; UPDATE_LIK=1; JOBS=2; QUICK=0
+FORCE_FW=0; SKIP_DEPS=0; USER_IPSWS=()
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --device) DEVICE="$2"; shift 2 ;;
+        --ipsw) USER_IPSWS+=("$2"); shift 2 ;;
+        --ipsw-dir) IPSW_DIR="$2"; shift 2 ;;
+        --lik-dir) LIK_DIR="$2"; shift 2 ;;
+        --no-update-lik) UPDATE_LIK=0; shift ;;
+        --decompile-jobs) JOBS="$2"; shift 2 ;;
+        --quick) QUICK=1; shift ;;
+        --force-firmware) FORCE_FW=1; shift ;;
+        --skip-deps) SKIP_DEPS=1; shift ;;
+        --yes|-y) VOT2G_ASSUME_YES=1; shift ;;
+        --dry-run) VOT2G_DRY_RUN=1; shift ;;
+        -h|--help) sed -n '2,/^set -uo pipefail/p' "$0" | grep -v -e '^set -uo' -e 'SPDX-License-Identifier' | sed -e 's/^# //' -e 's/^#$//'; exit 0 ;;
+        *) die "unknown option $1 (scripts/armv6_421/bootstrap_421.sh --help)" ;;
+    esac
+done
+case "$DEVICE" in
+    iPhone1,2|iPod2,1) ;;
+    *) die "--device takes iPhone1,2 (iPhone 3G) or iPod2,1 (iPod touch 2nd generation)" ;;
+esac
+[[ $JOBS =~ ^[1-9][0-9]*$ ]] || die "--decompile-jobs takes a number"
+export VOT2G_DRY_RUN VOT2G_ASSUME_YES
+[[ $LIK_DIR == /* ]] || LIK_DIR="$PWD/$LIK_DIR"
+for f in ${USER_IPSWS[@]+"${USER_IPSWS[@]}"}; do
+    [[ $f == /* ]] || f="$PWD/$f"
+    FW_ARGS+=(--ipsw "$f")
+done
+OUT421="$HERE/vot/421"; B421="$HERE/build/armv6_421"; LOGS="$HERE/build/bootstrap"
+[[ $VOT2G_DRY_RUN == 1 ]] || mkdir -p "$LOGS"
+detect_platform
+START=$(date +%s)
+echo "VOT2G 4.2.1 bootstrap for $DEVICE on $VOT2G_OS $VOT2G_ARCH, $(date)$([[ $VOT2G_DRY_RUN == 1 ]] && echo ', DRY RUN: nothing will change')"
+echo "  VOT2G repo:     $HERE ($(git -C "$HERE" log --oneline -1 2>/dev/null || echo 'not a git checkout'))"
+echo "  Legacy iOS Kit: $LIK_DIR"
+
+logged() { # <name> <cmd...>: output to build/bootstrap/<name>.log; on failure its end is shown
+    local name="$1"; shift
+    if [[ $VOT2G_DRY_RUN == 1 ]]; then run "$@"; return 0; fi
+    if "$@" > "$LOGS/$name.log" 2>&1; then return 0; fi
+    echo "---- last lines of build/bootstrap/$name.log:"; tail -25 "$LOGS/$name.log"; return 1
+}
+
+# ---------------------------------------------------------------- 1. dependencies
+step "1/8 Dependencies"
+VENV="$HERE/.venv-armv6"
+if (( SKIP_DEPS )); then
+    info "skipped (--skip-deps)"
+else
+    deps_args=(); [[ $VOT2G_ASSUME_YES == 1 ]] && deps_args+=(--yes)
+    bash "$HERE/scripts/vot2g/deps.sh" ${deps_args[@]+"${deps_args[@]}"} || die "installing the dependencies failed (see above)"
+    if [[ ! -x $VENV/bin/python ]] || ! "$VENV/bin/python" -I -c 'import capstone, lief, unicorn, cryptography' 2>/dev/null; then
+        info "Python packages for the 4.2.1 translator in .venv-armv6"
+        run python3 -m venv "$VENV" || die "could not make $VENV"
+        run "$VENV/bin/pip" install --quiet capstone==5.0.7 lief unicorn==2.1.4 cryptography \
+            || die "pip could not install capstone 5.0.7, lief, unicorn 2.1.4 and cryptography into $VENV"
+    fi
+    ok "dependencies ready"
+fi
+# shellcheck disable=SC1091
+[[ -f $HERE/build/vot2g-env.sh ]] && source "$HERE/build/vot2g-env.sh"
+
+# ---------------------------------------------------------------- 2. Legacy iOS Kit
+step "2/8 Legacy iOS Kit (with the VOT2G hooks)"
+if [[ -d $LIK_DIR/.git ]]; then
+    if (( UPDATE_LIK )) && [[ -z "$(git -C "$LIK_DIR" status --porcelain --untracked-files=no 2>/dev/null)" ]]; then
+        py "$HERE/scripts/vot2g/patch_restore.py" --check "$LIK_DIR/restore.sh" > /dev/null 2>&1 \
+            && run py "$HERE/scripts/vot2g/patch_restore.py" --unpatch "$LIK_DIR/restore.sh" > /dev/null
+        run git -C "$LIK_DIR" pull --ff-only || warn "git pull failed; continuing with the current Legacy iOS Kit"
+    fi
+elif [[ ! -f $LIK_DIR/restore.sh ]]; then
+    run git clone --filter=blob:none https://github.com/LukeZGD/Legacy-iOS-Kit "$LIK_DIR" || die "git clone of Legacy iOS Kit failed"
+fi
+run mkdir -p "$LIK_DIR/scripts/vot2g" "$LIK_DIR/build/ipsw"
+run cp -f "$HERE/scripts/vot2g/restore_hooks.sh" "$LIK_DIR/scripts/vot2g/restore_hooks.sh"
+if [[ $VOT2G_DRY_RUN == 1 ]]; then
+    run py "$HERE/scripts/vot2g/patch_restore.py" "$LIK_DIR/restore.sh"
+else
+    py "$HERE/scripts/vot2g/patch_restore.py" --check "$LIK_DIR/restore.sh" > /dev/null 2>&1 \
+        || py "$HERE/scripts/vot2g/patch_restore.py" "$LIK_DIR/restore.sh" \
+        || die "the VOT2G hooks do not fit this Legacy iOS Kit's restore.sh (it changed upstream); --no-update-lik keeps an older checkout"
+    bash -n "$LIK_DIR/restore.sh" || die "$LIK_DIR/restore.sh is not usable after patching"
+    [[ -x "$(lik_bin_dir "$LIK_DIR")/hfsplus" ]] || die "Legacy iOS Kit's tools are missing in $(lik_bin_dir "$LIK_DIR")"
+    ok "restore.sh patched"
+fi
+export LDID="${LDID:-$(lik_bin_dir "$LIK_DIR")/ldid}"
+
+# ---------------------------------------------------------------- 3. firmware
+step "3/8 Apple firmware, iOS 4.2.1 (decrypted and extracted under vot/421; never committed)"
+fw=(--lik "$LIK_DIR" --out "$OUT421" --device "$DEVICE" --ipsw-dir "$IPSW_DIR" ${FW_ARGS[@]+"${FW_ARGS[@]}"})
+(( FORCE_FW )) && fw+=(--force)
+[[ $VOT2G_DRY_RUN == 1 ]] && fw+=(--dry-run)
+bash "$HERE/scripts/armv6_421/firmware_421.sh" "${fw[@]}" || die "the 4.2.1 firmware step failed (see above)"
+
+# ---------------------------------------------------------------- 4. decompilation
+step "4/8 Decompilation of the iPod touch 3G's 4.2.1 VoiceOver (Ghidra headless)"
+GH="$OUT421/ipod3_4.2.1/ghidra"
+if [[ $VOT2G_DRY_RUN != 1 && -s $GH/INDEX.txt && $FORCE_FW == 0 ]]; then
+    ok "already done: $GH/INDEX.txt"
+else
+    info "$JOBS parallel workers (log: build/bootstrap/decompile_421.log); this takes a while"
+    logged decompile_421 py "$HERE/scripts/armv6_421/decompile_421.py" "$OUT421/ipod3_4.2.1" "$JOBS" \
+        || die "the decompilation failed (Ghidra and JDK 21 from step 1)"
+fi
+
+# ---------------------------------------------------------------- 5. build, 6. verify
+export VOT421_VOTDIFF="$OUT421" VOT421_TARGETS="$DEVICE" VOT421_PYTHON="$VENV/bin/python"
+step "5/8 Translating 4.2.1 VoiceOver to ARMv6 for $DEVICE (build_421.py, about 5 minutes)"
+logged build_421 "$VENV/bin/python" -B "$HERE/scripts/armv6_421/build_421.py" || die "the 4.2.1 build failed"
+step "6/8 Checking the build (verify_421.py$( (( QUICK )) && echo ', static checks only'))"
+v=(); (( QUICK )) && v+=(--skip-difftest)
+logged verify_421 "$VENV/bin/python" -B "$HERE/scripts/armv6_421/verify_421.py" ${v[@]+"${v[@]}"} \
+    || die "the checks failed; nothing is packed. See build/bootstrap/verify_421.log and build/armv6_421/verify_$DEVICE.txt"
+[[ $VOT2G_DRY_RUN == 1 ]] || grep -h '^RESULT' "$LOGS/verify_421.log" | sed 's/^/    /'
+
+# ---------------------------------------------------------------- 7. payload
+step "7/8 Payload tar"
+TAR="$HERE/build/ipsw/vot2g.tar"; TREE="$B421/rootfs/$DEVICE"
+[[ $VOT2G_DRY_RUN == 1 || -d $TREE/System ]] || die "no install tree at $TREE"
+run mkdir -p "$HERE/build/ipsw"
+if tar --version 2>/dev/null | grep -q 'GNU tar'; then
+    run tar -C "$TREE" --owner=0 --group=0 --numeric-owner -cf "$TAR" System
+else
+    run tar -C "$TREE" --uid 0 --gid 0 --uname root --gname wheel -cf "$TAR" System
+fi
+[[ $VOT2G_DRY_RUN == 1 ]] || ok "$TAR ($(( $(size_of "$TAR") / 1048576 )) MiB, $(tar -tf "$TAR" | grep -vc '/$') files)"
+
+# ---------------------------------------------------------------- 8. hand-off
+step "8/8 Hand-off to Legacy iOS Kit"
+run cp -f "$TAR" "$LIK_DIR/build/ipsw/vot2g.tar"
+run_sh "echo '$DEVICE 4.2.1' > '$LIK_DIR/build/ipsw/vot2g.target'"
+fw_target "$DEVICE" 4.2.1
+T_IPSW="$IPSW_DIR/$FW_T_FILE"
+for f in ${USER_IPSWS[@]+"${USER_IPSWS[@]}"}; do [[ "$(basename "$f")" == "$FW_T_FILE" ]] && T_IPSW="$f"; done
+if [[ $VOT2G_DRY_RUN == 1 || -s $T_IPSW ]] && [[ ! -s $LIK_DIR/$FW_T_FILE ]]; then
+    run ln -f "$T_IPSW" "$LIK_DIR/$FW_T_FILE" 2>/dev/null || run cp -f "$T_IPSW" "$LIK_DIR/$FW_T_FILE"
+fi
+ok "payload at $LIK_DIR/build/ipsw/vot2g.tar, for $DEVICE on 4.2.1"
+echo
+echo "4.2.1 BOOTSTRAP DONE in $(( $(date +%s) - START )) s. Install with setup.sh, or by hand:"
+echo "  restore (erases the device): scripts/vot2g/run_restore.sh, then Restore/Downgrade, the latest iOS (4.2.1), jailbreak on"
+echo "  on top (jailbroken, OpenSSH): iproxy 2222 22 &   then   scripts/vot2g/live_install.sh --device $DEVICE --os 4.2.1 --respring"

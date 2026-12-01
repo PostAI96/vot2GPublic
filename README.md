@@ -30,14 +30,19 @@ VOT2G is an independent project. It is not affiliated with, authorized by or end
 
 - **The original iPhone (iPhone1,1) on iPhone OS 3.1.3, build 7E18.**
 
-**Planned, not working yet** (see the roadmap):
+**Built, never installed on a device yet** (`--device`, see "Options"; the payload builds, and the restore and live install accept these devices, but nobody has tried one on hardware):
 
-- **The iPhone 3G** (iPhone1,2).
-- **The first generation iPod touch** (iPod1,1).
-- **The second generation iPod touch** (iPod2,1).
-- **Custom iPhone 3GS builds of 3.1.3.**
+- **The iPhone 3G** (iPhone1,2) on 3.1.3. It takes the original iPhone's build.
+- **The first generation iPod touch** (iPod1,1) on 3.1.3 (`docs/ipod1g-313.md`).
+- **The second generation iPod touch** (iPod2,1) on 3.1.3. It takes the first generation's build.
 
-Why 3.1.3 only for now? 3.1.3 is the last firmware the original iPhone can run, and Legacy iOS Kit's jailbreak for it covers 3.1 to 3.1.3. VOT2G's code and resources are matched to the 3GS's 3.1.3 VoiceOver, build 7E18. The `--vot2g` option deliberately does nothing on any other device or version, and says so. Please don't try it on the planned devices yet.
+iOS 4.2.1 for the iPhone 3G and the second generation iPod touch is on the `421` branch.
+
+**Planned, not working yet:** custom iPhone 3GS builds of 3.1.3.
+
+Why 3.1.3? 3.1.3 is the last firmware the original iPhone can run, and Legacy iOS Kit's jailbreak for it covers 3.1 to 3.1.3. VOT2G's code and resources are matched to the 3GS's 3.1.3 VoiceOver, build 7E18. The `--vot2g` option deliberately does nothing on any other device or version, or on a device other than the one the payload was built for, and says so.
+
+The easiest way in is the `main` branch's `setup.sh`: it asks which device you have, checks this branch out and runs this bootstrap for you with the right options, and offers to install the result.
 
 ## Quick start
 
@@ -66,6 +71,8 @@ Every step writes a log to `build/bootstrap/`.
 
 ### Options
 
+- `--device MODEL`: the device the payload is for: `iPhone1,1` (the original iPhone, the default), `iPhone1,2` (iPhone 3G), `iPod1,1` or `iPod2,1` (iPod touch 1st or 2nd generation). For a device other than the original iPhone it also downloads that device's own 3.1.3 IPSW (the iPod touch ones from the mirror Legacy iOS Kit uses, checked against Apple's SHA-1).
+- `--ipsw-target FILE`: your own copy of that device's 3.1.3 IPSW (SHA-1 checked).
 - `--lik-dir DIR`: use a Legacy iOS Kit checkout somewhere else (default `./Legacy-iOS-Kit`).
 - `--no-update-lik`: do not update an existing Legacy iOS Kit checkout.
 - `--ipsw-3gs FILE`, `--ipsw-2g FILE`: use your own IPSWs (`iPhone2,1_3.1.3_7E18_Restore.ipsw` and `iPhone1,1_3.1.3_7E18_Restore.ipsw`). Their SHA-1 is checked against Apple's.

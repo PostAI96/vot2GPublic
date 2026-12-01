@@ -203,7 +203,7 @@ def verify_target(target, lines):
 
 
 def difftest_all(lines, cap):
-    rels = sorted({l.split(" ", 2)[2] for t in B.CFG["targets"]
+    rels = sorted({l.split(" ", 2)[2] for t in B.TARGETS
                    for l in open(os.path.join(OUT, "rootfs", t + ".manifest")).read().splitlines()
                    if l.startswith("TRANSLATED")})
     os.makedirs(os.path.join(OUT, "difftest"), exist_ok=True)
@@ -243,7 +243,7 @@ def main():
     ap.add_argument("--difftest-max", type=int, default=600)
     a = ap.parse_args()
     total = 0
-    for target in B.CFG["targets"]:
+    for target in B.TARGETS:
         lines = []
         f = verify_target(target, lines)
         total += f

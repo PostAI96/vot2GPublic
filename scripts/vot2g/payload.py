@@ -20,6 +20,14 @@ Commands:
   payload.py stamp   --newer-than FILE --out FILE   after a build: check every VOT2G executable was
                                                   written after FILE, record their SHA-256
 
+Device (default iPhone1,1):
+  --device iPhone1,1|iPod1,1       which SpringBoard plist is patched (M68AP or N45AP) and which
+                                    bundles are left out (iPod1,1: MobilePhone, MobileSMS, VoiceMemos,
+                                    whose apps it lacks). The iPhone 3G on 3.1.3 takes the iPhone1,1
+                                    payload, the iPod touch 2G on 3.1.3 the iPod1,1 one.
+  --target-rootfs DIR              the device's own extracted 3.1.3 root filesystem, for its plist
+                                    (iPod1,1 needs it: the 3GS firmware has no N45AP.plist)
+
 Filters (default: every language):
   --lproj all|English,French,...   .lproj folders kept (English.lproj is always kept: it is the
                                     development region every bundle falls back to)
@@ -62,6 +70,23 @@ AXB = "System/Library/AccessibilityBundles"
 # 3GS-only hardware bundles VOT2G does not port (no compass, Nike+ or camera stack on the 2G).
 SKIP_AXBUNDLES = {"Compass", "Nike", "VictoriaSettings", "SportsTrainerFramework"}
 M68AP = "System/Library/CoreServices/SpringBoard.app/M68AP.plist"
+N45AP = "System/Library/CoreServices/SpringBoard.app/N45AP.plist"
+# The devices the 3.1.3 payload is for (--device). Every VOT2G binary and every Apple resource is the
+# same for both: the iPod touch 1G's 3.1.3 root filesystem is byte-identical to the iPhone 2G's in every
+# file they share, and their dyld caches share 267 images with identical UUIDs (docs/ipod1g-313.md).
+# What differs: the SpringBoard plist whose capabilities get "accessibility" (N45AP is the iPod touch
+# 1G's, and its own firmware or the iPod touch 3G's has it, not the 3GS's), and the accessibility bundles
+# whose host app the device lacks (no Phone, Messages or Voice Memos app on the iPod touch 1G).
+# The 3.1.3 fallbacks reuse these: the iPhone 3G's N82AP.plist has "include" => ["M68AP"] and the iPod
+# touch 2G's N72AP.plist has "include" => ["N45AP"] (neither sets "accessibility" itself), so the patched
+# first-generation plist turns the Accessibility pane on for them too.
+DEVICES = {
+    "iPhone1,1": {"name": "iPhone 2G", "plist": M68AP, "skip_axbundles": set()},
+    "iPod1,1": {"name": "iPod touch 1G", "plist": N45AP,
+                "skip_axbundles": {"MobilePhone", "MobileSMS", "VoiceMemos"}},
+}
+TARGET = DEVICES["iPhone1,1"]
+TARGET_ROOTFS = None   # --target-rootfs: the device's own extracted root filesystem (its plist comes from there)
 VOT_APP = "System/Library/CoreServices/VoiceOverTouch.app"
 # Touch Typing: the keys of the typing-mode strings (the iPad's 3.2 VOTLocalizedStrings). Their
 # text is never in this repository; tt_strings() reads it from the user's own iPad firmware.
@@ -113,14 +138,14 @@ def components(stage_root):
         for d in os.listdir(stage_axb):
             if d.endswith(".axbundle"):
                 b = d[: -len(".axbundle")]
-                if b not in SKIP_AXBUNDLES and os.path.isfile(os.path.join(stage_axb, d, b)):
+                if b not in SKIP_AXBUNDLES and b not in TARGET["skip_axbundles"] and os.path.isfile(os.path.join(stage_axb, d, b)):
                     names.append(b)
     for b in sorted(names, key=str.lower):
         comps.append(Component(AXB + "/" + b + ".axbundle", [b], note="M5/M6"))
     comps += [
         Component("System/Library/LaunchDaemons/com.apple.VoiceOverTouch.plist", kind="file", note="M3"),
         Component("System/Library/LaunchDaemons/com.apple.voiced.plist", kind="file", note="M2"),
-        Component(M68AP, kind="file",
+        Component(TARGET["plist"], kind="file",
                   note="patched: capabilities/accessibility = true (Settings shows the Accessibility pane)"),
     ]
     return comps
@@ -261,10 +286,12 @@ def plan(rootfs, stage_root, lproj_keep, tts_keep, need_rootfs=True, tt=None):
             continue
         if comp.kind == "file":
             src = os.path.join(rootfs, comp.path) if rootfs else None
+            if comp.path == TARGET["plist"] and TARGET_ROOTFS:
+                src = os.path.join(TARGET_ROOTFS, comp.path)
             if not src or not os.path.isfile(src):
                 missing.append("firmware: " + comp.path)
                 continue
-            if comp.path == M68AP:
+            if comp.path == TARGET["plist"]:
                 entries.append(Entry(comp.path, data=patched_m68ap(src), component=comp.path))
             else:
                 entries.append(Entry(comp.path, src, component=comp.path))
@@ -565,6 +592,11 @@ def main():
     ap.add_argument("--root", default=os.environ.get("VO2G_ROOT", DEFAULT_ROOT), help="VOT2G repo (default: this checkout)")
     ap.add_argument("--rootfs", help="extracted 3GS 3.1.3 root filesystem (default: <root>/vot/3gs_3.1.3)")
     ap.add_argument("--stage", help="VOT2G stage tree (default: <root>/stage/rootfs)")
+    ap.add_argument("--device", choices=sorted(DEVICES), default="iPhone1,1",
+                    help="iPhone1,1 (iPhone 2G, default; also the iPhone 3G on 3.1.3) or iPod1,1 (iPod touch 1G;"
+                         " also the iPod touch 2G on 3.1.3)")
+    ap.add_argument("--target-rootfs", help="the device's own extracted 3.1.3 root filesystem; its SpringBoard"
+                    " plist is taken from there (needed for iPod1,1: the 3GS firmware has no N45AP.plist)")
     ap.add_argument("--out", help="tar to write (tar), stamp to write (stamp)")
     ap.add_argument("--stamp", help="build stamp tar requires (default <root>/build/vot2g-build-stamp.txt)")
     ap.add_argument("--newer-than", help="stamp: a file touched just before the build started")
@@ -580,6 +612,9 @@ def main():
     ap.add_argument("--allow-missing", action="store_true", help="report: show sizes even if sources are missing")
     ap.add_argument("-v", "--verbose", action="store_true")
     args = ap.parse_args()
+    global TARGET, TARGET_ROOTFS
+    TARGET = DEVICES[args.device]
+    TARGET_ROOTFS = args.target_rootfs
     args.stage = args.stage or os.path.join(args.root, "stage", "rootfs")
     args.rootfs = args.rootfs or os.path.join(args.root, "vot", "3gs_3.1.3")
     if args.english_only:
