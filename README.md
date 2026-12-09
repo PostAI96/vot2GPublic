@@ -56,6 +56,16 @@ again from the same folder: each branch keeps its own build, and the firmware is
 To install a device later, run `./setup.sh` again for that device: it runs its branch's build again
 for that device, reusing what is already there, before installing.
 
+## History: from Slide Rule to ARMv6
+
+Apple first introduced VoiceOver in Mac OS X 10.4 Tiger in April 2005, making a full screen reader a built-in part of a mainstream operating system rather than an expensive add-on. When the original iPhone and first generation iPod touch arrived in 2007, however, their flat, buttonless multi-touch glass screens looked like a step backward for blind users who relied on physical keys and tactile landmarks.
+
+Before Apple released an iPhone SDK, researchers Shaun K. Kane, Jeffrey P. Bigham and Jacob O. Wobbrock at the University of Washington built **Slide Rule**, a prototype screen reader running on the original iPhone and published at ACM ASSETS in October 2008. Slide Rule proved that a smooth touchscreen could be used eyes-free through touch exploration (sliding a finger across the glass to hear what is under it), flicking through lists, and separate activation gestures such as split-tapping with a second finger. Those multi-touch ideas laid the foundation for modern mobile screen readers, including Apple's VoiceOver on iOS and Android's TalkBack.
+
+Apple brought VoiceOver to mobile devices in June 2009 with iPhone OS 3.0 on the iPhone 3GS, followed by the third generation iPod touch (32 GB and 64 GB) in September 2009 and the iPad in April 2010 (which added Touch Typing and the secure character sound in iPhone OS 3.2). All of those devices used Apple's newer ARMv7 processors. Apple never shipped VoiceOver for the earlier ARMv6 lineup: the original iPhone (2G), the iPhone 3G, and the first and second generation iPod touch. That left the very original iPhone hardware on which Slide Rule first proved touchscreen accessibility unable to run Apple's own mobile screen reader.
+
+More than fifteen years later, VOT2G closes that circle. By rebuilding VoiceOver's ARMv7 daemons, frameworks and accessibility bundles for ARMv6, translating Apple's speech daemon `voiced`, adding hardware adaptations such as Piezo Earcons for the speakerless first generation iPod touch, and backporting later features like Touch Typing, Direct Touch Typing and Braille Screen Input, VOT2G brings VoiceOver to the generation of iPhones and iPod touches Apple never built it for.
+
 ## License
 
 GPL-3.0-or-later; see LICENSE.
