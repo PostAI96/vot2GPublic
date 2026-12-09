@@ -1,0 +1,82 @@
+name: Create zip files
+on:
+  push:
+    branches:
+      - 313
+      - 421
+      - BSI-Legacy
+      - vot2g-piezo
+  workflow_dispatch:
+
+concurrency:
+  group: release-${{ github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  create-zip-files:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+
+      - name: Create name version env
+        run: |
+          export TZ=UTC
+          ts=$(git log -1 --format=%ct)
+          yy=$(date -d "@$ts" +%y)
+          mm=$(date -d "@$ts" +%m)
+          month_start=$(date -d "20$yy-$mm-01 00:00:00" +%s)
+          count=$(git rev-list --count HEAD --since="$month_start")
+          version_current="v$yy.$mm.$(printf "%02d" "$count")"
+          branch="${GITHUB_REF_NAME}"
+          if [[ "$branch" == "main" ]]; then
+            tag="latest"
+            title="Latest-$version_current"
+            zip_file="vot2g_${version_current}.zip"
+            notes="Source snapshot of vot2g ($version_current). Clone this repository and run ./setup.sh as described in the README."
+          else
+            tag="latest-$branch"
+            title="Latest-$branch-$version_current"
+            if [[ "$branch" == vot2g-* ]]; then
+              zip_file="${branch}_${version_current}.zip"
+            else
+              zip_file="vot2g-${branch}_${version_current}.zip"
+            fi
+            if [[ -f scripts/armv6_421/bootstrap_421.sh ]]; then
+              notes="Source snapshot of vot2g branch $branch ($version_current). Run scripts/armv6_421/bootstrap_421.sh as described in the README."
+            else
+              notes="Source snapshot of vot2g branch $branch ($version_current). Run ./bootstrap.sh as described in the README."
+            fi
+          fi
+          echo "VERSION_CURRENT=$version_current" >> "$GITHUB_ENV"
+          echo "RELEASE_TAG=$tag" >> "$GITHUB_ENV"
+          echo "RELEASE_TITLE=$title" >> "$GITHUB_ENV"
+          echo "ZIP_FILE=$zip_file" >> "$GITHUB_ENV"
+          echo "RELEASE_NOTES=$notes" >> "$GITHUB_ENV"
+
+      - name: Create source snapshot zip
+        run: git archive --format=zip --prefix=vot2g/ -o "$ZIP_FILE" HEAD
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if ! gh release view "$RELEASE_TAG" -R "${{ github.repository }}" >/dev/null 2>&1; then
+            gh release create "$RELEASE_TAG" "$ZIP_FILE"               --title "$RELEASE_TITLE"               --target "${{ github.sha }}"               --notes "$RELEASE_NOTES"               -R "${{ github.repository }}"
+          else
+            assets=$(gh release view "$RELEASE_TAG" -R "${{ github.repository }}" --json assets -q '.assets[].name' || true)
+            if [[ -n "$assets" ]]; then
+              while IFS= read -r asset; do
+                [[ -n "$asset" ]] || continue
+                echo "Deleting asset: $asset"
+                gh release delete-asset "$RELEASE_TAG" "$asset" -R "${{ github.repository }}" -y
+              done <<< "$assets"
+            fi
+
+            gh release upload "$RELEASE_TAG" "$ZIP_FILE"               --clobber -R "${{ github.repository }}"
+
+            gh release edit "$RELEASE_TAG"               --title "$RELEASE_TITLE"               --target "${{ github.sha }}"               --notes "$RELEASE_NOTES"               -R "${{ github.repository }}"
+          fi
