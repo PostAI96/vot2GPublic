@@ -16,8 +16,10 @@
 #                          OS 3.2 enhancements (Touch Typing and the secure character sound), which
 #                          downloads the iPad's iPhone OS 3.2 IPSW to build them
 #   --direct-touch-typing yes|no   3.1.3 builds: every key types as soon as you lift your finger (default no)
-#   --braille-screen-input yes|no  3.1.3 builds: typing braille on the screen (default no). Yes builds
-#                          from the BSI-Legacy branch (313 plus Braille Screen Input) in worktrees/BSI-Legacy
+#   --braille-screen-input yes|no  3.1.3 builds: typing braille on the screen (default no). Builds from
+#                          vot2g-piezo for the iPod touch 1st generation, or BSI-Legacy otherwise
+#   --piezo-earcons yes|no         iPod touch 1st generation on 3.1.3: play VoiceOver earcons through
+#                          the internal piezo buzzer (default no), built from vot2g-piezo
 #   --firmwarePath FILE    use this IPSW instead of downloading it; give it once per file. Each file
 #                          is recognised by its SHA-1, so any of the IPSWs the build needs can be given
 #   --install WHAT         after the build: on-top (keeps apps and data; backs up what it replaces),
@@ -32,9 +34,9 @@
 #   -h, --help
 #
 # Every optional addition defaults to no: a run that takes every default builds VoiceOver as it was.
-# Each build branch gets its own worktree (worktrees/313, worktrees/421, worktrees/BSI-Legacy), and the
-# IPSWs are kept once for all of them in firmware/ in this clone, so several devices can be set up from
-# one clone, one after the other.
+# Each build branch gets its own worktree (worktrees/313, worktrees/421, worktrees/BSI-Legacy,
+# worktrees/vot2g-piezo), and the IPSWs are kept once for all of them in firmware/ in this clone, so
+# several devices can be set up from one clone, one after the other.
 #
 # For tests: VOT2G_FAKE_DEVICE=<folder with ideviceinfo.txt and/or irecovery.txt> replaces device
 # detection, VOT2G_FAKE_SSH=yes|no replaces the SSH check (setup/test_setup.sh uses both).
@@ -44,7 +46,7 @@ SETUP_HOME="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=setup/lib.sh
 source "$SETUP_HOME/setup/lib.sh"
 
-DEVICE=""; OS=""; VOICEOVER=""; DTT=""; BSI=""; INSTALL=""; NO_DETECT=0; PORT="${VOT2G_PHONE_PORT:-2222}"
+DEVICE=""; OS=""; VOICEOVER=""; DTT=""; BSI=""; PIEZO=""; INSTALL=""; NO_DETECT=0; PORT="${VOT2G_PHONE_PORT:-2222}"
 WORKTREES=""; SETUP_LIK_DIR=""; FW_PATHS=(); PASS=()
 while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -53,6 +55,7 @@ while [[ $# -gt 0 ]]; do
         --voiceover) VOICEOVER="${2:-}"; shift 2 ;;
         --direct-touch-typing) DTT="${2:-}"; shift 2 ;;
         --braille-screen-input) BSI="${2:-}"; shift 2 ;;
+        --piezo-earcons) PIEZO="${2:-}"; shift 2 ;;
         --firmwarePath|--firmware-path) FW_PATHS+=("${2:-}"); shift 2 ;;
         --install) INSTALL="${2:-}"; shift 2 ;;
         --yes|-y) SETUP_ASSUME_YES=1; shift ;;
@@ -71,6 +74,7 @@ case "$OS" in ""|3.1.3|4.2.1) ;; *) die "--os takes 3.1.3 or 4.2.1, not $OS" ;; 
 case "$VOICEOVER" in ""|3.1.3|3.2) ;; *) die "--voiceover takes 3.1.3 or 3.2" ;; esac
 case "$DTT" in ""|yes|no) ;; *) die "--direct-touch-typing takes yes or no" ;; esac
 case "$BSI" in ""|yes|no) ;; *) die "--braille-screen-input takes yes or no" ;; esac
+case "$PIEZO" in ""|yes|no) ;; *) die "--piezo-earcons takes yes or no" ;; esac
 case "$INSTALL" in ""|on-top|jailbreak|restore|none) ;; *) die "--install takes on-top, jailbreak, restore or none" ;; esac
 [[ $PORT =~ ^[0-9]+$ ]] || die "--port takes a number"
 if [[ -n $DEVICE && -n $OS ]] && ! dev_supports_os "$DEVICE" "$OS"; then
@@ -175,6 +179,7 @@ BUILD_DEV="$DEVICE"
 if [[ $OS == 3.1.3 ]]; then
     BUILD_DEV="$(build_device_313 "$DEVICE")"
     [[ $BUILD_DEV != "$DEVICE" ]] && say "On 3.1.3 the $(dev_name "$DEVICE") uses the $(dev_name "$BUILD_DEV") build, which works on it unchanged."
+    [[ $DEVICE == iPod1,1 ]] && BRANCH="$(piezo_branch)"
 fi
 
 # ---------------------------------------------------------------- the branch, and what it offers
@@ -200,24 +205,30 @@ use_branch() { # <branch>: build from it, in worktrees/<branch>, with the option
     BOOT_TEXT="$(branch_file "$BRANCH" "$BOOT_PATH")"
     CAP_KNOWN=1; [[ -n $BOOT_TEXT ]] || CAP_KNOWN=0
     if (( CAP_KNOWN )); then
-        CAP_DEVICE=0; CAP_TT=0; CAP_SC=0; CAP_DTT=0; CAP_BSI=0; CAP_TARGET_IPSW=0; CAP_IPSW_DIR=0
+        CAP_DEVICE=0; CAP_TT=0; CAP_SC=0; CAP_DTT=0; CAP_BSI=0; CAP_PIEZO=0; CAP_TARGET_IPSW=0; CAP_IPSW_DIR=0
         has_flag "$BOOT_TEXT" --device && CAP_DEVICE=1
         has_flag "$BOOT_TEXT" --touch-typing && CAP_TT=1
         has_flag "$BOOT_TEXT" --secure-character && CAP_SC=1
         has_flag "$BOOT_TEXT" --direct-touch-typing && CAP_DTT=1
         has_flag "$BOOT_TEXT" --braille-screen-input && CAP_BSI=1
+        has_flag "$BOOT_TEXT" --piezo-earcons && CAP_PIEZO=1
         has_flag "$BOOT_TEXT" --ipsw-target && CAP_TARGET_IPSW=1
         has_flag "$BOOT_TEXT" --ipsw-dir && CAP_IPSW_DIR=1
     elif [[ $OS == 3.1.3 ]]; then
         # Nothing to read (dry run on a clone without the branch): assume what 3.1.3 builds offer.
-        CAP_DEVICE=1; CAP_TT=1; CAP_SC=1; CAP_DTT=1; CAP_BSI=0; CAP_TARGET_IPSW=1; CAP_IPSW_DIR=1
-        say "Setup cannot read branch $BRANCH here, so it assumes the 3.1.3 options Touch Typing, the secure character sound and Direct Touch Typing."
+        CAP_DEVICE=1; CAP_TT=1; CAP_SC=1; CAP_DTT=1; CAP_BSI=0; CAP_PIEZO=0; CAP_TARGET_IPSW=1; CAP_IPSW_DIR=1
+        if [[ $BRANCH == "$(piezo_branch)" ]]; then
+            CAP_BSI=1; CAP_PIEZO=1
+            say "Setup cannot read branch $BRANCH here, so it assumes Touch Typing, the secure character sound, Direct Touch Typing, Piezo Earcons and Braille Screen Input."
+        else
+            say "Setup cannot read branch $BRANCH here, so it assumes the 3.1.3 options Touch Typing, the secure character sound and Direct Touch Typing."
+        fi
     else
-        CAP_DEVICE=1; CAP_TT=0; CAP_SC=0; CAP_DTT=0; CAP_BSI=0; CAP_TARGET_IPSW=0; CAP_IPSW_DIR=1
+        CAP_DEVICE=1; CAP_TT=0; CAP_SC=0; CAP_DTT=0; CAP_BSI=0; CAP_PIEZO=0; CAP_TARGET_IPSW=0; CAP_IPSW_DIR=1
     fi
     return 0
 }
-use_branch "$(os_branch "$OS")"
+use_branch "$BRANCH"
 if [[ -z $BRANCH_REF && ! -f $WT/.git ]]; then
     [[ $SETUP_DRY_RUN == 1 ]] || die "this clone has no branch $BRANCH, which builds iOS $OS. Run git fetch origin, or clone VOT2G again, then run setup again."
     say "This clone has no branch $BRANCH yet; in a real run setup fetches it."
@@ -230,7 +241,7 @@ if [[ $BUILD_DEV != iPhone1,1 && $CAP_DEVICE == 0 ]]; then
 fi
 
 # ---------------------------------------------------------------- 3. features
-TT=no; SC=no; BSI_OFFERED=0
+TT=no; SC=no; PIEZO_OFFERED=0; BSI_OFFERED=0
 if [[ $OS == 3.1.3 ]]; then
     if (( CAP_TT )); then
         enh="the iPhone OS 3.2 enhancements, Touch Typing and the secure character sound, which downloads the iPad's iPhone OS 3.2 IPSW (about 457 MiB) to build them"
@@ -248,6 +259,16 @@ if [[ $OS == 3.1.3 ]]; then
             if ask_yn "Add Direct Touch Typing, where a key types as soon as you lift your finger from it?" no; then DTT=yes; else DTT=no; fi
         fi
     elif [[ $DTT == yes ]]; then die "branch $BRANCH has no Direct Touch Typing"; fi
+    if [[ $DEVICE == iPod1,1 ]]; then
+        if (( CAP_PIEZO )); then
+            PIEZO_OFFERED=1
+            if [[ -z $PIEZO ]]; then
+                if ask_yn "Add Piezo Earcons, to play VoiceOver sounds on the iPod touch 1st generation's internal piezo buzzer?" no; then PIEZO=yes; else PIEZO=no; fi
+            fi
+        elif [[ $PIEZO == yes ]]; then die "branch $BRANCH has no Piezo Earcons"; fi
+    elif [[ $PIEZO == yes ]]; then
+        die "Piezo Earcons apply to the iPod touch 1st generation only"
+    fi
     # Braille Screen Input: on this branch if it has it, else on the BSI-Legacy branch (this branch
     # plus Braille Screen Input), whose worktree is then used instead.
     BSI_BRANCH="$(bsi_branch)"; BSI_OFFERED=0; BSI_ELSEWHERE=0
@@ -267,15 +288,17 @@ if [[ $OS == 3.1.3 ]]; then
             [[ $TT == no ]] || (( CAP_TT )) || die "branch $BRANCH has no Touch Typing, so it cannot build what you chose; run setup again and leave out Braille Screen Input or the 3.2 enhancements"
             [[ $SC == no ]] || (( CAP_SC )) || die "branch $BRANCH has no secure character sound, so it cannot build what you chose; run setup again and leave out Braille Screen Input or the 3.2 enhancements"
             [[ $DTT != yes ]] || (( CAP_DTT )) || die "branch $BRANCH has no Direct Touch Typing, so it cannot build what you chose; run setup again and leave out Braille Screen Input or Direct Touch Typing"
+            [[ $PIEZO != yes ]] || (( CAP_PIEZO )) || die "branch $BRANCH has no Piezo Earcons, so it cannot build what you chose; run setup again and leave out Braille Screen Input or Piezo Earcons"
             [[ $BUILD_DEV == iPhone1,1 ]] || (( CAP_DEVICE )) || die "branch $BRANCH builds for the iPhone 2G only so far, so it cannot build for the $(dev_name "$DEVICE") yet; branch $MAIN_BRANCH can, without Braille Screen Input"
         fi
     elif [[ $BSI == yes ]]; then die "branch $BRANCH has no Braille Screen Input, and this clone has no branch $BSI_BRANCH with it"; fi
 else
-    [[ -z $VOICEOVER && -z $DTT && -z $BSI ]] || die "the 4.2.1 build has no optional features yet; --voiceover, --direct-touch-typing and --braille-screen-input apply to 3.1.3 builds"
+    [[ -z $VOICEOVER && -z $DTT && -z $BSI && -z $PIEZO ]] || die "the 4.2.1 build has no optional features yet; --voiceover, --direct-touch-typing, --braille-screen-input and --piezo-earcons apply to 3.1.3 builds"
     say "The 4.2.1 build has no optional features yet, so there are no feature questions."
 fi
 [[ -z $VOICEOVER ]] && VOICEOVER=3.1.3
 [[ -z $DTT ]] && DTT=no
+[[ -z $PIEZO ]] && PIEZO=no
 [[ -z $BSI ]] && BSI=no
 
 # ---------------------------------------------------------------- 4. firmware
@@ -326,6 +349,7 @@ SUMMARY="$(dev_name "$DEVICE"), iOS $OS, branch $BRANCH"
 if [[ $OS == 3.1.3 ]]; then
     if [[ $VOICEOVER == 3.2 ]]; then SUMMARY+=", VoiceOver with the 3.2 enhancements"; else SUMMARY+=", VoiceOver as in 3.1.3"; fi
     (( CAP_DTT )) && SUMMARY+=", Direct Touch Typing $DTT"
+    (( PIEZO_OFFERED )) && SUMMARY+=", Piezo Earcons $PIEZO"
     (( BSI_OFFERED )) && SUMMARY+=", Braille Screen Input $BSI"
 fi
 SUMMARY+=", $FW_SENTENCE"
@@ -370,6 +394,7 @@ if [[ $OS == 3.1.3 ]]; then
     (( CAP_TT )) && BOOT_ARGS+=(--touch-typing "$TT")
     (( CAP_SC )) && BOOT_ARGS+=(--secure-character "$SC")
     (( CAP_DTT )) && BOOT_ARGS+=(--direct-touch-typing "$DTT")
+    (( CAP_PIEZO )) && [[ $DEVICE == iPod1,1 ]] && BOOT_ARGS+=(--piezo-earcons "$PIEZO")
     (( CAP_BSI )) && BOOT_ARGS+=(--braille-screen-input "$BSI")
 fi
 BOOT_ARGS+=(${BOOT_FW[@]+"${BOOT_FW[@]}"})
@@ -420,7 +445,9 @@ if [[ -n ${VOT2G_FAKE_DEVICE:-} || -f $SETUP_LIK_DIR/restore.sh ]] && [[ $INSTAL
 fi
 
 UNTESTED=""
-[[ $DEVICE != iPhone1,1 || $OS != 3.1.3 ]] && UNTESTED="Installing VOT2G on the $(dev_name "$DEVICE") on iOS $OS has not been tried on a real device yet."
+if [[ $OS != 3.1.3 ]] || [[ $DEVICE != iPhone1,1 && $DEVICE != iPod1,1 ]]; then
+    UNTESTED="Installing VOT2G on the $(dev_name "$DEVICE") on iOS $OS has not been tried on a real device yet."
+fi
 
 install_later() {
     say "To install it later, connect the device and run ./setup.sh --device $DEVICE --os $OS --install on-top, jailbreak or restore; the build is reused."

@@ -75,6 +75,8 @@ os_branch() {
 }
 # The branch with Braille Screen Input: 313 plus it, 3.1.3 only (VOT2G_BRANCH_BSI overrides the name).
 bsi_branch() { echo "${VOT2G_BRANCH_BSI:-BSI-Legacy}"; }
+# The branch for the 1st generation iPod touch with Piezo Earcons and Braille Screen Input (VOT2G_BRANCH_PIEZO overrides the name).
+piezo_branch() { echo "${VOT2G_BRANCH_PIEZO:-vot2g-piezo}"; }
 # On 3.1.3 the second-generation devices reuse the first generation's build (docs/ipod1g-313.md).
 build_device_313() {
     case "$1" in

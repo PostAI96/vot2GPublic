@@ -1,7 +1,8 @@
 # VOT2G setup: the main branch
 
-The public repository has four branches. `main` holds only the setup scripts. `313` builds VOT2G for
-iPhone OS 3.1.3, `421` for iOS 4.2.1, and `BSI-Legacy` is `313` plus Braille Screen Input. A user clones the repository, which lands on `main`, and runs
+The public repository has five branches. `main` holds only the setup scripts. `313` builds VOT2G for
+iPhone OS 3.1.3, `421` for iOS 4.2.1, `BSI-Legacy` is `313` plus Braille Screen Input, and `vot2g-piezo`
+is `313` plus Piezo Earcons and Braille Screen Input for the first generation iPod touch. A user clones the repository, which lands on `main`, and runs
 `./setup.sh`. Setup asks which device and iOS version to build for, checks the right branch out into its
 own git worktree, runs that branch's own bootstrap, and then offers to install the result. Nothing here
 has run against a device: everything was tested with `--dry-run`, a fake device layer and stub branches
@@ -19,15 +20,19 @@ has run against a device: everything was tested with `--dry-run`, a fake device 
    iOS Kit, an iPhone 2G, iPhone 3G or iPod touch 1st generation in recovery mode (model m68ap) cannot be
    told apart, so setup says so and shows the menu.
 2. Menu, when needed: the device, then for the iPhone 3G and iPod touch 2nd generation the iOS version
-   (default 4.2.1). The iPhone 2G and iPod touch 1st generation are 3.1.3 only. 3.1.3 means branch `313`,
-   4.2.1 branch `421`. On 3.1.3 the iPhone 3G takes the iPhone 2G build and the iPod touch 2G the iPod
-   touch 1G build (docs/ipod1g-313.md), which setup says.
+   (default 4.2.1). The iPhone 2G and iPod touch 1st generation are 3.1.3 only. 3.1.3 means branch
+   `vot2g-piezo` for the iPod touch 1st generation and `313` for the other devices, 4.2.1 branch `421`. On
+   3.1.3 the iPhone 3G takes the iPhone 2G build and the iPod touch 2G the iPod touch 1G build
+   (docs/ipod1g-313.md), which setup says.
 3. Features (the optional additions; every one defaults to no, so taking every default builds
    VoiceOver as it was). Setup reads the target branch's bootstrap (from its worktree, else with `git
    show` from the branch) and asks only about the options it has. 3.1.3: which VoiceOver (as in 3.1.3,
    the default, or with the 3.2 enhancements Touch Typing and the secure character sound, which the
    question says downloads the iPad's iPhone OS 3.2 IPSW, about 457 MiB, to build them), then Direct
-   Touch Typing yes or no, then Braille Screen Input yes or no. Braille Screen Input is on the
+   Touch Typing yes or no, for the iPod touch 1st generation Piezo Earcons yes or no (to play
+   VoiceOver sounds on its internal piezo buzzer), then Braille Screen Input yes or no. On `vot2g-piezo`
+   (used for the iPod touch 1st generation), both Piezo Earcons and Braille Screen Input are offered
+   directly on the same branch so they can be built together. On `313`, Braille Screen Input is on the
    `BSI-Legacy` branch (`313` plus Braille Screen Input): it is offered when that branch's bootstrap has
    `--braille-screen-input`, and a yes makes setup build from `BSI-Legacy` in `worktrees/BSI-Legacy`
    instead of `313`, after checking that it has every option already chosen. (A `313` branch whose own
@@ -42,7 +47,7 @@ has run against a device: everything was tested with `--dry-run`, a fake device 
 5. One read-back, for example "iPod touch 2nd generation, iOS 4.2.1, branch 421, firmware downloaded
    automatically. Continue?" No stops with nothing changed.
 6. Worktree. The branch is checked out with `git worktree add` into `worktrees/<branch>` inside the
-   clone (`worktrees/313`, `worktrees/421`, `worktrees/BSI-Legacy`), reused and fast-forwarded if it is
+   clone (`worktrees/313`, `worktrees/421`, `worktrees/BSI-Legacy`, `worktrees/vot2g-piezo`), reused and fast-forwarded if it is
    already there. The main checkout stays on `main`; `worktrees/`, `firmware/` and `Legacy-iOS-Kit/` are
    added to `.git/info/exclude` so it stays clean. A local branch is used if it exists, else one
    tracking `origin/<branch>` is created. Because each branch has its own worktree and all of them share
@@ -53,7 +58,8 @@ has run against a device: everything was tested with `--dry-run`, a fake device 
 7. Build. The branch's own bootstrap runs with every answer as an option, so it asks nothing again:
    `313`: `bootstrap.sh --lik-dir <shared Legacy-iOS-Kit> --device <model> --touch-typing yes|no
    --secure-character yes|no --direct-touch-typing yes|no [--ipsw-3gs --ipsw-2g --ipsw-ipad --ipsw-target
-   FILE] --ipsw-dir <clone>/firmware [--yes]` (`BSI-Legacy` the same plus `--braille-screen-input yes`).
+   FILE] --ipsw-dir <clone>/firmware [--yes]` (`BSI-Legacy` the same plus `--braille-screen-input yes`;
+   `vot2g-piezo` the same plus `--piezo-earcons yes|no --braille-screen-input yes|no`).
    `421`: `scripts/armv6_421/bootstrap_421.sh --lik-dir <dir> --device <model> [--ipsw FILE ...]
    --ipsw-dir <clone>/firmware [--yes]`. The 4.2.1 build needs macOS for now (its firmware step copies
    the device's system volume from an `hdiutil` mount). Options a branch does not have are not
@@ -93,9 +99,12 @@ has run against a device: everything was tested with `--dry-run`, a fake device 
   enhancements, Touch Typing and the secure character sound, which downloads the iPad's iPhone OS 3.2
   IPSW (about 457 MiB) to build them." (Return is 1)
 - "Add Direct Touch Typing, where a key types as soon as you lift your finger from it?" (Return is no)
-- "Add Braille Screen Input, for typing braille on the screen?" (3.1.3, when the `BSI-Legacy` branch is
-  there; Return is no. After yes: "Braille Screen Input is built from branch BSI-Legacy, which is branch
-  313 plus Braille Screen Input, so setup builds from that branch, in <clone>/worktrees/BSI-Legacy.")
+- "Add Piezo Earcons, to play VoiceOver sounds on the iPod touch 1st generation's internal piezo buzzer?"
+  (iPod touch 1st generation only; Return is no)
+- "Add Braille Screen Input, for typing braille on the screen?" (3.1.3, when the branch or `BSI-Legacy`
+  has it; Return is no. When `BSI-Legacy` is used after yes: "Braille Screen Input is built from branch
+  BSI-Legacy, which is branch 313 plus Braille Screen Input, so setup builds from that branch, in
+  <clone>/worktrees/BSI-Legacy."; on `vot2g-piezo` it builds directly in `<clone>/worktrees/vot2g-piezo`.)
 - The read-back: "<device>, iOS <version>, branch <branch>, <features>, <firmware>. Continue?" (Return is yes)
 - "How should VOT2G be installed?" with the choices above (Return is "not now")
 - "Install VOT2G on top on the <device>, keeping apps and data, after backing up every file it replaces?"
@@ -109,15 +118,16 @@ up to five times. When input ends, a question with a default takes it and one wi
 ## Every option
 
 - `--device iPhone1,1|iPhone1,2|iPod1,1|iPod2,1`, `--os 3.1.3|4.2.1`
-- `--voiceover 3.1.3|3.2`, `--direct-touch-typing yes|no`, `--braille-screen-input yes|no` (3.1.3 only;
+- `--voiceover 3.1.3|3.2`, `--direct-touch-typing yes|no`, `--piezo-earcons yes|no` (iPod touch 1st
+  generation on 3.1.3 only), `--braille-screen-input yes|no` (3.1.3 only;
   all default to no; an option no branch has stops setup rather than being ignored; `--braille-screen-input
-  yes` builds from `BSI-Legacy`)
+  yes` builds from `vot2g-piezo` for `iPod1,1` or `BSI-Legacy` otherwise)
 - `--firmwarePath FILE` (repeatable; `--firmware-path` also works)
 - `--install on-top|jailbreak|restore|none` (refused if the device's state does not allow it)
 - `--yes` (defaults for every question except the erase question), `--dry-run` (prints every action:
   git, the bootstrap command, the install commands; it does read the device and the branch)
 - `--no-detect`, `--worktrees DIR`, `--lik-dir DIR`, `--port N`, `-h`/`--help`
-- Environment: `VOT2G_BRANCH_313`, `VOT2G_BRANCH_421` and `VOT2G_BRANCH_BSI` (other branch names; the private repository and
+- Environment: `VOT2G_BRANCH_313`, `VOT2G_BRANCH_421`, `VOT2G_BRANCH_BSI` and `VOT2G_BRANCH_PIEZO` (other branch names; the private repository and
   the tests use them), `VOT2G_SSH_PASSWORD`, `VOT2G_PHONE_PORT`; for tests `VOT2G_FAKE_DEVICE`,
   `VOT2G_FAKE_SSH`, `VOT2G_TEST_NO_HARDWARE`, `VOT2G_RECHECK_SLEEP`.
 
@@ -125,7 +135,7 @@ Setup is written for bash 3.2 (macOS's own) and uses no colours or full-screen m
 
 ## What the build branches gained for setup
 
-These changes are on the `313`, `421` and `BSI-Legacy` branches; setup needs them to build and install
+These changes are on the `313`, `421`, `BSI-Legacy` and `vot2g-piezo` branches; setup needs them to build and install
 anything but the iPhone 2G. Without them setup still works, within limits: with the public `313` as it
 was before (commit 8fce6c4) it builds
 for the iPhone 2G and the iPhone 3G on 3.1.3, asks only Touch Typing and Direct Touch Typing, and stops
@@ -177,12 +187,16 @@ way to make the 4.2.1 build's inputs.
   `bootstrap_421.sh`, `firmware_421.sh` and `decompile_421.py`.
 - `BSI-Legacy`: everything in `313`, plus Braille Screen Input (`bsi/`, `docs/bsi-design.md`, the `vot`
   sources and `bootstrap.sh --braille-screen-input`). 3.1.3 only.
+- `vot2g-piezo`: everything in `313`, plus Piezo Earcons (`docs/piezo-earcons.md`, `--piezo-earcons`)
+  and Braille Screen Input (`--braille-screen-input`) so the first generation iPod touch can build with
+  both. 3.1.3 only.
 
 Each is made from a branch of the private repository by `scripts/vot2g/make_public_export.sh`.
 
 ## What is tested
 
-- `setup/test_setup.sh` builds a throw-away origin with `main`, `313`, `421` and `BSI-Legacy` (stub
+- `setup/test_setup.sh` builds a throw-away origin with `main`, `313`, `421`, `BSI-Legacy` and
+  `vot2g-piezo` (stub
   bootstraps and install scripts that record how they are called) plus `313old` and `421old` as the
   public branches were before setup, `BSIold` (Braille Screen Input without `--device`), and a stub
   Legacy iOS Kit. It drives setup through every path with answers on
@@ -215,9 +229,9 @@ Each is made from a branch of the private repository by `scripts/vot2g/make_publ
 ## What is not tested
 
 - Anything on a device: detection with real `ideviceinfo`/`irecovery`, the SSH check through `iproxy`,
-  the live install, Legacy iOS Kit's jailbreak and every restore. Only the iPhone 2G on 3.1.3 has been
-  restored or installed on hardware before this work; the other seven device and version combinations
-  have never been installed.
+  the live install, Legacy iOS Kit's jailbreak and every restore. Only the iPhone 2G and first generation
+  iPod touch (including Piezo Earcons) on 3.1.3 have been installed on hardware; the other six device
+  and version combinations have never been installed.
 - Linux (detection there may need Legacy iOS Kit's own usbmuxd), and bash 4 or 5.
 - Full non-dry runs of the bootstraps with `--device` other than the iPhone 2G, and of `bootstrap_421.sh`
   (download, decompile about 17 minutes, build about 5, verify); the decompile, build and checks were

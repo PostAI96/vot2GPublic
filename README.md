@@ -20,8 +20,9 @@ the model and iOS version and asks whether to build for it; otherwise it asks wh
 iPhone 3G and iPod touch 2nd generation whether you want iOS 3.1.3 or 4.2.1. Then it offers the
 optional additions, each of which defaults to no, so pressing Return throughout builds VoiceOver as it
 was: for iPhone OS 3.1.3, the iPhone OS 3.2 enhancements (Touch Typing and the secure character sound,
-which downloads the iPad's iPhone OS 3.2 firmware to build them), Direct Touch Typing, and Braille
-Screen Input. It reads everything back once, downloads Apple's firmware, builds, and offers to
+which downloads the iPad's iPhone OS 3.2 firmware to build them), Direct Touch Typing, Piezo Earcons (for
+the first generation iPod touch), and Braille Screen Input. It reads everything back once, downloads
+Apple's firmware, builds, and offers to
 install: on top of a jailbroken device (keeping your apps and data), after jailbreaking it with Legacy
 iOS Kit, or by a clean restore, which erases the device and is never done without you typing yes.
 
@@ -44,11 +45,12 @@ macOS's own disk tools.
 - `421`: VOT2G for iOS 4.2.1 on the iPhone 3G and iPod touch 2nd generation.
 - `BSI-Legacy`: the `313` branch plus Braille Screen Input. Setup uses it when you answer yes to
   Braille Screen Input.
-- `vot2g-piezo`: the `313` branch plus optional Piezo Earcons for the first generation iPod touch
-  (`--device iPod1,1 --piezo-earcons yes`), tested and working on hardware.
+- `vot2g-piezo`: the `313` branch plus optional Piezo Earcons (`--piezo-earcons yes`, tested and
+  working on hardware) and Braille Screen Input (`--braille-screen-input yes`) for the first generation
+  iPod touch. Setup uses it automatically when building for the first generation iPod touch (`iPod1,1`).
 
 Setup checks the branch it needs out into its own folder inside this clone (`worktrees/313`,
-`worktrees/421` or `worktrees/BSI-Legacy`), so you never switch branches yourself, and keeps the
+`worktrees/421`, `worktrees/BSI-Legacy` or `worktrees/vot2g-piezo`), so you never switch branches yourself, and keeps the
 downloaded firmware once for all of them in `firmware/`. To set up a second device, run `./setup.sh`
 again from the same folder: each branch keeps its own build, and the firmware is not downloaded twice.
 To install a device later, run `./setup.sh` again for that device: it runs its branch's build again

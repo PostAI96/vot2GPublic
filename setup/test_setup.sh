@@ -6,7 +6,7 @@
 #
 # It builds a throw-away VOT2G "origin" in a temporary folder: a main branch with this setup.sh, and
 # build branches whose bootstrap, live_install.sh and run_restore.sh are stubs that only record how
-# they were called (313, 421 and BSI-Legacy as they are meant to be, 313old and 421old as the public
+# they were called (313, 421, BSI-Legacy and vot2g-piezo as they are meant to be, 313old and 421old as the public
 # branches were before setup existed, BSIold a Braille Screen Input branch without --device). Legacy iOS Kit is a stub too. Device detection always comes from
 # setup/fixtures (VOT2G_FAKE_DEVICE) and the SSH check from VOT2G_FAKE_SSH; VOT2G_TEST_NO_HARDWARE=1
 # makes setup refuse to touch real tools if either is ever missing. Nothing outside the temporary
@@ -89,6 +89,11 @@ make_origin() {
         --ipsw-3gs --ipsw-2g --ipsw-ipad --ipsw-target --ipsw-dir
     stub_scripts "$w" 1
     git -C "$w" add -A && git -C "$w" commit -qm BSI-Legacy
+    git -C "$w" checkout -q --orphan vot2g-piezo && git -C "$w" rm -rqf .
+    stub_boot "$w/bootstrap.sh" --lik-dir --device --touch-typing --secure-character --direct-touch-typing --piezo-earcons --braille-screen-input \
+        --ipsw-3gs --ipsw-2g --ipsw-ipad --ipsw-target --ipsw-dir
+    stub_scripts "$w" 1
+    git -C "$w" add -A && git -C "$w" commit -qm vot2g-piezo
     git -C "$w" checkout -q --orphan BSIold && git -C "$w" rm -rqf .
     stub_boot "$w/bootstrap.sh" --lik-dir --touch-typing --secure-character --direct-touch-typing --braille-screen-input \
         --ipsw-3gs --ipsw-2g --ipsw-ipad
@@ -197,10 +202,12 @@ has "--device iPhone1,2 --touch-typing yes --secure-character yes --direct-touch
 end
 
 begin "no device, iPod touch 1G (mirror firmware)"
-setup_run none no '3\n\nyes\n\n\n' --dry-run
+setup_run none no '3\n\nyes\n\n\n\n' --dry-run
 rc 0; has "The iPod touch 1st generation gets iPhone OS 3.1.3"
 has "Apple no longer offers the iPod touch 3.1.3 firmware"
-has "--device iPod1,1"; has "Direct Touch Typing yes"
+has "iPod touch 1st generation, iOS 3.1.3, branch vot2g-piezo"
+has "--device iPod1,1"; has "Direct Touch Typing yes"; has "Piezo Earcons no"; has "Braille Screen Input no"
+has "--piezo-earcons no --braille-screen-input no"
 end
 
 begin "no device, iPod touch 2G on 4.2.1"
@@ -226,11 +233,16 @@ end
 # ---------------------------------------------------------------- detection
 for fx in normal-iPhone1,1-3.1.3 normal-iPhone1,2-3.1.3 normal-iPhone1,2-4.2.1 normal-iPod1,1-3.1.3 normal-iPod2,1-3.1.3 normal-iPod2,1-4.2.1; do
     dev="$(cut -d- -f2 <<< "$fx")"; os="$(cut -d- -f3 <<< "$fx")"
+    ans='yes\n\n\n\n\n3\n'; exp_branch=421
+    if [[ $os == 3.1.3 ]]; then
+        exp_branch=313
+        if [[ $dev == iPod1,1 ]]; then ans='yes\n\n\n\n\n\n3\n'; exp_branch=vot2g-piezo; fi
+    fi
     begin "detected $dev on $os, yes"
-    setup_run "$fx" yes 'yes\n\n\n\n\n3\n' --dry-run
+    setup_run "$fx" yes "$ans" --dry-run
     rc 0; has "on iOS $os, connected over USB."; has "Build VOT2G for this"; has "You answered yes."
     hasnt "Which device?"; hasnt "Which iOS version"
-    has ", iOS $os, branch $([[ $os == 3.1.3 ]] && echo 313 || echo 421)"
+    has ", iOS $os, branch $exp_branch"
     has "--device $dev"
     has "answers over SSH."; has "How should VOT2G be installed? 1, install on top"
     end
@@ -297,15 +309,16 @@ end
 begin "DFU iPod touch 2G, 4.2.1 restore from flags"
 setup_run dfu-iPod2,1 no '\nyes\n' --dry-run --device iPod2,1 --os 4.2.1 --install restore
 rc 0; hasnt "Found"; has "erases everything on the iPod touch 2nd generation and puts iOS 4.2.1"; has "listed as the latest iOS"
+has "Installing VOT2G on the iPod touch 2nd generation on iOS 4.2.1 has not been tried on a real device yet."
 has "run_restore.sh"
 end
 
 begin "normal mode without SSH: jailbreak then install on top"
-setup_run normal-iPod1,1-3.1.3 no 'yes\n\n\n\n\n1\n\n' --dry-run
+setup_run normal-iPod1,1-3.1.3 no 'yes\n\n\n\n\n\n1\n\n' --dry-run
 rc 0; has "does not answer over SSH"; has "1, jailbreak it with Legacy iOS Kit, which keeps your apps and data, then install on top. 2, clean restore"
 has "Choose Jailbreak Device"; has "[dry-run] in $T/lik: ./restore.sh --old-menu"
-has "Installing VOT2G on the iPod touch 1st generation on iOS 3.1.3 has not been tried on a real device yet."
-has "live_install.sh --tar $CLONE/worktrees/313/build/ipsw/vot2g.tar --device iPod1,1 --os 3.1.3 --port 2222 --respring"
+hasnt "has not been tried on a real device yet."
+has "live_install.sh --tar $CLONE/worktrees/vot2g-piezo/build/ipsw/vot2g.tar --device iPod1,1 --os 3.1.3 --port 2222 --respring"
 end
 
 begin "iPhone 3G on 4.2.1 without SSH: no jailbreak offered"
@@ -343,7 +356,7 @@ setup_run none no '' --dry-run --yes --device iPhone1,1 --install restore
 rc 1; has "needs the iPhone 2G connected over USB"
 end
 
-for bad in "--device iPhone2,1" "--os 4.1" "--device iPhone1,1 --os 4.2.1" "--device iPod1,1 --os 4.2.1" "--voiceover 4" "--install wipe" "--direct-touch-typing maybe"; do
+for bad in "--device iPhone2,1" "--os 4.1" "--device iPhone1,1 --os 4.2.1" "--device iPod1,1 --os 4.2.1" "--voiceover 4" "--install wipe" "--direct-touch-typing maybe" "--piezo-earcons maybe"; do
     begin "bad option: $bad"
     # shellcheck disable=SC2086
     setup_run none no '' --dry-run $bad
@@ -364,7 +377,7 @@ hasnt "Braille Screen Input"; has "bootstrap.sh --lik-dir $T/lik --touch-typing 
 end
 
 begin "old 313 branch cannot build for the iPod touch"
-OUT="$(VOT2G_BRANCH_313=313old; export VOT2G_BRANCH_313; setup_run none no '3\n' --dry-run; echo "$OUT")"
+OUT="$(VOT2G_BRANCH_313=313old VOT2G_BRANCH_PIEZO=313old; export VOT2G_BRANCH_313 VOT2G_BRANCH_PIEZO; setup_run none no '3\n' --dry-run; echo "$OUT")"
 has "builds for the iPhone 2G only so far"
 end
 
@@ -384,8 +397,8 @@ end
 
 begin "every add-on defaults to no (--yes)"
 setup_run none no '' --dry-run --yes --device iPod1,1
-rc 0; has "iPod touch 1st generation, iOS 3.1.3, branch 313, VoiceOver as in 3.1.3, Direct Touch Typing no, Braille Screen Input no"
-has "--device iPod1,1 --touch-typing no --secure-character no --direct-touch-typing no --ipsw-dir $CLONE/firmware --yes"
+rc 0; has "iPod touch 1st generation, iOS 3.1.3, branch vot2g-piezo, VoiceOver as in 3.1.3, Direct Touch Typing no, Piezo Earcons no, Braille Screen Input no"
+has "--device iPod1,1 --touch-typing no --secure-character no --direct-touch-typing no --piezo-earcons no --braille-screen-input no --ipsw-dir $CLONE/firmware --yes"
 end
 
 begin "every add-on defaults to no (end of input)"
@@ -425,8 +438,36 @@ has "STOPPED: branch 313 has no Braille Screen Input, and this clone has no bran
 end
 
 begin "a Braille Screen Input branch without --device cannot build for the iPod touch"
-OUT="$(VOT2G_BRANCH_BSI=BSIold; export VOT2G_BRANCH_BSI; setup_run none no '' --dry-run --yes --device iPod1,1 --braille-screen-input yes; echo "$OUT"; echo "RC=$RC")"
-has "branch BSIold builds for the iPhone 2G only so far, so it cannot build for the iPod touch 1st generation yet; branch 313 can, without Braille Screen Input"
+OUT="$(VOT2G_BRANCH_BSI=BSIold; export VOT2G_BRANCH_BSI; setup_run none no '' --dry-run --yes --device iPod2,1 --os 3.1.3 --braille-screen-input yes; echo "$OUT"; echo "RC=$RC")"
+has "branch BSIold builds for the iPhone 2G only so far, so it cannot build for the iPod touch 2nd generation yet; branch 313 can, without Braille Screen Input"
+end
+
+begin "iPod touch 1G uses vot2g-piezo with Piezo Earcons and Braille Screen Input together"
+setup_run none no '3\n2\nyes\nyes\nyes\n\n' --dry-run
+rc 0; has "Add Piezo Earcons, to play VoiceOver sounds on the iPod touch 1st generation's internal piezo buzzer?"
+has "Add Braille Screen Input, for typing braille on the screen?"
+hasnt "Braille Screen Input is built from branch"
+has "iPod touch 1st generation, iOS 3.1.3, branch vot2g-piezo, VoiceOver with the 3.2 enhancements, Direct Touch Typing yes, Piezo Earcons yes, Braille Screen Input yes"
+has "[dry-run] git -C $CLONE worktree add --quiet --track -b vot2g-piezo $CLONE/worktrees/vot2g-piezo origin/vot2g-piezo"
+has "$CLONE/worktrees/vot2g-piezo/bootstrap.sh --lik-dir $T/lik --device iPod1,1 --touch-typing yes --secure-character yes --direct-touch-typing yes --piezo-earcons yes --braille-screen-input yes --ipsw-dir $CLONE/firmware"
+end
+
+begin "--piezo-earcons yes and --braille-screen-input yes from flags, iPod touch 1G"
+setup_run none no '' --dry-run --yes --device iPod1,1 --piezo-earcons yes --braille-screen-input yes
+rc 0; has "branch vot2g-piezo, VoiceOver as in 3.1.3, Direct Touch Typing no, Piezo Earcons yes, Braille Screen Input yes"
+has "--device iPod1,1 --touch-typing no --secure-character no --direct-touch-typing no --piezo-earcons yes --braille-screen-input yes --ipsw-dir $CLONE/firmware --yes"
+end
+
+begin "--piezo-earcons yes on another device is refused"
+setup_run none no '' --dry-run --device iPhone1,1 --piezo-earcons yes
+rc 1; has "Piezo Earcons apply to the iPod touch 1st generation only"
+setup_run none no '' --dry-run --device iPod2,1 --os 3.1.3 --piezo-earcons yes
+rc 1; has "Piezo Earcons apply to the iPod touch 1st generation only"
+end
+
+begin "--piezo-earcons yes on 4.2.1 is refused"
+setup_run none no '' --dry-run --device iPod2,1 --os 4.2.1 --piezo-earcons yes
+rc 1; has "the 4.2.1 build has no optional features yet"
 end
 
 # ---------------------------------------------------------------- --firmwarePath by name (dry run)
@@ -484,6 +525,15 @@ for b in 313 421 BSI-Legacy; do
 done
 [[ -z "$(git -C "$CLONE" status --porcelain)" ]] || fail "main checkout is not clean: $(git -C "$CLONE" status --porcelain)"
 [[ "$(git -C "$CLONE" rev-parse --abbrev-ref HEAD)" == main ]] || fail "main checkout left main"
+end
+
+begin "real run: iPod touch 1G builds in worktrees/vot2g-piezo with Piezo Earcons and BSI"
+setup_run none no '' --yes --device iPod1,1 --piezo-earcons yes --braille-screen-input yes
+rc 0; [[ -f $CLONE/worktrees/vot2g-piezo/.git ]] || fail "no worktree at worktrees/vot2g-piezo"
+called "$CLONE/worktrees/vot2g-piezo/bootstrap.sh"; called "--piezo-earcons yes --braille-screen-input yes --ipsw-dir $CLONE/firmware --yes"
+has "Setup finished: iPod touch 1st generation, iOS 3.1.3, built from branch vot2g-piezo in $CLONE/worktrees/vot2g-piezo."
+[[ -f $CLONE/worktrees/vot2g-piezo/build/ipsw/vot2g.tar ]] || fail "worktree vot2g-piezo lost its payload"
+[[ -z "$(git -C "$CLONE" status --porcelain)" ]] || fail "main checkout is not clean"
 end
 
 begin "real run: back to the first device, its worktree reused"
