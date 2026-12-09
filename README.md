@@ -2,7 +2,7 @@
 
 VOT2G brings VoiceOver, Apple's screen reader, to the iOS devices Apple never gave it to: the ones with an ARMv6 processor. Those are the original iPhone, the iPhone 3G, and the first and second generation iPod touch.
 
-**Today VOT2G supports one of them: the original iPhone (the iPhone 2G, model iPhone1,1) running iPhone OS 3.1.3.** The others are on the roadmap. They are planned, not working yet.
+**Today VOT2G is tested and working on two of them: the original iPhone (the iPhone 2G, model iPhone1,1) and the first generation iPod touch (model iPod1,1) running iPhone OS 3.1.3.** The others have builds ready for testing on hardware.
 
 Apple introduced VoiceOver on the iPhone 3GS in 2009 and never shipped it for the earlier devices. Their ARMv6 processors cannot run the 3GS's ARMv7 code. VOT2G rewrites VoiceOver's programs as ARMv6 code. It then adds Apple's own VoiceOver resources, in every language and with every voice, which it takes from your own copy of the 3GS firmware. The goal is simple: a blind person can pick up one of these devices and use it.
 
@@ -18,7 +18,7 @@ VOT2G is an independent project. It is not affiliated with, authorized by or end
 
 ## What you need
 
-- **An original iPhone (iPhone1,1)** on iPhone OS 3.1.3, or one you are willing to restore to 3.1.3. It is the only supported device today.
+- **An original iPhone (iPhone1,1) or a first generation iPod touch (iPod1,1)** on iPhone OS 3.1.3, or one you are willing to restore to 3.1.3 (the other ARMv6 models are also built with `--device`, untested on hardware so far).
 - **A Mac or a Linux computer** (x86_64 or arm64). On Windows, use a WSL Ubuntu and run everything inside it.
 - **Building works on both.** On a Mac it uses Apple's command line tools. On Linux and WSL, the bootstrap first builds cctools-port, the open-source port of Apple's linker and tools, which takes a few minutes the first time (see "Build from source only" below).
 - **About 6 GB of free disk space.**
@@ -26,14 +26,14 @@ VOT2G is an independent project. It is not affiliated with, authorized by or end
 
 ## Supported devices
 
-**Supported today:**
+**Supported and tested on hardware today:**
 
 - **The original iPhone (iPhone1,1) on iPhone OS 3.1.3, build 7E18.**
+- **The first generation iPod touch (iPod1,1) on iPhone OS 3.1.3, build 7E18** (`docs/ipod1g-313.md`), including the optional **Piezo Earcons** add-on (`--piezo-earcons yes`, `docs/piezo-earcons.md`), tested and working on hardware.
 
 **Built, never installed on a device yet** (`--device`, see "Options"; the payload builds, and the restore and live install accept these devices, but nobody has tried one on hardware):
 
 - **The iPhone 3G** (iPhone1,2) on 3.1.3. It takes the original iPhone's build.
-- **The first generation iPod touch** (iPod1,1) on 3.1.3 (`docs/ipod1g-313.md`).
 - **The second generation iPod touch** (iPod2,1) on 3.1.3. It takes the first generation's build.
 
 iOS 4.2.1 for the iPhone 3G and the second generation iPod touch is on the `421` branch.
@@ -83,6 +83,7 @@ Every step writes a log to `build/bootstrap/`.
 - `--touch-typing yes|no`: answer the Touch Typing question in advance.
 - `--direct-touch-typing yes|no`: answer the Direct Touch Typing question in advance (it needs no iPad firmware).
 - `--secure-character yes|no`: add SecureCharacter, the iPad's sound for typing into password fields (default no; it needs the iPad firmware, like Touch Typing).
+- `--piezo-earcons yes|no`: play every VoiceOver earcon on the first generation iPod touch's internal piezo buzzer as well as normal audio (default no; only with `--device iPod1,1`).
 - `--ipsw-ipad FILE`: for Touch Typing or SecureCharacter, use your own iPad IPSW (`iPad1,1_3.2_7B367_Restore.ipsw`, or `iPad1,1_3.2.2_7B500_Restore.ipsw`) instead of downloading it. Its SHA-1 is checked against Apple's.
 - `--measure`: also measure the free space on the system partition with a real merge (`scripts/vot2g/measure_partition.sh`).
 - `--decompile-jobs N`: how many Ghidra workers run at once (default 4).
@@ -187,6 +188,12 @@ The bootstrap adds it only with `--secure-character yes`. It then also:
 
 No Apple code, text or sound is in this repository. `scripts/vot2g/components/securecharacter.sh run` adds it to an existing build, keeping the typing modes `vot` has. On its own it adds 16,816 bytes to `vot`, most of that because the code crosses a 16 KiB boundary; with Touch Typing it adds 32 bytes. It adds 176 bytes to the bundle and the 24 KiB sound to the payload, which still fits the system partition limit. `docs/securecharacter-plan.md` has the evidence from the iPad's binaries, and what is still inferred. **Not yet tried on a phone.**
 
+## Piezo Earcons (iPod touch 1st generation, optional)
+
+On the first generation iPod touch (`iPod1,1`), VoiceOver sounds can also be played through the device's internal piezo buzzer so earcons are audible even without headphones or an external speaker. Normal audio earcons still play as before, and without the add-on `vot` is built unchanged.
+
+When built with `./bootstrap.sh --device iPod1,1 --piezo-earcons yes` (refused for any other device), `vot` is compiled with `VOT2G_PIEZO_EARCONS=1` and `scripts/vot2g/payload.py` packs `VoiceOverBuzzToneSequences.plist` into `VoiceOverTouch.app`. **Tested and working on a first generation iPod touch on iPhone OS 3.1.3.** See `docs/piezo-earcons.md` for details.
+
 ## Install route 1: a custom IPSW (erases the phone)
 
 This is the cleanest way. Legacy iOS Kit builds its usual jailbroken custom IPSW with VOT2G inside, and restores it.
@@ -269,7 +276,7 @@ Everything in this section is planned. None of it works yet.
 
 ### More ARMv6 devices
 
-Next on the list are the other ARMv6 devices: the iPhone 3G, and the first and second generation iPod touch. They share the original iPhone's processor family, so VOT2G's ARMv6 code is the starting point. Each still needs its own work and testing:
+The original iPhone and the first generation iPod touch are tested on hardware on iPhone OS 3.1.3. Next on the list for hardware testing are the remaining ARMv6 devices: the iPhone 3G and the second generation iPod touch. They share the original iPhone's processor family, so VOT2G's ARMv6 code is the starting point. Each still needs hardware testing and version-specific work:
 
 - its own firmware and accessibility bundles;
 - hardware differences, such as the iPod touch having no phone;
