@@ -20,6 +20,10 @@
 # VOT2G_PIEZO_EARCONS=1 (the iPod touch 1G's piezo earcons, VOT2G's own code): vot may also link IOKit
 # and hold the CFStrings scripts/m5/piezo_allow_vot.txt lists (and must hold them); no export, class,
 # method or selector is added; scripts/m5/test_piezo.sh runs (the dictionary, route rule and request order).
+# VOT2G_BRAILLE_SCREEN_INPUT=1 (Braille Screen Input, docs/bsi-design.md milestone 2): it adds no class,
+# method, ivar, export or CFString, so the same reference holds unchanged; vot must say it has it (and
+# must not without the flag), export nothing of the core, and the host tests of the core
+# (bsi/scripts/test_host.sh) and of vot's adapter (scripts/m5/test_bsi_adapter.sh) run too.
 # Ends with "=== vot static checks: hard failures = N" and exits N.
 set -uo pipefail
 
@@ -36,6 +40,9 @@ TT=0
 TT_MODES="standard"
 [[ ${VOT2G_TOUCH_TYPING:-0} == 1 ]] && TT_MODES+=" touch"
 [[ ${VOT2G_DIRECT_TOUCH_TYPING:-0} == 1 ]] && TT_MODES+=" direct"
+BSI=0
+[[ ${VOT2G_BRAILLE_SCREEN_INPUT:-0} == 1 ]] && BSI=1
+BSI_MARKER='VOT2G braille screen input: '
 TT_ALLOW="$ROOT/scripts/m5/touchtyping_allow.txt"
 TT_SNAPSHOT="$ROOT/scripts/m5/touchtyping_allow_resolved.txt"
 TT_SRC="${VOT2G_TOUCH_TYPING_REF:-$ROOT/vot/ipad_3.2/System/Library/CoreServices/VoiceOverTouch.app/vot}"
@@ -119,6 +126,23 @@ if grep -q -a 'hertz_millisecs' "$BIN"; then
   fi
 elif [[ $PZ == 1 ]]; then
   echo "FAIL vot: VOT2G_PIEZO_EARCONS=1, but vot has no piezo earcons"; FAILS=$((FAILS+1))
+fi
+BSI_HAVE="$(strings -a "$BIN" | grep -c "$BSI_MARKER")"   # grep -c, not -q: with pipefail an early exit would read as "absent"
+if [[ $BSI == 1 ]]; then
+  if [[ $BSI_HAVE != 0 ]]; then
+    echo "PASS vot: Braille Screen Input built in ($(strings -a "$BIN" | grep -o "$BSI_MARKER.*" | head -1))"
+  else
+    echo "FAIL vot: VOT2G_BRAILLE_SCREEN_INPUT=1, but vot does not say it has Braille Screen Input"; FAILS=$((FAILS+1))
+  fi
+  # The core and the adapter are hidden: nothing of them may be exported (also without the 3GS vot here).
+  bsi_exports="$(nm -gU "$BIN" 2>/dev/null | grep -c -E ' _(bsi_|bsi__|VOTBSI)')"
+  if [[ $bsi_exports == 0 ]]; then
+    echo "PASS vot: no Braille Screen Input symbol exported"
+  else
+    echo "FAIL vot: $bsi_exports Braille Screen Input symbols exported"; FAILS=$((FAILS+1))
+  fi
+elif [[ $BSI_HAVE != 0 ]]; then
+  echo "FAIL vot: built with Braille Screen Input, but VOT2G_BRAILLE_SCREEN_INPUT is not set"; FAILS=$((FAILS+1))
 fi
 ls -l "$BIN" | awk '{print "size " $5 " bytes"}'
 lipo -info "$BIN"
@@ -287,6 +311,17 @@ if [[ $PZ == 1 ]]; then
   echo "$PZOUT" | grep -E '^(FAIL|test_piezo)' | sed 's/^/  /'
   if [[ $pzrc == 0 ]]; then echo "PASS vot: piezo earcons host test ($(echo "$PZOUT" | grep -c '^PASS') checks)"
   else echo "FAIL vot: piezo earcons host test (exit $pzrc)"; FAILS=$((FAILS+1)); fi
+fi
+
+if [[ $BSI == 1 ]]; then
+  # The Braille Screen Input core and vot's adapter decisions, on this machine (no phone needed).
+  for t in "bsi/scripts/test_host.sh:test_bsi:the core" "scripts/m5/test_bsi_adapter.sh:test_bsi_adapter:vot's adapter"; do
+    script="${t%%:*}"; rest="${t#*:}"; name="${rest%%:*}"; what="${rest#*:}"
+    BOUT="$(bash "$ROOT/$script" 2>&1)"; brc=$?
+    echo "$BOUT" | grep -E "^(FAIL|$name:)" | sed 's/^/  /'
+    if [[ $brc == 0 ]]; then echo "PASS vot: Braille Screen Input host test of $what ($(echo "$BOUT" | sed -n "s/^$name: passes=\([0-9]*\).*/\1/p") checks)"
+    else echo "FAIL vot: Braille Screen Input host test of $what (exit $brc)"; FAILS=$((FAILS+1)); fi
+  done
 fi
 
 echo "=== vot static checks: hard failures = $FAILS"

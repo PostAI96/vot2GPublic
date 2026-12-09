@@ -14,7 +14,10 @@
 # secure-field sound (src/include/VOT2GSecureCharacter.h; build UIKit.axbundle with it too), held to
 # scripts/m5/securecharacter_allow_vot.txt. VOT2G_PIEZO_EARCONS=1 builds the iPod touch 1G's piezo
 # earcons (src/VoiceOverTouch/VOT2GPiezo.{h,m}; docs/piezo-earcons.md): vot also links IOKit, held to
-# scripts/m5/piezo_allow_vot.txt. Without any (the default) vot is the exact 3GS 3.1.3 port.
+# scripts/m5/piezo_allow_vot.txt. VOT2G_BRAILLE_SCREEN_INPUT=1 builds the optional Braille Screen Input
+# (docs/bsi-design.md milestone 2: src/VoiceOverTouch/VOTBrailleScreenInput.m with the core in bsi/),
+# alone or with the typing modes, SecureCharacter, and piezo earcons; it adds no class, method, ivar,
+# export or CFString. Without any (the default) vot is the exact 3GS 3.1.3 port.
 set -euo pipefail
 
 ROOT="${VO2G_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)}"
@@ -61,6 +64,12 @@ if [[ ${VOT2G_PIEZO_EARCONS:-0} == 1 ]]; then
   LINK+=(--framework IOKit)
   VOT_SRCS+=($S/VOT2GPiezo.m)
   echo "== piezo earcons (iPod touch 1G): on (VOT2G_PIEZO_EARCONS=1)"
+fi
+
+if [[ ${VOT2G_BRAILLE_SCREEN_INPUT:-0} == 1 ]]; then
+  COMMON+=(--cflag -DVOT2G_BRAILLE_SCREEN_INPUT=1 --cflag "-I$ROOT/bsi/include" --cflag "-I$ROOT/bsi/src")
+  VOT_SRCS+=($S/VOTBrailleScreenInput.m $S/VOTBSICoreEngine.c $S/VOTBSICoreUEB1.c)
+  echo "== Braille Screen Input: on (VOT2G_BRAILLE_SCREEN_INPUT=1)"
 fi
 
 echo "== vot"

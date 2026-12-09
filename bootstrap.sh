@@ -29,6 +29,11 @@
 #                         Piezo earcons (iPod touch 1G only) ask no question either: only
 #                         --piezo-earcons yes adds them (vot built with VOT2G_PIEZO_EARCONS=1, and
 #                         VOT2G's buzzer dictionary in VoiceOverTouch.app; docs/piezo-earcons.md).
+#                         Braille Screen Input, a third y/n question asked at the same time
+#                         (scripts/vot2g/components/braillescreeninput.sh): typing braille on the
+#                         screen, as iOS 8 added; a VOT2G addition built with
+#                         VOT2G_BRAILLE_SCREEN_INPUT=1, needing no extra firmware. Without it, vot
+#                         is as it would be without the question.
 #   7. payload            scripts/vot2g/payload.py: build/ipsw/vot2g.tar, every language by default
 #   8. hand-off           the tar goes to <Legacy iOS Kit>/build/ipsw/vot2g.tar; prints what to run
 #
@@ -55,6 +60,7 @@
 #                          (default no; it is not asked; needs the iPad firmware, like Touch Typing)
 #   --piezo-earcons yes|no every VoiceOver sound also on the iPod touch 1st generation's piezo buzzer
 #                          (default no; only with --device iPod1,1, refused for any other device)
+#   --braille-screen-input yes|no  answer the Braille Screen Input question up front
 #   --ipsw-ipad FILE       your own iPad1,1_3.2_7B367 or iPad1,1_3.2.2_7B500 IPSW for Touch Typing or
 #                          SecureCharacter (SHA-1 checked)
 #   --measure              also measure the partition's free space with the real merge (scripts/vot2g/measure_partition.sh)
@@ -73,7 +79,7 @@ export VOT2G_REPO="$HERE"
 source "$HERE/scripts/vot2g/lib.sh"
 
 DEVICE=iPhone1,1; IPSW_TARGET=""; LIK_DIR="$HERE/Legacy-iOS-Kit"; UPDATE_LIK=1; IPSW_3GS=""; IPSW_2G=""; IPSW_IPAD=""; IPSW_DIR="$HERE/vot/ipsw"; FORCE_FW=0
-DECOMPILE=1; JOBS=4; PAYLOAD_ARGS=(); TOUCH_TYPING=""; DIRECT_TOUCH_TYPING=""; SECURE_CHARACTER=no; MEASURE=0; SKIP_DEPS=0
+DECOMPILE=1; JOBS=4; PAYLOAD_ARGS=(); TOUCH_TYPING=""; DIRECT_TOUCH_TYPING=""; SECURE_CHARACTER=no; BRAILLE_SCREEN_INPUT=""; MEASURE=0; SKIP_DEPS=0
 PIEZO_EARCONS=no
 while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -94,6 +100,7 @@ while [[ $# -gt 0 ]]; do
         --direct-touch-typing) DIRECT_TOUCH_TYPING="$2"; shift 2 ;;
         --secure-character) SECURE_CHARACTER="$2"; shift 2 ;;
         --piezo-earcons) PIEZO_EARCONS="$2"; shift 2 ;;
+        --braille-screen-input) BRAILLE_SCREEN_INPUT="$2"; shift 2 ;;
         --ipsw-ipad) IPSW_IPAD="$2"; shift 2 ;;
         --measure) MEASURE=1; shift ;;
         --skip-deps) SKIP_DEPS=1; shift ;;
@@ -107,6 +114,7 @@ case "$TOUCH_TYPING" in ""|yes|no) ;; *) die "--touch-typing takes yes or no" ;;
 case "$DIRECT_TOUCH_TYPING" in ""|yes|no) ;; *) die "--direct-touch-typing takes yes or no" ;; esac
 case "$SECURE_CHARACTER" in yes|no) ;; *) die "--secure-character takes yes or no" ;; esac
 case "$PIEZO_EARCONS" in yes|no) ;; *) die "--piezo-earcons takes yes or no" ;; esac
+case "$BRAILLE_SCREEN_INPUT" in ""|yes|no) ;; *) die "--braille-screen-input takes yes or no" ;; esac
 [[ $JOBS =~ ^[1-9][0-9]*$ ]] || die "--decompile-jobs takes a number"
 # Which build the device takes on 3.1.3 (docs/ipod1g-313.md): the second generation reuses the first's.
 case "$DEVICE" in
@@ -206,8 +214,15 @@ fi
 if [[ -f $TT_COMPONENT && -z $DIRECT_TOUCH_TYPING ]]; then
     if ask "Add $(bash "$TT_COMPONENT" describe-direct)?" 0; then DIRECT_TOUCH_TYPING=yes; else DIRECT_TOUCH_TYPING=no; fi
 fi
+# Braille Screen Input changes the build (VOT2G_BRAILLE_SCREEN_INPUT=1), so it is decided here too;
+# step 6 only checks it (scripts/vot2g/components/braillescreeninput.sh).
+BSI_COMPONENT="$HERE/scripts/vot2g/components/braillescreeninput.sh"
+if [[ -f $BSI_COMPONENT && -z $BRAILLE_SCREEN_INPUT ]]; then
+    if ask "Add $(bash "$BSI_COMPONENT" describe)?" 0; then BRAILLE_SCREEN_INPUT=yes; else BRAILLE_SCREEN_INPUT=no; fi
+fi
 [[ -z $TOUCH_TYPING ]] && TOUCH_TYPING=no
 [[ -z $DIRECT_TOUCH_TYPING ]] && DIRECT_TOUCH_TYPING=no
+[[ -z $BRAILLE_SCREEN_INPUT ]] && BRAILLE_SCREEN_INPUT=no
 PAYLOAD_ARGS+=(--device "$BUILD_DEVICE")
 # The iPod touch build patches N45AP, read from the device's own firmware (the 3GS has none).
 [[ $BUILD_DEVICE == iPod1,1 ]] && PAYLOAD_ARGS+=(--target-rootfs "$HERE/vot/target/${DEVICE}_3.1.3")
@@ -241,6 +256,7 @@ if [[ $TOUCH_TYPING == yes ]]; then export VOT2G_TOUCH_TYPING=1; else unset VOT2
 if [[ $DIRECT_TOUCH_TYPING == yes ]]; then export VOT2G_DIRECT_TOUCH_TYPING=1; else unset VOT2G_DIRECT_TOUCH_TYPING; fi
 if [[ $SECURE_CHARACTER == yes ]]; then export VOT2G_SECURE_CHARACTER=1; else unset VOT2G_SECURE_CHARACTER; fi
 if [[ $PIEZO_EARCONS == yes ]]; then export VOT2G_PIEZO_EARCONS=1; else unset VOT2G_PIEZO_EARCONS; fi
+if [[ $BRAILLE_SCREEN_INPUT == yes ]]; then export VOT2G_BRAILLE_SCREEN_INPUT=1; else unset VOT2G_BRAILLE_SCREEN_INPUT; fi
 MODE=source
 # The committed prebuilt vot has no piezo earcons; they need a build from source.
 [[ $PIEZO_EARCONS == no || $MODE == source ]] \
@@ -283,6 +299,8 @@ for c in "$HERE"/scripts/vot2g/components/*.sh; do
         want=no; [[ $TOUCH_TYPING == yes || $DIRECT_TOUCH_TYPING == yes ]] && want=yes
     elif [[ $name == securecharacter ]]; then
         want="$SECURE_CHARACTER"   # only --secure-character yes; no question (yet)
+    elif [[ $name == braillescreeninput ]]; then
+        want=$BRAILLE_SCREEN_INPUT
     elif ask "Add $desc?" 0; then want=yes; else want=no; fi
     if [[ $want == yes ]]; then
         VOT2G_LIK_DIR="$LIK_DIR" VOT2G_IPSW_DIR="$IPSW_DIR" VOT2G_IPSW_IPAD="$IPSW_IPAD" bash "$c" run; rc=$?

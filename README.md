@@ -42,7 +42,9 @@ iOS 4.2.1 for the iPhone 3G and the second generation iPod touch is on the `421`
 
 Why 3.1.3? 3.1.3 is the last firmware the original iPhone can run, and Legacy iOS Kit's jailbreak for it covers 3.1 to 3.1.3. VOT2G's code and resources are matched to the 3GS's 3.1.3 VoiceOver, build 7E18. The `--vot2g` option deliberately does nothing on any other device or version, or on a device other than the one the payload was built for, and says so.
 
-The easiest way in is the `main` branch's `setup.sh`: it asks which device you have, checks this branch out and runs this bootstrap for you with the right options, and offers to install the result.
+The easiest way in is the `main` branch's `setup.sh`: it asks which device you have, checks out the right branch (`vot2g-piezo` for the first generation iPod touch, `313` or `BSI-Legacy` for the other 3.1.3 devices) and runs this bootstrap for you with the right options, and offers to install the result.
+
+This is the `vot2g-piezo` branch: it includes both Piezo Earcons for the first generation iPod touch (`--device iPod1,1 --piezo-earcons yes`) and optional Braille Screen Input (`--braille-screen-input yes`, see "Braille Screen Input" below) for iPhone OS 3.1.3. `setup.sh` builds from it automatically when targeting the first generation iPod touch (`iPod1,1`).
 
 ## Quick start
 
@@ -63,7 +65,7 @@ When it finishes, connect the iPhone and choose one of the two install routes be
 3. **Firmware** (`scripts/vot2g/firmware.sh`). It downloads Apple's iPhone 3GS and original iPhone 3.1.3 IPSWs from Apple's servers and checks their SHA-1. Or you can give it your own copies with `--ipsw-3gs` and `--ipsw-2g`. It fetches the published root filesystem keys from Legacy iOS Kit's keys repository, decrypts the root filesystems with Legacy iOS Kit's `dmg` tool, and extracts the VoiceOver parts with its `hfsplus` tool. It needs no mounting and no administrator rights, and works the same on macOS and Linux.
 4. **Binaries** (`scripts/vot2g/build_all.sh`). It builds every VOT2G binary from `src/`. First it makes the build inputs that come from your firmware: the original iPhone's link stubs, the 3GS class headers the parity checks compare against, and Ghidra's decompilation of the 3GS binaries. Then it builds everything, translates the 3GS speech daemon `voiced` to ARMv6, and runs the parity checks. Finally it records a build stamp. The payload step refuses any binary the stamp does not list.
 5. **Decompilation.** This runs Ghidra over the 49 3GS binaries into `build/ghidra`. The build step already does this, so here it is usually reported as done.
-6. **Optional parts.** It asks two questions, Touch Typing and Direct Touch Typing (see "Touch Typing and Direct Touch Typing" below). It asks before step 3, because Touch Typing adds the iPad firmware to step 3 and both change the build in step 4. SecureCharacter (see "SecureCharacter" below) is not asked about: only `--secure-character yes` adds it.
+6. **Optional parts.** It asks three questions: Touch Typing, Direct Touch Typing (see "Touch Typing and Direct Touch Typing" below) and Braille Screen Input (see "Braille Screen Input" below). It asks before step 3, because Touch Typing adds the iPad firmware to step 3 and all three change the build in step 4. SecureCharacter (see "SecureCharacter" below) is not asked about: only `--secure-character yes` adds it.
 7. **Payload** (`scripts/vot2g/payload.py`). It writes `build/ipsw/vot2g.tar`.
 8. **Hand-off.** It copies the tar into `Legacy-iOS-Kit/build/ipsw/vot2g.tar`, where `restore.sh --vot2g` looks for it, and tells you what to run next.
 
@@ -84,6 +86,7 @@ Every step writes a log to `build/bootstrap/`.
 - `--direct-touch-typing yes|no`: answer the Direct Touch Typing question in advance (it needs no iPad firmware).
 - `--secure-character yes|no`: add SecureCharacter, the iPad's sound for typing into password fields (default no; it needs the iPad firmware, like Touch Typing).
 - `--piezo-earcons yes|no`: play every VoiceOver earcon on the first generation iPod touch's internal piezo buzzer as well as normal audio (default no; only with `--device iPod1,1`).
+- `--braille-screen-input yes|no`: answer the Braille Screen Input question in advance (it needs no extra firmware).
 - `--ipsw-ipad FILE`: for Touch Typing or SecureCharacter, use your own iPad IPSW (`iPad1,1_3.2_7B367_Restore.ipsw`, or `iPad1,1_3.2.2_7B500_Restore.ipsw`) instead of downloading it. Its SHA-1 is checked against Apple's.
 - `--measure`: also measure the free space on the system partition with a real merge (`scripts/vot2g/measure_partition.sh`).
 - `--decompile-jobs N`: how many Ghidra workers run at once (default 4).
@@ -194,6 +197,21 @@ On the first generation iPod touch (`iPod1,1`), VoiceOver sounds can also be pla
 
 When built with `./bootstrap.sh --device iPod1,1 --piezo-earcons yes` (refused for any other device), `vot` is compiled with `VOT2G_PIEZO_EARCONS=1` and `scripts/vot2g/payload.py` packs `VoiceOverBuzzToneSequences.plist` into `VoiceOverTouch.app`. **Tested and working on a first generation iPod touch on iPhone OS 3.1.3.** See `docs/piezo-earcons.md` for details.
 
+## Braille Screen Input (optional)
+
+Braille Screen Input lets you type braille on the touch screen, one finger per dot, as iOS 8's VoiceOver added. None of the devices VOT2G is for ever had it. VOT2G's is written from scratch: the braille part is its own small library in `bsi/`, and `vot` uses it when it is built with `VOT2G_BRAILLE_SCREEN_INPUT=1` (the bootstrap's third question, `--braille-screen-input yes|no`). It needs no extra firmware. Without it, `vot` is built exactly as before.
+
+**It runs on one phone so far, the original iPhone, where calibration and typing through the keyboard work well.** The pinch below has not been tried on a phone yet; it is checked only on a computer.
+
+- In a text field, or on a keyboard key, the rotor gets a Braille Screen Input item. Turning the rotor onto it turns Braille Screen Input on. While it is on, your touches type braille instead of moving VoiceOver.
+- To get out, pinch: two fingers moving towards each other or apart. You hear "Braille Screen Input off", and the rotor stays on the Braille Screen Input item, so flicking up or down turns it on again. Or turn the rotor: it moves to the next item and Braille Screen Input goes off, as on iOS. The Home and lock buttons also turn it off. Braille chords never count as a pinch: both fingers must travel further than any chord's fingers, and VoiceOver's own pinch must agree.
+- Hold the phone with the screen facing away from you. To calibrate, tap your right three fingers (dots 4, 5 and 6), then your left three (dots 1, 2 and 3), quickly one after the other. The calibration is kept for next time. The original iPhone reports at most five fingers at once, so the full cell is typed as dots 1-2-3 then 4-5-6 within the same short time.
+- A chord is the fingers that land within about 150 milliseconds; it is typed when they lift. The swipes follow Apple's guide: swipe right for a space, left to delete; with two fingers, right for a new line and left to delete a word; with three fingers, up for return (on a field's Go, Search or Done key, that key's action).
+- Text goes in through the keyboard, so a new line can only press the keyboard's return key. Where that key is Go, Search, Send or the like, a new line types nothing (you hear the boundary sound), and in a one-line field whose key just says return, a new line does what return does there.
+- Uncontracted English braille (UEB grade 1): letters, capitals, numbers and common punctuation. Each thing you type is spoken: the character, "space", what was deleted, "capital", "number", or the dots of a cell with no meaning.
+- In a password field nothing you type or delete is spoken, as on the iPad's iPhone OS 3.2: no characters, spaces, "capital", "number" or dots. "New line", "return" and calibration are still spoken. With SecureCharacter built in (the iPad's password-field sound, a separate option), its sound plays once for each character typed or deleted.
+- The text goes in by tapping the on-screen keyboard's keys, as VoiceOver's own double tap does, so the keyboard clicks stay on. That is the method for good: it needs no change to UIKit. Contracted braille is planned next.
+
 ## Install route 1: a custom IPSW (erases the phone)
 
 This is the cleanest way. Legacy iOS Kit builds its usual jailbroken custom IPSW with VOT2G inside, and restores it.
@@ -242,8 +260,9 @@ On Linux and WSL, x86_64 or arm64, your distribution's clang compiles. `scripts/
 
 - `scripts/vot2g/test_restore_hooks.sh [path to restore.sh]` runs Legacy iOS Kit's real `restore.sh` functions with a stand-in for the IPSW tool. It checks that Legacy iOS Kit's own sizing is kept, that the payload is included and counted, the 512 MiB limit, and that nothing changes without `--vot2g`. Without an argument, it tests the Legacy iOS Kit checkout the bootstrap made.
 - `scripts/vot2g/measure_partition.sh --lik Legacy-iOS-Kit` repeats the IPSW build's grow-and-merge on the real root filesystem, and reports the free space.
-- `scripts/m5/test_touchtyping.sh` tests Touch Typing's decisions on your computer: the key margin, typing on lift, the control keys that stay double-tap keys, Direct Touch Typing, and the rotor. `scripts/m5/test_typing_mode_builds.sh` builds and checks `vot` with each combination of the two options.
+- `scripts/m5/test_touchtyping.sh` tests Touch Typing's decisions on your computer: the key margin, typing on lift, the control keys that stay double-tap keys, Direct Touch Typing, and the rotor. `scripts/m5/test_typing_mode_builds.sh` builds and checks `vot` with each combination of the two options, each with and without Braille Screen Input.
 - `scripts/m5/test_securecharacter.sh` tests SecureCharacter's decisions on your computer, and checks a built `vot`'s handling of the announcement against the iPad's. `scripts/m5/test_securecharacter_builds.sh` builds and checks `vot` and the UIKit accessibility bundle with and without it, also together with the typing modes, and checks what the payload does with and without the iPad firmware.
+- `bsi/scripts/test_host.sh` tests the Braille Screen Input library with made-up touches: calibration, chords, swipes, the five-finger limit and the braille table. `scripts/m5/test_bsi_adapter.sh` tests what `vot` does with it: the rotor item, what is spoken, the saved calibration, the swipes, and how a character, a new line and a return are typed with the keyboard's keys.
 - `./bootstrap.sh --dry-run` and `scripts/vot2g/live_install.sh --dry-run` print what they would do.
 
 ## Troubleshooting

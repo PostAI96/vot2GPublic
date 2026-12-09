@@ -21,7 +21,7 @@
 #      scripts/vot2g/firmware.sh --ipad-only;
 #   2. the staged vot and UIKit.axbundle were both built with SecureCharacter and passed
 #      scripts/m5/check_vot.sh and check_uikit_ax.sh; if not, it rebuilds both that way
-#      (scripts/m5/build_vot.sh, keeping the typing modes the staged vot has, and
+#      (scripts/m5/build_vot.sh, keeping the typing modes and Braille Screen Input the staged vot has, and
 #      scripts/m5/build_uikit_ax.sh) and renews the build stamp. bootstrap.sh exports
 #      VOT2G_SECURE_CHARACTER=1 before its build step, so there they are already built and this only
 #      checks;
@@ -53,8 +53,13 @@ case "${1:-}" in
         TT="${VOT2G_TOUCH_TYPING:-}"; DT="${VOT2G_DIRECT_TOUCH_TYPING:-}"
         [[ -z $TT ]] && { [[ " $MODES " == *" touch "* ]] && TT=1 || TT=0; }
         [[ -z $DT ]] && { [[ " $MODES " == *" direct "* ]] && DT=1 || DT=0; }
+        # And Braille Screen Input and piezo earcons as the staged vot has them.
+        BSI="${VOT2G_BRAILLE_SCREEN_INPUT:-}"
+        [[ -z $BSI ]] && { [[ -f $STAGED_VOT ]] && grep -q -a 'VOT2G braille screen input: ' "$STAGED_VOT" && BSI=1 || BSI=0; }
+        PZ="${VOT2G_PIEZO_EARCONS:-}"
+        [[ -z $PZ ]] && { [[ -f $STAGED_VOT ]] && grep -q -a 'hertz_millisecs' "$STAGED_VOT" && PZ=1 || PZ=0; }
         if [[ $VOT2G_DRY_RUN == 1 ]]; then
-            info "[dry-run] would check that the staged vot and UIKit.axbundle have SecureCharacter, else rebuild both with VOT2G_SECURE_CHARACTER=1 (vot keeping VOT2G_TOUCH_TYPING=$TT VOT2G_DIRECT_TOUCH_TYPING=$DT)"
+            info "[dry-run] would check that the staged vot and UIKit.axbundle have SecureCharacter, else rebuild both with VOT2G_SECURE_CHARACTER=1 (vot keeping VOT2G_TOUCH_TYPING=$TT VOT2G_DIRECT_TOUCH_TYPING=$DT VOT2G_BRAILLE_SCREEN_INPUT=$BSI)"
             exit 0
         fi
         built_with() { [[ -f $1 ]] && grep -q -a "$2" "$1"; }
@@ -62,12 +67,12 @@ case "${1:-}" in
             ok "the staged vot and UIKit.axbundle were built with SecureCharacter"
         else
             LOG="$R/build/bootstrap/build_securecharacter.log"
-            step "SecureCharacter: rebuilding vot (with VOT2G_TOUCH_TYPING=$TT VOT2G_DIRECT_TOUCH_TYPING=$DT) and UIKit.axbundle with VOT2G_SECURE_CHARACTER=1 (log: build/bootstrap/build_securecharacter.log)"
+            step "SecureCharacter: rebuilding vot (with VOT2G_TOUCH_TYPING=$TT VOT2G_DIRECT_TOUCH_TYPING=$DT VOT2G_BRAILLE_SCREEN_INPUT=$BSI) and UIKit.axbundle with VOT2G_SECURE_CHARACTER=1 (log: build/bootstrap/build_securecharacter.log)"
             STAMP="$R/build/vot2g-build-stamp.txt"; START_MARK="$R/build/bootstrap/.build-start"
             [[ -f $STAMP && -f $START_MARK ]] \
                 || die "SecureCharacter needs VOT2G built from source on this machine first (scripts/vot2g/build_all.sh)"
             mkdir -p "$R/build/bootstrap"
-            if ! { VOT2G_SECURE_CHARACTER=1 VOT2G_TOUCH_TYPING=$TT VOT2G_DIRECT_TOUCH_TYPING=$DT bash "$R/scripts/m5/build_vot.sh" \
+            if ! { VOT2G_SECURE_CHARACTER=1 VOT2G_TOUCH_TYPING=$TT VOT2G_DIRECT_TOUCH_TYPING=$DT VOT2G_BRAILLE_SCREEN_INPUT=$BSI VOT2G_PIEZO_EARCONS=$PZ bash "$R/scripts/m5/build_vot.sh" \
                    && VOT2G_SECURE_CHARACTER=1 bash "$R/scripts/m5/build_uikit_ax.sh" \
                    && VOT2G_SECURE_CHARACTER=1 bash "$R/scripts/m5/check_uikit_ax.sh"; } > "$LOG" 2>&1; then
                 tail -25 "$LOG"

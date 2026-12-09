@@ -71,7 +71,12 @@ case "${1:-}" in
             # vot still matches UIKit.axbundle (scripts/vot2g/components/securecharacter.sh).
             SC="${VOT2G_SECURE_CHARACTER:-}"
             [[ -z $SC ]] && { [[ -f $STAGED ]] && grep -q -a 'Sounds/SecureCharacter.aiff' "$STAGED" && SC=1 || SC=0; }
-            if ! VOT2G_TOUCH_TYPING=$TT VOT2G_DIRECT_TOUCH_TYPING=$DT VOT2G_SECURE_CHARACTER=$SC bash "$R/scripts/m5/build_vot.sh" > "$R/build/bootstrap/build_touchtyping.log" 2>&1; then
+            # Likewise Braille Screen Input and piezo earcons.
+            BSI="${VOT2G_BRAILLE_SCREEN_INPUT:-}"
+            [[ -z $BSI ]] && { [[ -f $STAGED ]] && grep -q -a 'VOT2G braille screen input: ' "$STAGED" && BSI=1 || BSI=0; }
+            PZ="${VOT2G_PIEZO_EARCONS:-}"
+            [[ -z $PZ ]] && { [[ -f $STAGED ]] && grep -q -a 'hertz_millisecs' "$STAGED" && PZ=1 || PZ=0; }
+            if ! VOT2G_TOUCH_TYPING=$TT VOT2G_DIRECT_TOUCH_TYPING=$DT VOT2G_SECURE_CHARACTER=$SC VOT2G_BRAILLE_SCREEN_INPUT=$BSI VOT2G_PIEZO_EARCONS=$PZ bash "$R/scripts/m5/build_vot.sh" > "$R/build/bootstrap/build_touchtyping.log" 2>&1; then
                 tail -25 "$R/build/bootstrap/build_touchtyping.log"
                 die "Touch Typing: building or checking vot failed (build/bootstrap/build_touchtyping.log)"
             fi

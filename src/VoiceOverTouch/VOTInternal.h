@@ -50,6 +50,13 @@
 #define VOT2G_PIEZO_EARCONS 0
 #endif
 
+/* VOT2G's optional Braille Screen Input (VOTBrailleScreenInput.h, docs/bsi-design.md milestone 2),
+ * built only with VOT2G_BRAILLE_SCREEN_INPUT=1; on its own or with either typing mode. Without it, vot
+ * is the same as before. */
+#ifndef VOT2G_BRAILLE_SCREEN_INPUT
+#define VOT2G_BRAILLE_SCREEN_INPUT 0
+#endif
+
 /* ---- SCRCIndexMap keys of the events that move between the output threads ----
  * (vot is stripped, so these names are VOT2G's; the numbers are the 3GS ones.) */
 enum {
@@ -769,9 +776,14 @@ enum {
 #if VOT2G_TYPING_MODES
     kVOTRotorTypeTypingMode      = 0x2000,  /* Touch Typing: search.rotor.typing.mode */
 #endif
+#if VOT2G_BRAILLE_SCREEN_INPUT
+    kVOTRotorTypeBrailleScreenInput = 0x4000,  /* Braille Screen Input (VOT2G's; iOS 8 has the item) */
+#endif
 };
 /* How many kVOTRotorType bits there are (the rotor walks bits 0 ... count - 1). */
-#if VOT2G_TYPING_MODES
+#if VOT2G_BRAILLE_SCREEN_INPUT
+#define kVOTRotorTypeBitCount 15
+#elif VOT2G_TYPING_MODES
 #define kVOTRotorTypeBitCount 14
 #else
 #define kVOTRotorTypeBitCount 13
@@ -1116,6 +1128,26 @@ typedef struct {
 - (void)dealloc;
 - (id)init;
 @end
+
+#if VOT2G_BRAILLE_SCREEN_INPUT
+/* Braille Screen Input (VOTBrailleScreenInput.m). Plain C functions, hidden, so that vot gains no
+ * class, method, ivar or export. All but the three marked run on vot's main thread. */
+enum {
+    kVOTBSITouchesVoiceOver = 0,   /* Braille Screen Input is off: VoiceOver's own gestures */
+    kVOTBSITouchesTaken = 1,       /* on: the core has the touches (the gesture factory still sees them) */
+    kVOTBSITouchesDropped = 2,     /* on: a press vot itself made (a key it typed); nobody reads it */
+};
+VOT_HIDDEN extern int VOTBSITakeTouches(const VOTGSEventRecord *record, float tapSpeed);
+VOT_HIDDEN extern BOOL VOTBSIIsActive(void);
+VOT_HIDDEN extern void VOTBSILeave(void);
+VOT_HIDDEN extern void VOTBSIGestureFrameDone(BOOL factoryPinching); /* the gesture factory saw a record it took */
+VOT_HIDDEN extern void VOTBSIAXNotification(int notification);
+VOT_HIDDEN extern void VOTBSIRequestEnter(void);     /* any thread: taken with the next touch record */
+VOT_HIDDEN extern void VOTBSIRequestLeave(void);     /* any thread: likewise */
+VOT_HIDDEN extern BOOL VOTBSIConsumeDeleteEcho(void); /* the element manager's thread */
+VOT_HIDDEN extern NSString *VOTBSIRotorName(void);
+VOT_HIDDEN extern NSString *VOTBSIRotorStringKey(void);
+#endif
 
 #endif /* __OBJC__ */
 
