@@ -31,6 +31,12 @@ Every question also has an option, so setup can run unattended; `./setup.sh --he
 Building for iOS 4.2.1 needs a Mac for now: one firmware step copies the device's system volume with
 macOS's own disk tools.
 
+## Tested devices
+
+- **Original iPhone (`iPhone1,1`) on iPhone OS 3.1.3:** tested and working on hardware, including VoiceOver speech, earcons, Touch Typing, and Direct Touch Typing.
+- **First generation iPod touch (`iPod1,1`) on iPhone OS 3.1.3:** tested and working on hardware, including the optional **Piezo Earcons** add-on on the `vot2g-piezo` branch (`./bootstrap.sh --device iPod1,1 --piezo-earcons yes`), which plays VoiceOver earcons through the internal piezo buzzer.
+- **Built, not yet tested on hardware:** iPhone 3G (`iPhone1,2`) and second generation iPod touch (`iPod2,1`) on 3.1.3 and 4.2.1.
+
 ## The branches
 
 - `main`: these setup scripts, and nothing else.
@@ -38,6 +44,8 @@ macOS's own disk tools.
 - `421`: VOT2G for iOS 4.2.1 on the iPhone 3G and iPod touch 2nd generation.
 - `BSI-Legacy`: the `313` branch plus Braille Screen Input. Setup uses it when you answer yes to
   Braille Screen Input.
+- `vot2g-piezo`: the `313` branch plus optional Piezo Earcons for the first generation iPod touch
+  (`--device iPod1,1 --piezo-earcons yes`), tested and working on hardware.
 
 Setup checks the branch it needs out into its own folder inside this clone (`worktrees/313`,
 `worktrees/421` or `worktrees/BSI-Legacy`), so you never switch branches yourself, and keeps the
