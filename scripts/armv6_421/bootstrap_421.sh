@@ -169,10 +169,51 @@ step "7/8 Payload tar"
 TAR="$HERE/build/ipsw/vot2g.tar"; TREE="$B421/rootfs/$DEVICE"
 [[ $VOT2G_DRY_RUN == 1 || -d $TREE/System ]] || die "no install tree at $TREE"
 run mkdir -p "$HERE/build/ipsw"
-if tar --version 2>/dev/null | grep -q 'GNU tar'; then
-    run tar -C "$TREE" --owner=0 --group=0 --numeric-owner -cf "$TAR" System
+# Pack in GNU format with GNU LongLink at >= 100 bytes (xpwn's hfs_untar ignores ustar/pax
+# headers and reads an unterminated 100-byte name field straight into the mode digits).
+if [[ $VOT2G_DRY_RUN == 1 ]]; then
+    printf '    [dry-run] pack %s/System -> %s (GNU tar, root:wheel, LongLink at >= 100 bytes)\n' "$TREE" "$TAR"
 else
-    run tar -C "$TREE" --uid 0 --gid 0 --uname root --gname wheel -cf "$TAR" System
+    py - "$HERE/scripts/vot2g/payload.py" "$TREE" "$TAR" <<'PY' || die "packing $TAR failed"
+import importlib.util, io, os, stat, sys, tarfile
+
+spec = importlib.util.spec_from_file_location("payload", sys.argv[1])
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+tree, out = sys.argv[2], os.path.abspath(sys.argv[3])
+tmp = out + ".part"
+dirs, files = set(), []
+for dp, dn, fns in os.walk(os.path.join(tree, "System")):
+    dn.sort()
+    rel_d = os.path.relpath(dp, tree).replace(os.sep, "/")
+    dirs.add(rel_d)
+    for fn in sorted(fns):
+        if fn == ".DS_Store" or fn.startswith("._"):
+            continue
+        p = os.path.join(dp, fn)
+        if os.path.islink(p) or not os.path.isfile(p):
+            continue
+        files.append((rel_d + "/" + fn, p, stat.S_IMODE(os.stat(p).st_mode)))
+        d = rel_d
+        while d:
+            dirs.add(d)
+            d = os.path.dirname(d)
+mtime = int(os.environ.get("SOURCE_DATE_EPOCH", "1261180800"))
+def info(name, typ, mode, size=0):
+    ti = mod._HfsUntarTarInfo(name)
+    ti.type, ti.mode, ti.uid, ti.gid = typ, mode, 0, 0
+    ti.uname, ti.gname, ti.mtime, ti.size = "root", "wheel", mtime, size
+    return ti
+with tarfile.open(tmp, "w", format=tarfile.GNU_FORMAT) as tf:
+    for d in sorted(dirs, key=lambda p: (p.count("/"), p)):
+        tf.addfile(info(d, tarfile.DIRTYPE, 0o755))
+    for rel, src, mode in sorted(files):
+        with open(src, "rb") as fh:
+            data = fh.read()
+        tf.addfile(info(rel, tarfile.REGTYPE, mode, len(data)), io.BytesIO(data))
+os.replace(tmp, out)
+mod._verify_hfs_untar_headers(out)
+PY
 fi
 [[ $VOT2G_DRY_RUN == 1 ]] || ok "$TAR ($(( $(size_of "$TAR") / 1048576 )) MiB, $(tar -tf "$TAR" | grep -vc '/$') files)"
 

@@ -48,8 +48,12 @@ Filters (default: every language):
 
 The tar is written for two consumers: xpwn's hfs_untar (Legacy iOS Kit's ipsw tool, which merges
 it into the custom IPSW's root filesystem) and tar on the phone (a live install). hfs_untar reads
-only ustar/GNU headers (no pax 'x' records), needs every parent directory before its files, and
-takes mode/uid/gid from the header, so: GNU format, sorted, explicit directories, root:wheel.
+only ustar/GNU headers (no pax 'x' records), needs every parent directory before its files, takes
+mode/uid/gid from the header, and treats the 100-byte header name field directly as a C string
+without a length cap. Because an encoded path of exactly 100 bytes (or a 99-byte directory once '/'
+is appended) fills header[0:100] with no NUL terminator and causes hfs_untar to read into the mode
+field, GNU 'L' (GNUTYPE_LONGNAME) records must be emitted at >= 100 bytes: GNU format, sorted,
+explicit directories, root:wheel, with GNU LongLink at >= 100 bytes.
 """
 
 import argparse
@@ -469,6 +473,71 @@ def cmd_stamp(args):
 REQUIRE_STAMP = True
 
 
+class _HfsUntarTarInfo(tarfile.TarInfo):
+    """GNU-format TarInfo that emits GNU LongLink ('L'/'K') at >= 100 bytes.
+
+    xpwn's hfs_untar uses header.name directly as a NUL-terminated C string,
+    so an exactly 100-byte name (no NUL in header[0:100]) runs into the mode
+    field ('0000644'/'0000755'). TarInfo.tobuf() calls get_info() first
+    (appending '/' to DIRTYPE), so checking >= LENGTH_NAME here covers both
+    100-byte file paths and 99-byte directory paths.
+    """
+
+    def create_gnu_header(self, info, encoding, errors):
+        info["magic"] = tarfile.GNU_MAGIC
+        buf = b""
+        if len(info["linkname"].encode(encoding, errors)) >= tarfile.LENGTH_LINK:
+            buf += self._create_gnu_long_header(
+                info["linkname"], tarfile.GNUTYPE_LONGLINK, encoding, errors
+            )
+        if len(info["name"].encode(encoding, errors)) >= tarfile.LENGTH_NAME:
+            buf += self._create_gnu_long_header(
+                info["name"], tarfile.GNUTYPE_LONGNAME, encoding, errors
+            )
+        return buf + self._create_header(info, tarfile.GNU_FORMAT, encoding, errors)
+
+
+def _verify_hfs_untar_headers(tar_path):
+    """Verify every header without a GNU 'L'/'K' record has a NUL-terminated name/linkname."""
+    has_long_name = False
+    has_long_link = False
+    with open(tar_path, "rb") as f:
+        while True:
+            hdr = f.read(512)
+            if not hdr:
+                break
+            if len(hdr) != 512:
+                raise SystemExit("internal error: truncated tar header in %s" % tar_path)
+            if hdr == b"\0" * 512:
+                break
+            if hdr[124] & 0x80:
+                entry_size = int.from_bytes(bytes([hdr[124] & 0x7F]) + hdr[125:136], "big")
+            else:
+                raw_size = hdr[124:136].rstrip(b"\0 ")
+                entry_size = int(raw_size, 8) if raw_size else 0
+            typ = hdr[156:157]
+            padded = ((entry_size + 511) // 512) * 512
+            if typ in (b"L", b"K"):
+                payload = f.read(padded)
+                if len(payload) != padded:
+                    raise SystemExit("internal error: truncated GNU long header payload in %s" % tar_path)
+                if entry_size == 0 or payload[entry_size - 1:entry_size] != b"\0":
+                    raise SystemExit("internal error: GNU %r payload lacks trailing NUL in %s" % (typ, tar_path))
+                if typ == b"L":
+                    has_long_name = True
+                else:
+                    has_long_link = True
+            else:
+                if not has_long_name and b"\0" not in hdr[0:100]:
+                    raise SystemExit("internal error: unterminated 100-byte name in %s: %r" % (tar_path, hdr[0:100]))
+                if not has_long_link and b"\0" not in hdr[157:257]:
+                    raise SystemExit("internal error: unterminated 100-byte linkname in %s" % tar_path)
+                has_long_name = False
+                has_long_link = False
+                if padded:
+                    f.seek(padded, os.SEEK_CUR)
+
+
 def cmd_tar(args, entries):
     bad = []
     stamp = None
@@ -504,7 +573,7 @@ def cmd_tar(args, entries):
     mtime = int(args.mtime)
 
     def info(name, typ, mode, size=0):
-        ti = tarfile.TarInfo(name)
+        ti = _HfsUntarTarInfo(name)
         ti.type = typ
         ti.mode = mode
         ti.uid = ti.gid = 0
@@ -521,13 +590,18 @@ def cmd_tar(args, entries):
             data = e.data if e.data is not None else open(e.src, "rb").read()
             tf.addfile(info(e.dest, tarfile.REGTYPE, e.mode, len(data)), io.BytesIO(data))
     os.replace(tmp, out)
-    # Self-check: every member is a plain ustar/GNU record (no pax), owned by root:wheel.
+    # Self-check: every member is a plain ustar/GNU record (no pax), owned by root:wheel,
+    # matches the expected directory/file set, and has NUL-terminated short names/linknames.
+    expected_names = dirs | {e.dest for e in entries}
     with tarfile.open(out, "r") as tf:
         members = tf.getmembers()
         if any(m.pax_headers for m in members):
             raise SystemExit("internal error: pax headers in %s" % out)
         if any(m.uid or m.gid for m in members):
             raise SystemExit("internal error: non-root owner in %s" % out)
+        if len(members) != len(dirs) + len(entries) or {m.name for m in members} != expected_names:
+            raise SystemExit("internal error: tar member mismatch in %s" % out)
+    _verify_hfs_untar_headers(out)
     size = os.path.getsize(out)
     print("wrote %s: %d entries (%d directories, %d files), %d bytes (%s)"
           % (out, len(members), len(dirs), len(entries), size, mib(size)))
