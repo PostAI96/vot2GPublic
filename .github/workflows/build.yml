@@ -2,6 +2,7 @@ name: Create zip files
 on:
   push:
     branches:
+      - main
       - 313
       - 421
       - BSI-Legacy
@@ -64,8 +65,18 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          if [[ "${GITHUB_REF_NAME}" == "main" ]]; then
+            latest_flag="--latest"
+          else
+            latest_flag="--latest=false"
+          fi
           if ! gh release view "$RELEASE_TAG" -R "${{ github.repository }}" >/dev/null 2>&1; then
-            gh release create "$RELEASE_TAG" "$ZIP_FILE"               --title "$RELEASE_TITLE"               --target "${{ github.sha }}"               --notes "$RELEASE_NOTES"               -R "${{ github.repository }}"
+            gh release create "$RELEASE_TAG" "$ZIP_FILE" \
+              --title "$RELEASE_TITLE" \
+              --target "${{ github.sha }}" \
+              --notes "$RELEASE_NOTES" \
+              "$latest_flag" \
+              -R "${{ github.repository }}"
           else
             assets=$(gh release view "$RELEASE_TAG" -R "${{ github.repository }}" --json assets -q '.assets[].name' || true)
             if [[ -n "$assets" ]]; then
@@ -76,7 +87,13 @@ jobs:
               done <<< "$assets"
             fi
 
-            gh release upload "$RELEASE_TAG" "$ZIP_FILE"               --clobber -R "${{ github.repository }}"
+            gh release upload "$RELEASE_TAG" "$ZIP_FILE" \
+              --clobber -R "${{ github.repository }}"
 
-            gh release edit "$RELEASE_TAG"               --title "$RELEASE_TITLE"               --target "${{ github.sha }}"               --notes "$RELEASE_NOTES"               -R "${{ github.repository }}"
+            gh release edit "$RELEASE_TAG" \
+              --title "$RELEASE_TITLE" \
+              --target "${{ github.sha }}" \
+              --notes "$RELEASE_NOTES" \
+              "$latest_flag" \
+              -R "${{ github.repository }}"
           fi
