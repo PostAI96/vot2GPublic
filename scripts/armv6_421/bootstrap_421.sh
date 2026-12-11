@@ -30,6 +30,9 @@
 #   --no-update-lik    do not git pull an existing Legacy iOS Kit checkout
 #   --decompile-jobs N parallel Ghidra workers (default 2)
 #   --quick            skip the differential emulation test in step 6 (the static checks still run)
+#   --reuse-build      step 5 keeps every binary an earlier run already translated (build_421.py
+#                      --skip-existing) and only translates what is missing; leave it off after
+#                      the translator or its inputs change
 #   --force-firmware   decrypt and extract again
 #   --skip-deps        do not install anything
 #   --yes              take the default answer to every question
@@ -47,7 +50,7 @@ source "$HERE/scripts/vot2g/lib.sh"
 # shellcheck source=scripts/vot2g/firmware.conf
 source "$HERE/scripts/vot2g/firmware.conf"
 
-DEVICE=""; FW_ARGS=(); IPSW_DIR="$HERE/vot/ipsw"; LIK_DIR="$HERE/Legacy-iOS-Kit"; UPDATE_LIK=1; JOBS=2; QUICK=0
+DEVICE=""; FW_ARGS=(); IPSW_DIR="$HERE/vot/ipsw"; LIK_DIR="$HERE/Legacy-iOS-Kit"; UPDATE_LIK=1; JOBS=2; QUICK=0; REUSE=0
 FORCE_FW=0; SKIP_DEPS=0; USER_IPSWS=()
 while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -58,6 +61,7 @@ while [[ $# -gt 0 ]]; do
         --no-update-lik) UPDATE_LIK=0; shift ;;
         --decompile-jobs) JOBS="$2"; shift 2 ;;
         --quick) QUICK=1; shift ;;
+        --reuse-build) REUSE=1; shift ;;
         --force-firmware) FORCE_FW=1; shift ;;
         --skip-deps) SKIP_DEPS=1; shift ;;
         --yes|-y) VOT2G_ASSUME_YES=1; shift ;;
@@ -156,8 +160,9 @@ fi
 
 # ---------------------------------------------------------------- 5. build, 6. verify
 export VOT421_VOTDIFF="$OUT421" VOT421_TARGETS="$DEVICE" VOT421_PYTHON="$VENV/bin/python"
-step "5/8 Translating 4.2.1 VoiceOver to ARMv6 for $DEVICE (build_421.py, about 5 minutes)"
-logged build_421 "$VENV/bin/python" -B "$HERE/scripts/armv6_421/build_421.py" || die "the 4.2.1 build failed"
+step "5/8 Translating 4.2.1 VoiceOver to ARMv6 for $DEVICE (build_421.py$( (( REUSE )) && echo ', reusing binaries already translated' || echo ', about 5 minutes'))"
+b=(); (( REUSE )) && b+=(--skip-existing)
+logged build_421 "$VENV/bin/python" -B "$HERE/scripts/armv6_421/build_421.py" ${b[@]+"${b[@]}"} || die "the 4.2.1 build failed"
 step "6/8 Checking the build (verify_421.py$( (( QUICK )) && echo ', static checks only'))"
 v=(); (( QUICK )) && v+=(--skip-difftest)
 logged verify_421 "$VENV/bin/python" -B "$HERE/scripts/armv6_421/verify_421.py" ${v[@]+"${v[@]}"} \
