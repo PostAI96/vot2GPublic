@@ -159,13 +159,22 @@ fi
 end
 
 begin "firmware table agrees with firmware.conf"
-OUT=""
-if [[ -f $SRC/scripts/vot2g/firmware.conf ]]; then
+# The table must agree with the 4.2.1 build branch's scripts/vot2g/firmware.conf, which lists every
+# role. Read it from that branch when this clone has it (421 here, publish/421 in the private
+# repository), else from this checkout; a main branch's own firmware.conf belongs to its older
+# iPhone 2G bootstrap, so it is used only when no build branch is here.
+OUT=""; FWCONF=""; FWFROM=""
+for ref in 421 origin/421 publish/421 origin/publish/421; do
+    FWCONF="$(git -C "$SRC" show "$ref:scripts/vot2g/firmware.conf" 2>/dev/null)" && [[ -n $FWCONF ]] && { FWFROM="branch $ref"; break; }
+done
+if [[ -z $FWCONF && -f $SRC/scripts/vot2g/firmware.conf ]]; then FWCONF="$(cat "$SRC/scripts/vot2g/firmware.conf")"; FWFROM="this checkout"; fi
+if [[ -n $FWCONF ]]; then
     for h in $(awk 'NF {print $1}' <<< "$(sed -n '/^SETUP_FIRMWARE="/,/^"/p' "$SRC/setup/lib.sh" | grep -v '"')"); do
-        grep -q "$h" "$SRC/scripts/vot2g/firmware.conf" || fail "SHA-1 $h is in setup/lib.sh but not in scripts/vot2g/firmware.conf"
+        grep -q "$h" <<< "$FWCONF" || fail "SHA-1 $h is in setup/lib.sh but not in scripts/vot2g/firmware.conf ($FWFROM)"
     done
+    (( VERBOSE )) && echo "  (firmware.conf read from $FWFROM)"
 else
-    echo "  (no scripts/vot2g/firmware.conf in this checkout: skipped)"
+    echo "  (no scripts/vot2g/firmware.conf in this clone: skipped)"
 fi
 end
 
@@ -384,6 +393,28 @@ end
 begin "old 421 branch has no 4.2.1 bootstrap"
 OUT="$(VOT2G_BRANCH_421=421old; export VOT2G_BRANCH_421; setup_run none no '2\n2\n' --dry-run; echo "$OUT")"
 has "has no scripts/armv6_421/bootstrap_421.sh yet"
+end
+
+# ---------------------------------------------------------------- the private repository's branch names
+# There the build branches are publish/313 and publish/421; setup uses them when 313 and 421 are absent.
+PRIV="$T/private"
+git clone -q --bare "$T/work" "$PRIV.git"
+git -C "$PRIV.git" branch -q -m 313 publish/313 && git -C "$PRIV.git" branch -q -m 421 publish/421
+git clone -q "$PRIV.git" "$PRIV"
+
+begin "private repository: 4.2.1 is built from publish/421"
+OUT="$(CLONE="$PRIV"; setup_run none no '' --dry-run --yes --device iPhone1,2 --os 4.2.1; echo "$OUT"; echo "RC=$RC")"
+has "branch publish/421"; has "RC=0"; hasnt "has no branch 421"
+end
+
+begin "private repository: 3.1.3 is built from publish/313"
+OUT="$(CLONE="$PRIV"; setup_run none no '' --dry-run --yes --device iPhone1,1 --os 3.1.3; echo "$OUT"; echo "RC=$RC")"
+has "branch publish/313"; has "RC=0"
+end
+
+begin "public repository: 421 is still used under its own name"
+OUT="$(setup_run none no '' --dry-run --yes --device iPhone1,2 --os 4.2.1; echo "$OUT"; echo "RC=$RC")"
+has "branch 421"; hasnt "publish/421"; has "RC=0"
 end
 
 # ---------------------------------------------------------------- add-ons: defaults and Braille Screen Input

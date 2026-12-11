@@ -192,6 +192,11 @@ branch_ref() { # <branch> -> the ref to read it from (local, else origin), or no
     if git -C "$REPO" rev-parse --verify --quiet "refs/heads/$1" > /dev/null; then echo "$1"
     elif git -C "$REPO" rev-parse --verify --quiet "refs/remotes/origin/$1" > /dev/null; then echo "origin/$1"; fi
 }
+# The private VOT2G repository names the build branches publish/313 and publish/421. When a branch is
+# not here under its own name but is under publish/, use that, so one setup.sh serves both repositories.
+resolve_branch() { # <branch> -> <branch>, or publish/<branch> when only that exists
+    if [[ -z "$(branch_ref "$1")" && -n "$(branch_ref "publish/$1")" ]]; then echo "publish/$1"; else echo "$1"; fi
+}
 branch_file() { # <branch> <path in branch> -> its content, or nothing
     local wt="$WORKTREES/$1" ref
     if [[ -f $wt/.git && -f $wt/$2 ]]; then cat "$wt/$2"; return 0; fi
@@ -201,7 +206,7 @@ branch_file() { # <branch> <path in branch> -> its content, or nothing
 has_flag() { grep -q -e "^ *$2)" -e "^ *$2|" <<< "$1"; }   # <script text> <--flag>
 if [[ $OS == 3.1.3 ]]; then BOOT_PATH="bootstrap.sh"; else BOOT_PATH="scripts/armv6_421/bootstrap_421.sh"; fi
 use_branch() { # <branch>: build from it, in worktrees/<branch>, with the options its bootstrap has
-    BRANCH="$1"; WT="$WORKTREES/$BRANCH"; BRANCH_REF="$(branch_ref "$BRANCH")"
+    BRANCH="$(resolve_branch "$1")"; WT="$WORKTREES/$BRANCH"; BRANCH_REF="$(branch_ref "$BRANCH")"
     BOOT_TEXT="$(branch_file "$BRANCH" "$BOOT_PATH")"
     CAP_KNOWN=1; [[ -n $BOOT_TEXT ]] || CAP_KNOWN=0
     if (( CAP_KNOWN )); then
