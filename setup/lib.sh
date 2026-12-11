@@ -62,6 +62,13 @@ dev_model() {
         iPhone1,1) echo M68AP ;; iPhone1,2) echo N82AP ;; iPod1,1) echo N45AP ;; iPod2,1) echo N72AP ;;
     esac
 }
+# The reverse: a hardware model (any case) to its device, or nothing for one VOT2G does not build for.
+model_to_type() {
+    local m d; m="$(tr '[:lower:]' '[:upper:]' <<< "$1")"
+    [[ -n $m ]] || return 0
+    for d in $SETUP_DEVICES; do [[ $(dev_model "$d") == "$m" ]] && { echo "$d"; return 0; }; done
+    return 0
+}
 is_vot2g_device() { case " $SETUP_DEVICES " in *" $1 "*) return 0 ;; esac; return 1; }
 dev_supports_os() { case " $(dev_oses "$1") " in *" $2 "*) return 0 ;; esac; return 1; }
 os_build() { case "$1" in 3.1.3) echo 7E18 ;; 4.2.1) echo 8C148 ;; esac; }
@@ -248,6 +255,18 @@ detect_device() {
         DET_VERS="$(awk '/^ProductVersion/ {print $2}' <<< "$out")"
         DET_BUILD="$(awk '/^BuildVersion/ {print $2}' <<< "$out")"
         DET_MODEL="$(awk '/^HardwareModel/ {print $2}' <<< "$out")"
+        # "ideviceinfo -s" (no pairing) can leave keys out: the iPhone 3G on 4.2.1 answers it with
+        # ProductVersion but no ProductType. Fill whatever is missing from the full query, as Legacy
+        # iOS Kit's device_get_info() does with its second "ideviceinfo".
+        if [[ -z $DET_TYPE || -z $DET_VERS || -z $DET_BUILD || -z $DET_MODEL ]]; then
+            local full; full="$(_idi)" || full=""
+            [[ -n $DET_TYPE ]]  || DET_TYPE="$(awk '/^ProductType/ {print $2}' <<< "$full")"
+            [[ -n $DET_VERS ]]  || DET_VERS="$(awk '/^ProductVersion/ {print $2}' <<< "$full")"
+            [[ -n $DET_BUILD ]] || DET_BUILD="$(awk '/^BuildVersion/ {print $2}' <<< "$full")"
+            [[ -n $DET_MODEL ]] || DET_MODEL="$(awk '/^HardwareModel/ {print $2}' <<< "$full")"
+        fi
+        # Still no ProductType: the hardware model names the device just as well.
+        [[ -n $DET_TYPE ]] || DET_TYPE="$(model_to_type "$DET_MODEL")"
         return 0
     fi
     out="$(_irec)" || out=""
