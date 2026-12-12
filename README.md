@@ -251,9 +251,9 @@ Use this if the phone is already restored to 3.1.3 and jailbroken with Legacy iO
 1. Run `iproxy 2222 22` in another terminal. `iproxy` comes with libimobiledevice, and Legacy iOS Kit ships it in its `bin` folder.
 2. Run `scripts/vot2g/live_install.sh --respring`.
 
-The script checks that the phone is an original iPhone on 3.1.3 and that the system partition has room. It backs up everything it would replace, to the phone and to `backups/phone/` on your computer. Then it unpacks the payload over SSH, loads the speech and VoiceOver services, and restarts SpringBoard so the Accessibility settings appear. Run `scripts/vot2g/live_install.sh --dry-run` first to see every command it will send.
+The script checks that the phone is an original iPhone on 3.1.3 and that the system partition has room. It backs up everything it would replace, to the phone and to `backups/phone/` on your computer. Then it unpacks the payload over SSH, loads the speech and VoiceOver services, and restarts SpringBoard so the Accessibility settings appear. Run `scripts/vot2g/live_install.sh --dry-run` first to see every command it will send. `--stash` (experimental) is for a phone whose system partition is too full and that should not be restored: it puts the payload's new folders (on 3.1.3 VoiceServices.framework, AccessibilityBundles, VoiceOverTouch.app and the like) on the data partition, linked from /, keeps the margin on / at 256 KB instead of 20 MiB, and keeps an undo script on the phone that works over SSH alone (`sh /var/root/vot2g-undo.sh`, then `killall SpringBoard`). It installed VOT2G on a second generation iPod touch on 4.2.1 on 12 December 2026 (VoiceOver working, also after a reboot) but has not been tried on 3.1.3 yet. `--check-space` only checks the room and changes nothing; the `main` branch's `setup.sh` uses it to offer `--stash` when / is too full. Before installing, the script checks that the phone has every command it runs there, and none of them is `wc`. docs/live-install-stash.md explains it.
 
-The live installer is newer than the IPSW route and has not yet been run on a phone, so prefer the IPSW route for now.
+The live installer is newer than the IPSW route and has not yet been run on a phone on 3.1.3, so prefer the IPSW route for now.
 
 ## Your own firmware: this repository contains no Apple files
 
@@ -282,6 +282,7 @@ On Linux and WSL, x86_64 or arm64, your distribution's clang compiles. `scripts/
 - `scripts/m5/test_touchtyping.sh` tests Touch Typing's decisions on your computer: the key margin, typing on lift, the control keys that stay double-tap keys, Direct Touch Typing, and the rotor. `scripts/m5/test_typing_mode_builds.sh` builds and checks `vot` with each combination of the two options, each with and without Braille Screen Input.
 - `scripts/m5/test_securecharacter.sh` tests SecureCharacter's decisions on your computer, and checks a built `vot`'s handling of the announcement against the iPad's. `scripts/m5/test_securecharacter_builds.sh` builds and checks `vot` and the UIKit accessibility bundle with and without it, also together with the typing modes, and checks what the payload does with and without the iPad firmware.
 - `bsi/scripts/test_host.sh` tests the Braille Screen Input library with made-up touches: calibration, chords, swipes, the five-finger limit and the braille table. `scripts/m5/test_bsi_adapter.sh` tests what `vot` does with it: the rotor item, what is spoken, the saved calibration, the swipes, and how a character, a new line and a return are typed with the keyboard's keys.
+- `scripts/vot2g/test_live_install_stash.sh` tests the live install without a phone (ssh and scp stubbed onto a folder standing in for it): that without `--stash` the output and every command sent are unchanged, the commands it checks for on the phone, `--check-space`, and `--stash` with its plan, install, second install and undo, on phones shaped like a second generation iPod touch on 4.2.1 and an original iPhone on 3.1.3.
 - `./bootstrap.sh --dry-run` and `scripts/vot2g/live_install.sh --dry-run` print what they would do.
 
 ## Troubleshooting
@@ -345,7 +346,7 @@ Touch Typing works on an original iPhone (see "Tested on a phone"). Still to try
 
 - testing the Linux build on WSL and on more distributions (so far Ubuntu 24.04 on arm64, and on x86_64 under emulation);
 - testing every voice on real hardware;
-- a live installer that has been tried on a phone.
+- a live installer that has been tried on a phone on 3.1.3, with and without `--stash`.
 
 ## History: from Slide Rule to ARMv6
 
