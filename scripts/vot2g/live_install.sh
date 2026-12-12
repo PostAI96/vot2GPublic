@@ -2,11 +2,13 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # VOT2G live install: puts the payload tar onto a device that is already jailbroken (Legacy iOS Kit's
 # restore with its jailbreak option, or its Jailbreak Device) with OpenSSH, over USB SSH, keeping
-# apps and data. NOT RUN ON A DEVICE YET: it was written and checked offline (bash -n, --dry-run,
-# setup/test_setup.sh). Read it before the first use.
+# apps and data. Without --stash it has NOT BEEN RUN ON A DEVICE YET: it was written and checked
+# offline (bash -n, --dry-run, setup/test_setup.sh, scripts/vot2g/test_live_install_stash.sh). With
+# --stash it installed VOT2G on one iPod touch 2G on 4.2.1 (2026-12-12). Read it before the first use.
 #
 #   scripts/vot2g/live_install.sh [--tar build/ipsw/vot2g.tar] [--device MODEL] [--os 3.1.3|4.2.1]
 #                                 [--host root@localhost] [--port 2222] [--respring] [--stash] [--dry-run]
+#                                 [--check-space]
 #
 # --device: iPhone1,1 (iPhone 2G, the default; M68AP), iPhone1,2 (iPhone 3G; N82AP), iPod1,1 (iPod
 # touch 1st generation; N45AP) or iPod2,1 (iPod touch 2nd generation; N72AP). --os: 3.1.3 (7E18, the
@@ -17,7 +19,10 @@
 # VOT2G_SSH_WRAP (for example "sshpass -p alpine") for a password login.
 #
 # What it does, in order, stopping at the first problem:
-#   1. checks it is the --device model (uname) on the --os build (SystemVersion.plist) with tar on it;
+#   1. checks it is the --device model (uname) on the --os build (SystemVersion.plist), and that it has
+#      every command the install runs there (tar, grep, df, rm, launchctl, scp, and as needed cat,
+#      sleep, killall, and for --stash sh, readlink, ln, mkdir, chown, chmod, rmdir; a Legacy iOS Kit
+#      jailbreak has them all, and nothing uses wc), naming any that is missing;
 #   2. checks the system partition has room for the payload plus 20 MiB (the 2G's stock-size
 #      partition from a non-VOT2G restore may not: then restore with --vot2g instead);
 #   3. backs up every file the payload would replace (in practice only SpringBoard.app's device plist:
@@ -36,8 +41,15 @@
 #      General > Accessibility appears); otherwise the next reboot does that.
 # Undo: unpack the backup tar over / and delete the new files (the tar's own listing says which).
 #
-# --stash (EXPERIMENTAL, off by default, never tried on a device): for a system partition too full
-# for the payload when restoring is not wanted. Like Cydia's old stash, the payload's bulky NEW
+# --check-space: steps 1 and 2 only, then stop: exit 0 when there is room, 3 when there is not (the
+# line starting "NO ROOM:" says how much is free and needed), 1 for any other problem (wrong device or
+# version, a missing command, SSH). Nothing is installed or backed up; with --stash, the path list and
+# the read-only script of step 2 are put in /var/tmp. setup.sh uses it to choose between an ordinary
+# install on top and --stash.
+#
+# --stash (EXPERIMENTAL, off by default; tried on one device, an iPod touch 2G on 4.2.1, where it
+# installed, VoiceOver works, and it survived a reboot): for a system partition too full for the
+# payload when restoring is not wanted. Like Cydia's old stash, the payload's bulky NEW
 # folders (each folder the phone does not have whose parent it has: VoiceServices.framework, the
 # .axbundles, VoiceOverTouch.app's Sounds, ...) and NEW files put straight into a folder the phone
 # already has (VoiceOverTouch.app/vot) are unpacked into /var/stash/vot2g on the data partition,
@@ -54,13 +66,14 @@
 # jobs VOT2G added, removes VOT2G's symlinks, the files and folders it added on /, puts back the files
 # it replaced from the backup tars, and deletes /var/stash/vot2g and itself; nothing else. A later
 # --stash install merges into it, so it always goes back to before the first one. Unknown until
-# tried on a device: launchd, dyld and the frameworks and bundles working through symlinks into /var
-# (mounted nosuid, nodev), sandboxed apps reading accessibility bundles there, VoiceOver and voiced
-# starting. docs/armv6-421.md, "Live install with --stash", has the details.
+# tried on other devices and on 3.1.3: launchd, dyld and the frameworks and bundles working through
+# symlinks into /var (mounted nosuid, nodev), VoiceOver and voiced starting; and, on any device so
+# far, sandboxed App Store apps reading accessibility bundles there. docs/armv6-421.md, "Live
+# install with --stash", has the details.
 set -uo pipefail
 # shellcheck source=scripts/vot2g/lib.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
-DEVICE=iPhone1,1; OS=3.1.3; TAR="$VOT2G_REPO/build/ipsw/vot2g.tar"; HOST="${VOT2G_PHONE_HOST:-root@localhost}"; PORT="${VOT2G_PHONE_PORT:-2222}"; RESPRING=0; STASH=0
+DEVICE=iPhone1,1; OS=3.1.3; TAR="$VOT2G_REPO/build/ipsw/vot2g.tar"; HOST="${VOT2G_PHONE_HOST:-root@localhost}"; PORT="${VOT2G_PHONE_PORT:-2222}"; RESPRING=0; STASH=0; CHECK_SPACE=0
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --tar) TAR="$2"; shift 2 ;;
@@ -70,6 +83,7 @@ while [[ $# -gt 0 ]]; do
         --port) PORT="$2"; shift 2 ;;
         --respring) RESPRING=1; shift ;;
         --stash) STASH=1; shift ;;
+        --check-space) CHECK_SPACE=1; shift ;;
         --dry-run) VOT2G_DRY_RUN=1; shift ;;
         -h|--help) sed -n '2,/^set -uo pipefail/p' "$0" | grep -v -e '^set -uo' -e 'SPDX-License-Identifier' -e '^# VOT2G-[A-Z]*-[BE][EN][GD]' | sed -e 's/^# //' -e 's/^#$//'; exit 0 ;;
         *) die "unknown option $1" ;;
@@ -99,10 +113,27 @@ NEED_KB=$(( $(size_of "$TAR" 2>/dev/null || echo 0) / 1024 + 20480 ))
 if (( STASH )); then   # EXPERIMENTAL; see --stash above
     python3_ok || die "--stash needs Python 3.8 or newer (python3) on this computer"
     STASH_DIR=/var/stash/vot2g; UNDO=/var/root/vot2g-undo.sh; SPLIT="$VOT2G_REPO/build/ipsw/stash_$STAMP"
-    [[ $VOT2G_DRY_RUN == 1 ]] && SPLIT="$(mktemp -d "${TMPDIR:-/tmp}/vot2g-stash.XXXXXX")"
+    [[ $VOT2G_DRY_RUN == 1 || $CHECK_SPACE == 1 ]] && SPLIT="$(mktemp -d "${TMPDIR:-/tmp}/vot2g-stash.XXXXXX")"
     stash_plan() { py "$VOT2G_LIB_DIR/stash_plan.py" "$@"; }
     df_free() { ph "df -k $1" | sed -n 2p | tr -s ' ' | cut -d' ' -f4; }
 fi
+no_room() { # too little space: stops (with --check-space, exit 3)
+    if (( CHECK_SPACE )); then printf 'NO ROOM: %s\n' "$*"; exit 3; fi
+    die "$*"
+}
+
+FB=/System/Library/LaunchDaemons/com.vot2g.firstboot.plist   # (grep reads the whole listing: grep -q under pipefail can fail on SIGPIPE)
+HAS_FB=0
+if { [[ -s $TAR ]] && tar -tf "$TAR" | grep -x "${FB#/}" > /dev/null; } || { [[ $VOT2G_DRY_RUN == 1 && ! -s $TAR ]]; }; then HAS_FB=1; fi
+# Every command this install runs on the phone that its shell does not have built in. A jailbreak
+# with Legacy iOS Kit (Cydia's base system and OpenSSH) has them all; a phone jailbroken another way
+# may lack some (none of these scripts uses wc, which such phones often lack). Asked before anything
+# is changed.
+PHONE_CMDS="tar grep df rm launchctl scp"
+(( HAS_FB )) && PHONE_CMDS+=" cat sleep"
+(( RESPRING )) && PHONE_CMDS+=" killall"
+(( STASH )) && PHONE_CMDS+=" sh readlink ln mkdir chown chmod rmdir"
+CHECK_CMDS="for c in $PHONE_CMDS; do command -v \$c >/dev/null 2>&1 || printf '%s ' \$c; done; true"
 
 step "1. Checking the phone at $HOST port $PORT"
 if [[ $VOT2G_DRY_RUN != 1 ]]; then
@@ -111,13 +142,13 @@ if [[ $VOT2G_DRY_RUN != 1 ]]; then
     build_out="$(ph 'grep -A1 ProductBuildVersion /System/Library/CoreServices/SystemVersion.plist')"
     grep -q ">$BUILD<" <<< "$build_out" \
         || die "the device is not on iOS $OS ($BUILD)"
-    ph 'command -v tar >/dev/null' || die "no tar on the device (was it jailbroken with Legacy iOS Kit?)"
-    ok "$NAME on $OS with tar"
+    missing="$(ph "$CHECK_CMDS")" || die "could not ask the device which commands it has; nothing was changed"
+    missing="${missing% }"
+    [[ -z $missing ]] || die "the device lacks commands this install runs: $missing. A jailbreak with Legacy iOS Kit has them all; on a phone jailbroken another way, install them from Cydia, then try again. Nothing was changed."
+    ok "$NAME on $OS with tar and the other commands the install runs"
 else
     ph 'uname -a'
-fi
-if (( STASH )); then
-    ph 'command -v readlink >/dev/null && command -v ln >/dev/null' || die "--stash needs readlink and ln on the device"
+    ph "$CHECK_CMDS"
 fi
 
 if (( STASH )); then
@@ -158,8 +189,8 @@ if (( STASH )); then
     fi
     if [[ $VOT2G_DRY_RUN != 1 ]]; then
         FREE_KB="$(df_free /)"; FREE_VAR_KB="$(df_free /private/var)"
-        [[ ${FREE_KB:-0} -gt $NEED_KB ]] || die "only ${FREE_KB:-?} KB free on /, need $NEED_KB KB even with --stash ($S_ROOT_KB KB stays on /, plus 256 KB). Nothing was changed."
-        [[ ${FREE_VAR_KB:-0} -gt $NEED_VAR_KB ]] || die "only ${FREE_VAR_KB:-?} KB free on /var, --stash needs $NEED_VAR_KB KB there (the stash $S_STASH_KB KB, the upload $S_UPLOAD_KB KB, the backup $S_BACKUP_KB KB, and 100 MiB kept free). Nothing was changed."
+        [[ ${FREE_KB:-0} -gt $NEED_KB ]] || no_room "only ${FREE_KB:-?} KB free on /, need $NEED_KB KB even with --stash ($S_ROOT_KB KB stays on /, plus 256 KB). Nothing was changed."
+        [[ ${FREE_VAR_KB:-0} -gt $NEED_VAR_KB ]] || no_room "only ${FREE_VAR_KB:-?} KB free on /var, --stash needs $NEED_VAR_KB KB there (the stash $S_STASH_KB KB, the upload $S_UPLOAD_KB KB, the backup $S_BACKUP_KB KB, and 100 MiB kept free). Nothing was changed."
         ok "$FREE_KB KB free on /, need $NEED_KB KB; $FREE_VAR_KB KB free on /var, need $NEED_VAR_KB KB"
     else
         ph 'df -k /'; ph 'df -k /private/var'
@@ -174,11 +205,17 @@ else
         else
             SMALLER="Or build a smaller payload (bootstrap.sh --english-only)."
         fi
-        [[ ${FREE_KB:-0} -gt $NEED_KB ]] || die "only ${FREE_KB:-?} KB free on /, need $NEED_KB KB. Restore with Legacy iOS Kit's --vot2g (setup's --install restore), which grows the partition by the payload; a live install cannot grow it. $SMALLER"
+        [[ ${FREE_KB:-0} -gt $NEED_KB ]] || no_room "only ${FREE_KB:-?} KB free on /, need $NEED_KB KB. Restore with Legacy iOS Kit's --vot2g (setup's --install restore), which grows the partition by the payload; a live install cannot grow it. $SMALLER"
         ok "$FREE_KB KB free"
     else
         ph 'df -k /'
     fi
+fi
+
+if (( CHECK_SPACE )); then
+    echo
+    echo "SPACE CHECK DONE: there is room for $( (( STASH )) && echo 'an install with --stash' || echo 'an install on top'). Nothing was installed."
+    exit 0
 fi
 
 step "3. Backing up what the payload would replace"
@@ -186,8 +223,9 @@ LIST="$VOT2G_REPO/build/ipsw/live_files_$STAMP.txt"
 run mkdir -p "$VOT2G_REPO/build/ipsw" "$VOT2G_REPO/backups/phone"
 [[ $VOT2G_DRY_RUN == 1 ]] || tar -tf "$TAR" | grep -v '/$' > "$LIST"
 put "$LIST" /var/tmp/vot2g_files.txt || die "upload failed"
-ph "cd / && : > /var/tmp/vot2g_existing.txt && while IFS= read -r f; do [ -f \"\$f\" ] && echo \"\$f\" >> /var/tmp/vot2g_existing.txt; done < /var/tmp/vot2g_files.txt; \
-    if [ -s /var/tmp/vot2g_existing.txt ]; then tar -cf /var/root/vot2g-backup-$STAMP.tar -T /var/tmp/vot2g_existing.txt && echo backed up \$(wc -l < /var/tmp/vot2g_existing.txt) files; else echo nothing to back up; fi" \
+# (counted in the shell: a phone jailbroken without Cydia's base system may have no wc)
+ph "cd / && : > /var/tmp/vot2g_existing.txt && n=0 && while IFS= read -r f; do if [ -f \"\$f\" ]; then echo \"\$f\" >> /var/tmp/vot2g_existing.txt; n=\$((n + 1)); fi; done < /var/tmp/vot2g_files.txt; \
+    if [ \$n -gt 0 ]; then tar -cf /var/root/vot2g-backup-$STAMP.tar -T /var/tmp/vot2g_existing.txt && echo backed up \$n files; else echo nothing to back up; fi" \
     || die "the backup on the phone failed; nothing was changed"
 ph "[ -e /var/root/vot2g-backup-$STAMP.tar ]" && { get "/var/root/vot2g-backup-$STAMP.tar" "$VOT2G_REPO/backups/phone/vot2g-backup-$STAMP.tar" \
     || die "could not copy the backup to this computer; nothing was changed"; ok "backup: backups/phone/vot2g-backup-$STAMP.tar"; }
@@ -219,8 +257,7 @@ step "5. Loading the speech daemon's and VoiceOver's launchd jobs"
 ph 'for j in com.apple.voiced com.apple.VoiceOverTouch; do launchctl list | grep -q "$j\$" || launchctl load /System/Library/LaunchDaemons/$j.plist; done; launchctl list | grep -E "voiced|VoiceOverTouch"' \
     || warn "launchctl did not list both jobs; a reboot loads them"
 
-FB=/System/Library/LaunchDaemons/com.vot2g.firstboot.plist   # (grep reads the whole listing: grep -q under pipefail can fail on SIGPIPE)
-if { [[ -s $TAR ]] && tar -tf "$TAR" | grep -x "${FB#/}" > /dev/null; } || { [[ $VOT2G_DRY_RUN == 1 && ! -s $TAR ]]; }; then
+if (( HAS_FB )); then
     step "6. Running the first-boot job (Triple-click Home or VoiceOver on, where not set yet)"
     ph "rm -f /var/mobile/Library/Preferences/com.vot2g.firstboot.done; launchctl unload $FB 2>/dev/null; launchctl load $FB && sleep 3 && cat /var/mobile/Library/Preferences/com.vot2g.firstboot.done" \
         || warn "the first-boot job did not report back; it runs again at the next boot (its record: /var/mobile/Library/Preferences/com.vot2g.firstboot.done)"

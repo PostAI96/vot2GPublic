@@ -2,7 +2,7 @@
 
 VOT2G brings VoiceOver, Apple's screen reader, to the iOS devices Apple never gave it to: the ones with an ARMv6 processor. Those are the original iPhone, the iPhone 3G, and the first and second generation iPod touch.
 
-**Today VOT2G is tested and working on two of them: the original iPhone (the iPhone 2G, model iPhone1,1) and the first generation iPod touch (model iPod1,1) running iPhone OS 3.1.3.** The others have builds ready for testing on hardware.
+**Today VOT2G supports one of them: the original iPhone (the iPhone 2G, model iPhone1,1) running iPhone OS 3.1.3.** The others are on the roadmap. They are planned, not working yet.
 
 Apple introduced VoiceOver on the iPhone 3GS in 2009 and never shipped it for the earlier devices. Their ARMv6 processors cannot run the 3GS's ARMv7 code. VOT2G rewrites VoiceOver's programs as ARMv6 code. It then adds Apple's own VoiceOver resources, in every language and with every voice, which it takes from your own copy of the 3GS firmware. The goal is simple: a blind person can pick up one of these devices and use it.
 
@@ -18,7 +18,7 @@ VOT2G is an independent project. It is not affiliated with, authorized by or end
 
 ## What you need
 
-- **An original iPhone (iPhone1,1) or a first generation iPod touch (iPod1,1)** on iPhone OS 3.1.3, or one you are willing to restore to 3.1.3 (the other ARMv6 models are also built with `--device`, untested on hardware so far).
+- **An original iPhone (iPhone1,1)** on iPhone OS 3.1.3, or one you are willing to restore to 3.1.3. It is the only supported device today.
 - **A Mac or a Linux computer** (x86_64 or arm64). On Windows, use a WSL Ubuntu and run everything inside it.
 - **Building works on both.** On a Mac it uses Apple's command line tools. On Linux and WSL, the bootstrap first builds cctools-port, the open-source port of Apple's linker and tools, which takes a few minutes the first time (see "Build from source only" below).
 - **About 6 GB of free disk space.**
@@ -26,17 +26,17 @@ VOT2G is an independent project. It is not affiliated with, authorized by or end
 
 ## Supported devices
 
-**Supported and tested on hardware today:**
+**Supported today:**
 
 - **The original iPhone (iPhone1,1) on iPhone OS 3.1.3, build 7E18.**
-- **The first generation iPod touch (iPod1,1) on iPhone OS 3.1.3, build 7E18** (`docs/ipod1g-313.md`). Optional **Piezo Earcons** for the first generation iPod touch are tested and working on the `vot2g-piezo` branch (`--device iPod1,1 --piezo-earcons yes`).
 
 **Built, never installed on a device yet** (`--device`, see "Options"; the payload builds, and the restore and live install accept these devices, but nobody has tried one on hardware):
 
 - **The iPhone 3G** (iPhone1,2) on 3.1.3. It takes the original iPhone's build.
+- **The first generation iPod touch** (iPod1,1) on 3.1.3 (`docs/ipod1g-313.md`).
 - **The second generation iPod touch** (iPod2,1) on 3.1.3. It takes the first generation's build.
 
-iOS 4.2.1 for the iPhone 3G and the second generation iPod touch is on the `421` branch.
+iOS 4.2.1 for the iPhone 3G and the second generation iPod touch is on the `421` branch. There, a second generation iPod touch on 4.2.1 has VOT2G from the experimental live install with `--stash` ("Install route 2"), with VoiceOver working, also after a reboot.
 
 **Planned, not working yet:** custom iPhone 3GS builds of 3.1.3.
 
@@ -209,9 +209,9 @@ Use this if the phone is already restored to 3.1.3 and jailbroken with Legacy iO
 1. Run `iproxy 2222 22` in another terminal. `iproxy` comes with libimobiledevice, and Legacy iOS Kit ships it in its `bin` folder.
 2. Run `scripts/vot2g/live_install.sh --respring`.
 
-The script checks that the phone is an original iPhone on 3.1.3 and that the system partition has room. It backs up everything it would replace, to the phone and to `backups/phone/` on your computer. Then it unpacks the payload over SSH, loads the speech and VoiceOver services, and restarts SpringBoard so the Accessibility settings appear. Run `scripts/vot2g/live_install.sh --dry-run` first to see every command it will send. `--stash` (experimental, never run on a device) is for a phone whose system partition is too full and that should not be restored: it puts the payload's new folders and new files (such as `vot`) on the data partition, linked from /, keeps the margin on / at 256 KB instead of 20 MiB, and keeps an undo script that works over SSH alone; docs/armv6-421.md, "Live install with --stash", explains it.
+The script checks that the phone is an original iPhone on 3.1.3 and that the system partition has room. It backs up everything it would replace, to the phone and to `backups/phone/` on your computer. Then it unpacks the payload over SSH, loads the speech and VoiceOver services, and restarts SpringBoard so the Accessibility settings appear. Run `scripts/vot2g/live_install.sh --dry-run` first to see every command it will send. `--stash` (experimental) is for a phone whose system partition is too full and that should not be restored: it puts the payload's new folders and new files (such as `vot`) on the data partition, linked from /, keeps the margin on / at 256 KB instead of 20 MiB, and keeps an undo script on the phone, `/var/root/vot2g-undo.sh`, that works over SSH alone (`sh /var/root/vot2g-undo.sh`, then `killall SpringBoard`). On 12 December 2026 it installed VOT2G on a second generation iPod touch on 4.2.1, where VoiceOver works and survived a reboot; it has not been tried on other devices yet. `--check-space` only checks the room (with or without `--stash`) and changes nothing; the `main` branch's `setup.sh` uses it to offer `--stash` when / is too full. Before installing, the script checks that the phone has every command it runs there, and none of them is `wc`. docs/armv6-421.md, "Live install with --stash", explains it.
 
-The live installer is newer than the IPSW route and has not yet been run on a phone, so prefer the IPSW route for now.
+Without `--stash` the live installer has not yet been run on a phone, so prefer the IPSW route for now; with `--stash` it has run on one second generation iPod touch on 4.2.1.
 
 ## Your own firmware: this repository contains no Apple files
 
@@ -238,6 +238,7 @@ On Linux and WSL, x86_64 or arm64, your distribution's clang compiles. `scripts/
 - `scripts/vot2g/test_restore_hooks.sh [path to restore.sh]` runs Legacy iOS Kit's real `restore.sh` functions with a stand-in for the IPSW tool. It checks that Legacy iOS Kit's own sizing is kept, that the payload is included and counted, the 512 MiB limit, and that nothing changes without `--vot2g`. Without an argument, it tests the Legacy iOS Kit checkout the bootstrap made.
 - `scripts/vot2g/measure_partition.sh --lik Legacy-iOS-Kit` repeats the IPSW build's grow-and-merge on the real root filesystem, and reports the free space.
 - `scripts/m5/test_touchtyping.sh` tests Touch Typing's decisions on your computer: the key margin, typing on lift, the control keys that stay double-tap keys, Direct Touch Typing, and the rotor. `scripts/m5/test_typing_mode_builds.sh` builds and checks `vot` with each combination of the two options.
+- `scripts/vot2g/test_live_install_stash.sh` tests the live install without a phone (ssh and scp stubbed onto a folder standing in for it): that without `--stash` the output and every command sent are unchanged, the commands it checks for on the phone, `--check-space`, and `--stash` with its plan, install, second install and undo, on phones shaped like a second generation iPod touch on 4.2.1 and an original iPhone on 3.1.3.
 - `./bootstrap.sh --dry-run` and `scripts/vot2g/live_install.sh --dry-run` print what they would do.
 
 ## Troubleshooting
@@ -269,7 +270,7 @@ Everything in this section is planned. None of it works yet.
 
 ### More ARMv6 devices
 
-The original iPhone and the first generation iPod touch are tested on hardware on iPhone OS 3.1.3. Next on the list for hardware testing are the remaining ARMv6 devices: the iPhone 3G and the second generation iPod touch. They share the original iPhone's processor family, so VOT2G's ARMv6 code is the starting point. Each still needs hardware testing and version-specific work:
+Next on the list are the other ARMv6 devices: the iPhone 3G, and the first and second generation iPod touch. They share the original iPhone's processor family, so VOT2G's ARMv6 code is the starting point. Each still needs its own work and testing:
 
 - its own firmware and accessibility bundles;
 - hardware differences, such as the iPod touch having no phone;
@@ -293,7 +294,7 @@ Touch Typing works on an original iPhone (see "Tested on a phone"). Still to try
 
 - testing the Linux build on WSL and on more distributions (so far Ubuntu 24.04 on arm64, and on x86_64 under emulation);
 - testing every voice on real hardware;
-- a live installer that has been tried on a phone.
+- an ordinary live install (without `--stash`) tried on a phone, and `--stash` tried on more devices and on 3.1.3.
 
 ## History: from Slide Rule to ARMv6
 

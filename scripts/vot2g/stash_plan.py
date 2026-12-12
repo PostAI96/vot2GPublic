@@ -26,12 +26,16 @@ our own stash symlink (status l):
     device plist (SpringBoard.app/*AP.plist) is not stashed itself (those files stay real files on /),
     only its absent subfolders.
   - file links: each absent regular file put straight into a folder the phone has (VoiceOverTouch.app/vot
-    in practice), except those launchd and device plists, which always stay real files on /.
+    in practice), except those launchd and device plists and the libraries straight in /usr/lib
+    (libAccessibility.dylib in the 3.1.3 payload), which always stay real files on /.
 Never anything the phone already has: a file that replaces one of the phone's stays a real file on /
 (and is backed up), so none of Apple's files or folders is moved or linked. A folder or file smaller
 than --min-kb (default 16 KB, four 4 KiB blocks; its symlink takes one) stays on /, since stashing it
 saves nothing worthwhile; an earlier stash link is stashed again whatever its size. A path the phone
 did not answer about counts as existing, so it is never stashed and never deleted by the undo.
+
+The scripts run on the phone use only sh, readlink, ln, rm, rmdir, tar and launchctl (no wc), and
+each checks first for the ones it needs (live_install.sh asks for all of them before installing).
 
 Sizes are estimates of what the files take on an HFS+ volume with 4 KiB allocation blocks: each
 regular file rounded up to whole blocks, plus one block per symlink on /. Owners, groups, modes and
@@ -68,6 +72,8 @@ def is_keep(p):
     if head.endswith("LaunchDaemons") and base.endswith(".plist"):
         return True
     if head.endswith("SpringBoard.app") and base.endswith("AP.plist"):
+        return True
+    if head == "usr/lib":   # a library straight in /usr/lib (libAccessibility.dylib on 3.1.3): as Cydia's stash, never linked
         return True
     return False
 
@@ -114,6 +120,7 @@ STATUS_SCRIPT = r"""#!/bin/sh
 # VOT2G live install, EXPERIMENTAL --stash: what the phone has of each payload path (read-only).
 R=%(root)s
 S=%(stash)s
+command -v readlink >/dev/null 2>&1 || { echo "STOPPED: the phone has no readlink"; exit 1; }
 while IFS= read -r p; do
     if [ -L "$R/$p" ]; then
         if [ "$(readlink "$R/$p" 2>/dev/null)" = "$S/$p" ]; then echo "l $p"; else echo "L $p"; fi
@@ -264,6 +271,7 @@ def write_undo(path, a, lists):
         "R=%s" % q(a.root),
         "S=%s" % q(a.root + a.stash_dir),
         'case "$S" in *%s) ;; *) echo "STOPPED: unexpected stash folder $S"; exit 1 ;; esac' % a.stash_dir,
+        'for c in readlink rm rmdir tar; do command -v $c >/dev/null 2>&1 || { echo "STOPPED: the phone has no $c, which the undo needs; nothing was changed"; exit 1; }; done',
     ]
     for b in backups:
         w.append('[ -f "$R"%s ] || { echo "STOPPED: the backup %s is missing; nothing was changed"; exit 1; }' % (q(b), b))
@@ -374,6 +382,7 @@ def cmd_plan(a):
         fh.write("#!/bin/sh\n# VOT2G live install, EXPERIMENTAL --stash: a symlink on / for each stashed folder (link)\n"
                  "# and each stashed file (flink).\n")
         fh.write("R=%s\nS=%s\n" % (q(a.root), q(a.root + a.stash_dir)))
+        fh.write('for c in readlink ln; do command -v $c >/dev/null 2>&1 || { echo "STOPPED: the phone has no $c"; exit 1; }; done\n')
         fh.write('link() {\n'
                  '    if [ -L "$R/$1" ]; then\n'
                  '        [ "$(readlink "$R/$1")" = "$S/$1" ] && return 0\n'

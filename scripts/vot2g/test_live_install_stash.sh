@@ -8,17 +8,23 @@
 #
 # Checks: without --stash, the output and every command sent are the same as the committed
 # live_install.sh's (git HEAD), in a dry run and in a stubbed real run, and its / margin stays 20 MiB;
+# the commands the phone runs are asked for up front (a missing one stops the install before anything
+# changes), none of them is wc, and the phone-side scripts check for theirs;
 # stash_plan.py picks the right folders (absent with a present parent, coarsest, not below 16 KB, not
 # holding a launchd or device plist, an earlier stash link again, unknown paths left alone) and the
 # right files (absent, straight in a folder the phone has, 16 KB or more, not a launchd or device
-# plist; never a file that replaces the phone's; an earlier file link again) and its space
+# plist nor a library straight in /usr/lib; never a file that replaces the phone's; an earlier file
+# link again) and its space
 # arithmetic; root.tar and stash.tar keep every member's owner, group and mode; the stubbed --stash
 # install unpacks, makes folder and file links, backs up and replaces as planned, keeps modes, refuses
 # too little room on / (what stays there plus 256 KB) or /var with the exact numbers, runs again over
 # itself (merging the undo, file links included); its undo script leaves the stand-in / as it was
 # (only the empty /var/stash, the backups and the uploaded lists remain), touching nothing under
 # /var/mobile; and a phone shaped like Stephen's iPod touch 2G (a payload laid out like the 4.2.1 one,
-# 1,788 KB free on /) passes the / check with --stash and is refused without it.
+# 1,788 KB free on /) passes the / check with --stash and is refused without it; --check-space
+# (steps 1 and 2 only) exits 0 with room, 3 without, 1 for a wrong device or a missing command, and
+# changes nothing; and an original iPhone on 3.1.3 (no VoiceOver in its firmware: VoiceOverTouch.app,
+# AccessibilityBundles and VoiceServices.framework each one folder link) installs and undoes cleanly.
 # Optional: VOT2G_STASH_REAL_TAR=<payload tar> VOT2G_STASH_REAL_LISTING=<rootfs_listing.txt> prints the
 # plan for a real payload against a real firmware listing. VOT2G_TEST_KEEP=1 keeps the temporary folder.
 set -uo pipefail
@@ -52,8 +58,9 @@ cat > "$T/bin/ssh" <<'EOF'
 # stub ssh: the last argument is the command; paths on the phone are rewritten into $FAKE.
 cmd="${!#}"; echo "ssh $cmd" >> "$STUB_LOG"
 case "$cmd" in
-    'uname -a') echo "Darwin iPod 10.4.0 Darwin Kernel Version 10.4.0: root:xnu-1504.58.28~3/RELEASE_ARM_S5L8720X N72AP"; exit 0 ;;
-    *ProductBuildVersion*) printf '\t<key>ProductBuildVersion</key>\n\t<string>8C148</string>\n'; exit 0 ;;
+    'uname -a') echo "Darwin iPod 10.4.0 Darwin Kernel Version 10.4.0: root:xnu-1504.58.28~3/RELEASE_ARM_S5L8720X ${STUB_MODEL:-N72AP}"; exit 0 ;;
+    *ProductBuildVersion*) printf '\t<key>ProductBuildVersion</key>\n\t<string>%s</string>\n' "${STUB_BUILD:-8C148}"; exit 0 ;;
+    *'command -v $c '*) if [ -n "${STUB_MISSING:-}" ]; then printf '%s ' $STUB_MISSING; exit 0; fi ;;   # a phone that lacks these commands
     'df -k /') printf 'Filesystem 1024-blocks Used Available Capacity Mounted on\n/dev/disk0s1 600000 1 %s 99%% /\n' "$FREE_ROOT"; exit 0 ;;
     'df -k /private/var') printf 'Filesystem 1024-blocks Used Available Capacity Mounted on\n/dev/disk0s2 8000000 1 %s 50%% /private/var\n' "$FREE_VAR"; exit 0 ;;
     'df -k / /private/var') printf 'Filesystem 1024-blocks Used Available Capacity Mounted on\n/dev/disk0s1 600000 1 %s 99%% /\n/dev/disk0s2 8000000 1 %s 50%% /private/var\n' "$FREE_ROOT" "$FREE_VAR"; exit 0 ;;
@@ -75,6 +82,7 @@ fi
 EOF
 printf '#!/bin/sh\necho "launchctl $*" >> "$STUB_LOG"\n[ "$1" = list ] && echo "-\t0\tcom.apple.voiced" && echo "-\t0\tcom.apple.VoiceOverTouch"\nexit 0\n' > "$T/bin/launchctl"
 printf '#!/bin/sh\necho "killall $*" >> "$STUB_LOG"\nexit 0\n' > "$T/bin/killall"
+printf '#!/bin/sh\nexit 0\n' > "$T/bin/chown"   # (the stub ssh drops "chown root:wheel"; this one only answers command -v)
 chmod +x "$T/bin/"*
 export PATH="$T/bin:$PATH" STUB_LOG FAKE FREE_ROOT FREE_VAR NO_COLOR=1
 
@@ -180,6 +188,22 @@ bash "$T/new/scripts/vot2g/live_install.sh" --tar "$PAYLOAD" --device iPod2,1 --
 check "no --stash: the margin on / is still 20 MiB (need the tar's size plus 20480 KB)" \
     grep -q "only 1788 KB free on /, need $(( $(wc -c < "$PAYLOAD") / 1024 + 20480 )) KB\. Restore with" "$T/margin.out"
 
+# ---- 1b. the commands the phone runs: checked up front, and no wc ----------------------------------------
+FAKE="$T/phone_cmds"; STUB_LOG="$T/log_cmds"; : > "$STUB_LOG"; mk_phone "$FAKE"; FREE_ROOT=900000; FREE_VAR=900000
+STUB_MISSING="readlink chown" bash "$T/new/scripts/vot2g/live_install.sh" --stash --tar "$PAYLOAD" --device iPod2,1 --os 4.2.1 > "$T/cmds.out" 2>&1
+check "a phone without readlink and chown: --stash stops, naming them" grep -q 'STOPPED: the device lacks commands this install runs: readlink chown\. A jailbreak with Legacy iOS Kit has them all' "$T/cmds.out"
+check "a phone without readlink and chown: nothing changed (no stash, no backup, no upload)" \
+    bash -c "test ! -e '$FAKE/var/stash' && ! ls '$FAKE'/var/root/vot2g-backup-*.tar && test ! -e '$FAKE/var/tmp/vot2g_paths.txt'"
+STUB_LOG="$T/log_cmds2"; : > "$STUB_LOG"; STUB_MISSING="killall" bash "$T/new/scripts/vot2g/live_install.sh" --tar "$PAYLOAD" --device iPod2,1 --os 4.2.1 --respring > "$T/cmds2.out" 2>&1
+check "a phone without killall: --respring stops before the space check" bash -c "grep -q 'lacks commands this install runs: killall' '$T/cmds2.out' && ! grep -q 'df -k' '$STUB_LOG'"
+check "the command check asks for tar grep df rm launchctl scp killall, and the stash ones only with --stash" \
+    bash -c "grep -q 'for c in tar grep df rm launchctl scp killall; do command -v' '$STUB_LOG' && ! grep -q 'readlink' '$STUB_LOG'"
+check "the command check asks for the stash ones with --stash" grep -q 'for c in tar grep df rm launchctl scp sh readlink ln mkdir chown chmod rmdir; do' "$T/log_cmds"
+FAKE="$T/phone_cmds"; STUB_LOG="$T/log_cmds3"; : > "$STUB_LOG"
+bash "$T/new/scripts/vot2g/live_install.sh" --tar "$PAYLOAD" --device iPod2,1 --os 4.2.1 > "$T/cmds3.out" 2>&1
+check "no wc in any command sent to the phone" bash -c "! grep -qw wc '$STUB_LOG'"
+check "the backup still says how many files it backed up (counted in the shell)" grep -q '^backed up 2 files$' "$T/cmds3.out"
+
 # ---- 2. stash_plan.py ---------------------------------------------------------------------------------
 FAKE="$T/phone_plan"; mk_phone "$FAKE" foreign
 $PY "$HERE/stash_plan.py" list "$PAYLOAD" > "$T/paths.txt"
@@ -242,6 +266,8 @@ check "links.sh: a file link for vot" grep -qxF "flink 'System/Library/CoreServi
 undo_links() { sed -n "/VOT2G_LINKS'\$/,/^VOT2G_LINKS\$/p" "$1" | sed '1d;$d'; }
 undo_links "$T/plan/undo.sh" > "$T/plan_links"
 check "undo.sh: lists the file link with the links" grep -qx System/Library/CoreServices/VoiceOverTouch.app/vot "$T/plan_links"
+check "status, links and undo scripts: no wc, and each checks first for the commands it needs" \
+    bash -c "! grep -qw wc '$T/status.sh' '$T/plan/links.sh' '$T/plan/undo.sh' && grep -q 'command -v readlink' '$T/status.sh' && grep -q 'for c in readlink ln; do command -v' '$T/plan/links.sh' && grep -q 'for c in readlink rm rmdir tar; do command -v' '$T/plan/undo.sh'"
 check "undo.sh: no command mentions /var/mobile" bash -c "! grep -v '^#' '$T/plan/undo.sh' | grep -q /var/mobile"
 $PY "$HERE/stash_plan.py" plan --tar "$PAYLOAD" --status "$T/status.txt" --out "$T/plan_m" --backup /var/root/b.tar --stash-dir /var/mobile/x > /dev/null 2>&1
 check "plan: refuses a stash folder under /var/mobile" test $? -ne 0
@@ -256,6 +282,20 @@ check "plan: an earlier file link is stashed again whatever its size" grep -qx '
 sed 's|^- System/Library/LaunchDaemons/com.apple.bigjob.plist$|l System/Library/LaunchDaemons/com.apple.bigjob.plist|' "$T/status.txt" > "$T/status_kl.txt"
 $PY "$HERE/stash_plan.py" plan --tar "$PAYLOAD" --status "$T/status_kl.txt" --out "$T/plan_kl" --backup /var/root/b.tar > /dev/null 2>&1
 check "plan: refuses an earlier file link at a launchd plist" test $? -ne 0
+
+# a new library straight in /usr/lib (libAccessibility.dylib in the 3.1.3 payload) stays a real file on /
+$PY - "$T/lib.tar" <<'PYEOF'
+import io, sys, tarfile
+with tarfile.open(sys.argv[1], "w", format=tarfile.GNU_FORMAT) as t:
+    for p in ("usr", "usr/lib"):
+        ti = tarfile.TarInfo(p); ti.type = tarfile.DIRTYPE; ti.mode = 0o755; t.addfile(ti)
+    data = b"L" * 40000; ti = tarfile.TarInfo("usr/lib/libAccessibility.dylib"); ti.size = len(data); ti.mode = 0o755
+    t.addfile(ti, io.BytesIO(data))
+PYEOF
+printf 'd usr\nd usr/lib\n- usr/lib/libAccessibility.dylib\n' > "$T/lib_status.txt"
+$PY "$HERE/stash_plan.py" plan --tar "$T/lib.tar" --status "$T/lib_status.txt" --out "$T/plan_lib" --backup /var/root/b.tar > "$T/plan_lib.env"
+check "plan: a new 40 KB library straight in /usr/lib is never a file link" \
+    bash -c "grep -qx ROOTS=0 '$T/plan_lib.env' && grep -qx 'keep  usr/lib/libAccessibility.dylib' '$T/plan_lib/plan.txt'"
 
 # ---- 3. dry run with --stash ----------------------------------------------------------------------------
 VOT2G_STASH_STATUS="$T/status.txt" bash "$T/new/scripts/vot2g/live_install.sh" --dry-run --stash --tar "$PAYLOAD" --device iPod2,1 --os 4.2.1 --respring > "$T/dry_stash.out" 2>&1
@@ -409,6 +449,105 @@ bash "$T/new/scripts/vot2g/live_install.sh" --tar "$SPAYLOAD" --device iPod2,1 -
 check "Stephen-like without --stash: refused, needing the tar's size plus 20 MiB" \
     grep -q "only 1788 KB free on /, need $(( $(wc -c < "$SPAYLOAD") / 1024 + 20480 )) KB\. Restore with" "$T/s_nostash.out"
 check "Stephen-like without --stash: nothing installed" test ! -e "$FAKE/System/Library/CoreServices/VoiceOverTouch.app/vot"
+# ---- 4c. --check-space (what setup.sh asks before offering an install on top or --stash) -----------------
+chk() { # <phone folder> <free on /> <args...>: runs live_install.sh --check-space, sets CHK_RC
+    FAKE="$1"; FREE_ROOT="$2"; FREE_VAR=999999; shift 2; STUB_LOG="$FAKE.log"; : > "$STUB_LOG"
+    bash "$T/new/scripts/vot2g/live_install.sh" --check-space --device iPod2,1 --os 4.2.1 "$@" > "$FAKE.out" 2>&1; CHK_RC=$?
+}
+mk_phone "$T/phone_chk"; snapshot "$T/phone_chk" > "$T/chk_before"
+chk "$T/phone_chk" 900000 --tar "$SPAYLOAD"
+check "--check-space with room: exit 0" test "$CHK_RC" = 0
+check "--check-space with room: says so" grep -q '^SPACE CHECK DONE: there is room for an install on top\. Nothing was installed\.$' "$T/phone_chk.out"
+check "--check-space: no backup, no upload, no payload sent" bash -c "! grep -qE 'tar -cf|vot2g\.tar|vot2g_files' '$T/phone_chk.log' && ! ls '$T'/phone_chk/var/root/vot2g-backup-*.tar"
+snapshot "$T/phone_chk" > "$T/chk_after"
+same "--check-space: the stand-in phone is unchanged" "$T/chk_before" "$T/chk_after"
+chk "$T/phone_chk" 1788 --tar "$SPAYLOAD"
+check "--check-space without room: exit 3" test "$CHK_RC" = 3
+check "--check-space without room: the NO ROOM line with the numbers" grep -q "^NO ROOM: only 1788 KB free on /, need $(( $(wc -c < "$SPAYLOAD") / 1024 + 20480 )) KB\. Restore with" "$T/phone_chk.out"
+check "--check-space without room: no STOPPED line" bash -c "! grep -q STOPPED '$T/phone_chk.out'"
+before_splits="$(ls -d "$T"/new/build/ipsw/stash_* 2>/dev/null | wc -l | tr -d ' ')"
+chk "$T/phone_chk" 1788 --tar "$SPAYLOAD" --stash
+check "--check-space --stash on a phone like Stephen's: exit 0, room with --stash" \
+    bash -c "test '$CHK_RC' = 0 && grep -q '^SPACE CHECK DONE: there is room for an install with --stash\.' '$T/phone_chk.out' && grep -q '1788 KB free on /, need 692 KB' '$T/phone_chk.out'"
+check "--check-space --stash: nothing stashed, no undo script, no backup" \
+    bash -c "test ! -e '$T/phone_chk/var/stash' -a ! -e '$T/phone_chk/var/root/vot2g-undo.sh' && ! ls '$T'/phone_chk/var/root/vot2g-backup-*.tar"
+check "--check-space --stash: its plan goes to a temporary folder, not build/ipsw" test "$(ls -d "$T"/new/build/ipsw/stash_* 2>/dev/null | wc -l | tr -d ' ')" = "$before_splits"
+chk "$T/phone_chk" 692 --tar "$SPAYLOAD" --stash
+check "--check-space --stash without room: exit 3 with the numbers" \
+    bash -c "test '$CHK_RC' = 3 && grep -q '^NO ROOM: only 692 KB free on /, need 692 KB even with --stash (436 KB stays on /, plus 256 KB)' '$T/phone_chk.out'"
+STUB_MODEL=N82AP chk "$T/phone_chk" 900000 --tar "$SPAYLOAD"
+check "--check-space on another model: exit 1 (not 3)" bash -c "test '$CHK_RC' = 1 && grep -q 'this is not an iPod touch 2nd generation' '$T/phone_chk.out'"
+STUB_MISSING=scp chk "$T/phone_chk" 900000 --tar "$SPAYLOAD"
+check "--check-space on a phone lacking a command: exit 1" bash -c "test '$CHK_RC' = 1 && grep -q 'lacks commands this install runs: scp' '$T/phone_chk.out'"
+snapshot "$T/phone_chk" > "$T/chk_after"
+same "--check-space, all runs: the stand-in phone is unchanged outside /var/tmp" "$T/chk_before" "$T/chk_after"
+
+# ---- 4d. 3.1.3: an original iPhone whose firmware has no VoiceOver at all ----------------------------------
+# A payload laid out like the 3.1.3 one: VoiceOverTouch.app (vot about 600 KB), AccessibilityBundles and
+# VoiceServices.framework are all new on these devices, so each is one folder link (vot goes with its
+# app); M68AP.plist replaces the phone's (stays, backed up); the two launchd plists stay. On /: 4 + 4 +
+# 4 KB of files plus 3 links * 4 = 24 KB; / needs 24 + 256 = 280 KB.
+OPAYLOAD="$T/orig313.tar"
+$PY - "$OPAYLOAD" <<'PYEOF'
+import io, sys, tarfile
+L = "System/Library/"
+items = [("System", None), ("System/Library", None)]
+for d in ["PrivateFrameworks", "CoreServices", "CoreServices/SpringBoard.app", "LaunchDaemons"]:
+    items.append((L + d, None))
+def f(p, kb, mode=0o644): items.append((L + p, (kb, mode)))
+def d(p): items.append((L + p, None))
+d("CoreServices/VoiceOverTouch.app"); f("CoreServices/VoiceOverTouch.app/vot", 600, 0o755); f("CoreServices/VoiceOverTouch.app/Info.plist", 3)
+d("CoreServices/VoiceOverTouch.app/Sounds"); f("CoreServices/VoiceOverTouch.app/Sounds/a.aiff", 40)
+d("AccessibilityBundles")
+for i in range(5):
+    d("AccessibilityBundles/B%d.axbundle" % i); f("AccessibilityBundles/B%d.axbundle/B%d" % (i, i), 20, 0o755)
+d("PrivateFrameworks/VoiceServices.framework"); f("PrivateFrameworks/VoiceServices.framework/VoiceServices", 400, 0o755)
+f("CoreServices/SpringBoard.app/M68AP.plist", 2)
+f("LaunchDaemons/com.apple.voiced.plist", 1); f("LaunchDaemons/com.apple.VoiceOverTouch.plist", 1)
+with tarfile.open(sys.argv[1], "w", format=tarfile.GNU_FORMAT) as t:
+    for i, (p, spec) in enumerate(items):
+        ti = tarfile.TarInfo(p); ti.uid = ti.gid = 0; ti.uname, ti.gname = "root", "wheel"; ti.mtime = 1700000000
+        if spec is None:
+            ti.type = tarfile.DIRTYPE; ti.mode = 0o755; t.addfile(ti)
+        else:
+            kb, ti.mode = spec; data = bytes([65 + i % 26]) * (kb * 1024 - 7)
+            ti.size = len(data); t.addfile(ti, io.BytesIO(data))
+PYEOF
+mk_phone313() { # <folder>: an original iPhone on 3.1.3, no VoiceOver at all
+    local R="$1" L="$1/System/Library"
+    mkdir -p "$L/PrivateFrameworks/Apple.framework" "$L/CoreServices/SpringBoard.app" "$L/LaunchDaemons" \
+        "$R/var/tmp" "$R/var/root" "$R/var/mobile/Library/Preferences"
+    echo apple > "$L/PrivateFrameworks/Apple.framework/Apple"; echo stock-plist > "$L/CoreServices/SpringBoard.app/M68AP.plist"
+    echo keep-me > "$R/var/mobile/Library/Preferences/com.apple.Accessibility.plist"
+}
+FAKE="$T/phone_313"; STUB_LOG="$T/log_313"; : > "$STUB_LOG"; mk_phone313 "$FAKE"; snapshot "$FAKE" > "$T/313_before"
+FREE_ROOT=300; FREE_VAR=999999; export STUB_MODEL=M68AP STUB_BUILD=7E18
+$PY "$HERE/stash_plan.py" list "$OPAYLOAD" > "$T/o_paths.txt"
+$PY "$HERE/stash_plan.py" status-script --root "$FAKE" > "$T/o_status.sh"; sh "$T/o_status.sh" "$T/o_paths.txt" > "$T/o_status.txt"
+VOT2G_STASH_STATUS="$T/o_status.txt" bash "$T/new/scripts/vot2g/live_install.sh" --dry-run --stash --tar "$OPAYLOAD" --device iPhone1,1 --os 3.1.3 --respring > "$T/o_dry.out" 2>&1
+check "3.1.3 dry run --stash: 3 folder links, no file link, 24 KB stays on /" \
+    grep -q '^    EXPERIMENTAL --stash: 3 new folders and 0 new files, .*; 3 files, 24 KB with the links, stay on /:' "$T/o_dry.out"
+check "3.1.3 dry run --stash: VoiceOverTouch.app, AccessibilityBundles and VoiceServices.framework are the folder links" \
+    bash -c "grep -qx '  *[0-9]* KB  /System/Library/CoreServices/VoiceOverTouch.app' '$T/o_dry.out' && grep -qx '  *[0-9]* KB  /System/Library/AccessibilityBundles' '$T/o_dry.out' && grep -qx '  *[0-9]* KB  /System/Library/PrivateFrameworks/VoiceServices.framework' '$T/o_dry.out'"
+check "3.1.3 dry run --stash: / needs 24 + 256 = 280 KB" grep -q 'would need 280 KB free on / and' "$T/o_dry.out"
+bash "$T/new/scripts/vot2g/live_install.sh" --check-space --tar "$OPAYLOAD" --device iPhone1,1 --os 3.1.3 > "$T/o_chk.out" 2>&1
+check "3.1.3 --check-space with 300 KB free on /: no room without --stash (exit 3)" test $? = 3
+bash "$T/new/scripts/vot2g/live_install.sh" --check-space --stash --tar "$OPAYLOAD" --device iPhone1,1 --os 3.1.3 > "$T/o_chk.out" 2>&1
+check "3.1.3 --check-space --stash with 300 KB free on /: room (exit 0)" test $? = 0
+bash "$T/new/scripts/vot2g/live_install.sh" --stash --tar "$OPAYLOAD" --device iPhone1,1 --os 3.1.3 --respring > "$T/o_real.out" 2>&1
+check "3.1.3 stubbed run --stash: finishes" grep -q 'LIVE INSTALL DONE' "$T/o_real.out"
+L="$FAKE/System/Library"; S="$FAKE/var/stash/vot2g/System/Library"
+check "3.1.3 --stash: VoiceOverTouch.app is a folder link into the stash, vot readable through it" \
+    bash -c "test \"\$(readlink '$L/CoreServices/VoiceOverTouch.app')\" = '$S/CoreServices/VoiceOverTouch.app' && tar -xOf '$OPAYLOAD' System/Library/CoreServices/VoiceOverTouch.app/vot | cmp -s - '$L/CoreServices/VoiceOverTouch.app/vot'"
+check "3.1.3 --stash: M68AP.plist replaced in place (a real file), and in the backup" \
+    bash -c "test -f '$L/CoreServices/SpringBoard.app/M68AP.plist' -a ! -L '$L/CoreServices/SpringBoard.app/M68AP.plist' && tar -tf '$FAKE'/var/root/vot2g-backup-*.tar | grep -qx System/Library/CoreServices/SpringBoard.app/M68AP.plist"
+check "3.1.3 --stash: the launchd plists are real files on /" test -f "$L/LaunchDaemons/com.apple.VoiceOverTouch.plist" -a ! -L "$L/LaunchDaemons/com.apple.VoiceOverTouch.plist"
+sh "$FAKE/var/root/vot2g-undo.sh" > "$T/o_undo.out" 2>&1
+check "3.1.3 undo: says what it did" grep -q '^VOT2G removed: 3 links, 2 added files, the stash folder; 1 replaced files put back' "$T/o_undo.out"
+snapshot "$FAKE" > "$T/313_after"
+same "3.1.3 undo: the stand-in iPhone is as before" "$T/313_before" "$T/313_after"
+unset STUB_MODEL STUB_BUILD
+
 # ---- 5. optional: a real payload against a real firmware listing ------------------------------------
 if [[ -n ${VOT2G_STASH_REAL_TAR:-} && -n ${VOT2G_STASH_REAL_LISTING:-} ]]; then
     $PY "$HERE/stash_plan.py" list "$VOT2G_STASH_REAL_TAR" > "$T/real_paths.txt"
