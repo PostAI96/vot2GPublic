@@ -27,6 +27,11 @@ without anyone finding the Accessibility settings first. It reads everything bac
 Apple's firmware, builds, and offers to
 install: on top of a jailbroken device (keeping your apps and data), after jailbreaking it with Legacy
 iOS Kit, or by a clean restore, which erases the device and is never done without you typing yes.
+Setup checks whether the device answers over SSH on every model and iOS version, so a device jailbroken
+long ago, the iPhone 3G on 4.2.1 included, gets the install on top. If its system partition is too full
+for that, setup offers the experimental stash install instead (`--stash`), which keeps most of VOT2G on
+the data partition, linked from the system partition, and leaves an undo script on the device; it
+worked on a second generation iPod touch on 4.2.1 and has not been tried on other devices yet.
 After a restore, if you chose Triple-click Home or VoiceOver on at the first boot, setup waits for the
 device to start and makes sure of them over SSH. With `--install ipsw` (also offered in the install
 question) setup only builds the custom IPSW with VOT2G in it, with no device connected, so you can
@@ -42,7 +47,8 @@ macOS's own disk tools.
 
 - **Original iPhone (`iPhone1,1`) on iPhone OS 3.1.3:** tested and working on hardware, including VoiceOver speech, earcons, Touch Typing, and Direct Touch Typing.
 - **First generation iPod touch (`iPod1,1`) on iPhone OS 3.1.3:** tested and working on hardware, including the optional **Piezo Earcons** add-on on the `vot2g-piezo` branch (`./bootstrap.sh --device iPod1,1 --piezo-earcons yes`), which plays VoiceOver earcons through the internal piezo buzzer.
-- **Built, not yet tested on hardware:** iPhone 3G (`iPhone1,2`) and second generation iPod touch (`iPod2,1`) on 3.1.3 and 4.2.1.
+- **Second generation iPod touch (`iPod2,1`) on iOS 4.2.1:** installed on top with the experimental stash install (`live_install.sh --stash`, run by hand on 12 December 2026): VoiceOver works, also after a reboot.
+- **Built, not yet tested on hardware:** iPhone 3G (`iPhone1,2`) on 3.1.3 and 4.2.1, and the second generation iPod touch (`iPod2,1`) on 3.1.3.
 
 ## The branches
 

@@ -7,7 +7,9 @@
 # It builds a throw-away VOT2G "origin" in a temporary folder: a main branch with this setup.sh, and
 # build branches whose bootstrap, live_install.sh and run_restore.sh are stubs that only record how
 # they were called (313, 421, BSI-Legacy and vot2g-piezo as they are meant to be, 313old and 421old as the public
-# branches were before setup existed, BSIold a Braille Screen Input branch without --device, 313fb and 421fb
+# branches were before setup existed, BSIold a Braille Screen Input branch without --device, 421nostash a 421
+# whose live_install.sh has no --check-space or --stash (its stub answers --check-space with TEST_ROOM_RC, or
+# TEST_STASH_ROOM_RC with --stash: 0 room, 3 no room, 1 failed), 313fb and 421fb
 # 313 and 421 with the first-boot options --triple-click and --voiceover-on). Legacy iOS Kit is a stub too, with
 # an sshpass stub that records how it was called and answers with TEST_FB_OUT and exit status TEST_FB_RC
 # (it never runs ssh). Device detection always comes from
@@ -55,7 +57,7 @@ stub_boot() { # <file> <flags...>: a bootstrap stub that knows these flags and r
     } > "$f"
     chmod +x "$f"
 }
-stub_scripts() { # <worktree root> <live_install knows --device: 1|0>
+stub_scripts() { # <worktree root> <live_install knows --device: 1|0> [knows --check-space and --stash: 1|0, default as --device]
     mkdir -p "$1/scripts/vot2g"
     cat > "$1/scripts/vot2g/live_install.sh" <<'EOF'
 #!/usr/bin/env bash
@@ -64,7 +66,16 @@ case x in
         --tar) ;;
 EOF
     [[ $2 == 1 ]] && echo '        --device) ;;' >> "$1/scripts/vot2g/live_install.sh"
+    [[ ${3:-$2} == 1 ]] && printf '        --stash) ;;\n        --check-space) ;;\n' >> "$1/scripts/vot2g/live_install.sh"
     cat >> "$1/scripts/vot2g/live_install.sh" <<'EOF'
+esac
+# --check-space: TEST_ROOM_RC (without --stash) and TEST_STASH_ROOM_RC (with it) are its exit status
+case " $* " in *" --check-space "*)
+    echo "LIVECHECK $* WRAP=${VOT2G_SSH_WRAP:-} PASS=${SSHPASS:+set}" >> "$TEST_CALLS"
+    case " $* " in *" --stash "*) rc="${TEST_STASH_ROOM_RC:-0}" ;; *) rc="${TEST_ROOM_RC:-0}" ;; esac
+    [[ $rc == 3 ]] && echo "NO ROOM: only 1788 KB free on / (test)"
+    [[ $rc == 1 ]] && echo "STOPPED: could not log in (test)"
+    exit "$rc" ;;
 esac
 echo "LIVE $* WRAP=${VOT2G_SSH_WRAP:-} PASS=${SSHPASS:+set}" >> "$TEST_CALLS"
 [[ -n ${TEST_BRICK:-} ]] && rm -f "$VOT2G_FAKE_DEVICE/ideviceinfo.txt"
@@ -121,6 +132,11 @@ make_origin() {
     stub_boot "$w/scripts/armv6_421/bootstrap_421.sh" --lik-dir --device --ipsw --ipsw-dir --triple-click --voiceover-on
     stub_scripts "$w" 1
     git -C "$w" add -A && git -C "$w" commit -qm 421fb
+    git -C "$w" checkout -q --orphan 421nostash && git -C "$w" rm -rqf .
+    stub_boot "$w/bootstrap.sh" --lik-dir --touch-typing --direct-touch-typing
+    stub_boot "$w/scripts/armv6_421/bootstrap_421.sh" --lik-dir --device --ipsw --ipsw-dir
+    stub_scripts "$w" 1 0
+    git -C "$w" add -A && git -C "$w" commit -qm 421nostash
     git -C "$w" checkout -q --orphan 421old && git -C "$w" rm -rqf .
     stub_boot "$w/bootstrap.sh" --lik-dir --touch-typing --direct-touch-typing
     git -C "$w" add -A && git -C "$w" commit -qm 421old
@@ -817,6 +833,120 @@ end
 begin "real run: an old live_install.sh installs on the iPhone 2G only"
 OUT="$(VOT2G_BRANCH_313=313old; export VOT2G_BRANCH_313; setup_run normal-iPhone1,2-3.1.3 yes '' --yes --device iPhone1,2 --os 3.1.3 --install on-top; echo "$OUT RC=$RC")"
 has "this branch's live_install.sh installs on the iPhone 2G only so far"; notcalled "LIVE"
+end
+
+# ---------------------------------------------------------------- SSH on every target, the room, and --stash
+begin "real run: a jailbroken iPhone 3G on 4.2.1 whose ideviceinfo has no ProductType gets the install on top"
+setup_run normal-iPhone1,2-4.2.1-noproducttype yes 'yes\n\n1\n\n'
+rc 0; has "Found an iPhone 3G (iPhone1,2) on iOS 4.2.1"; has "The iPhone 3G is on iOS 4.2.1 and answers over SSH."
+has "Checking the iPhone 3G over SSH, and the room on its system partition for an install on top."
+has "How should VOT2G be installed? 1, install on top, keeping your apps and data"
+called "LIVECHECK --check-space --tar $CLONE/worktrees/421/build/ipsw/vot2g.tar --device iPhone1,2 --os 4.2.1 --port 2222 WRAP=$T/lik/bin/"
+called "LIVE --tar $CLONE/worktrees/421/build/ipsw/vot2g.tar --device iPhone1,2 --os 4.2.1 --port 2222 --respring WRAP="
+notcalled "--stash"; has "VOT2G is installed on top."
+end
+
+begin "dry run: a jailbroken iPhone 3G on 4.2.1 is offered the install on top"
+setup_run normal-iPhone1,2-4.2.1 yes 'yes\n\n\n' --dry-run
+rc 0; has "answers over SSH"; has "1, install on top, keeping your apps and data"; has "check over SSH that the device is the target and has room"
+hasnt "Legacy iOS Kit cannot jailbreak"
+end
+
+begin "real run: too little room on / offers the experimental stash install"
+TEST_ROOM_RC=3; export TEST_ROOM_RC
+setup_run normal-iPod2,1-4.2.1 yes 'yes\n\n1\n\n'
+unset TEST_ROOM_RC
+rc 0; has "NO ROOM: only 1788 KB free on / (test)"
+has "The system partition is too full for an ordinary install on top (the numbers are above), but the experimental stash install fits"
+has "How should VOT2G be installed? 1, install on top with the experimental stash install, which keeps most of VOT2G on the data partition"
+has "2, clean restore with a custom IPSW"; hasnt "1, install on top, keeping your apps and data; every file"
+called "LIVECHECK --check-space --tar $CLONE/worktrees/421/build/ipsw/vot2g.tar --device iPod2,1 --os 4.2.1 --port 2222 --stash"
+called "LIVE --tar $CLONE/worktrees/421/build/ipsw/vot2g.tar --device iPod2,1 --os 4.2.1 --port 2222 --respring --stash WRAP="
+has "The stash install is experimental: it has worked on one iPod touch 2nd generation on iOS 4.2.1"
+hasnt "Installing VOT2G on the iPod touch 2nd generation on iOS 4.2.1 has not been tried"
+has "VOT2G is installed on top, most of it on the data partition."; has "sh /var/root/vot2g-undo.sh, then killall SpringBoard"
+end
+
+begin "real run: too little room even for the stash install: only the restore"
+TEST_ROOM_RC=3 TEST_STASH_ROOM_RC=3; export TEST_ROOM_RC TEST_STASH_ROOM_RC
+setup_run normal-iPhone1,1-3.1.3 yes 'yes\n\n\n\n\n\n'
+unset TEST_ROOM_RC TEST_STASH_ROOM_RC
+rc 0; has "too full for an install on top, even with the experimental stash install"
+has "How should VOT2G be installed? 1, clean restore"; hasnt "1, install on top"; notcalled "LIVE --tar"
+end
+
+begin "real run: --install on-top is refused when / is too full, and says the stash install is possible"
+TEST_ROOM_RC=3; export TEST_ROOM_RC
+setup_run normal-iPhone1,1-3.1.3 yes '' --yes --device iPhone1,1 --install on-top
+unset TEST_ROOM_RC
+rc 1; has "possible: stash restore none ipsw"; notcalled "LIVE --tar"
+end
+
+begin "real run: --stash passes through to live_install.sh, checking only the stash room"
+setup_run normal-iPhone1,1-3.1.3 yes '' --yes --device iPhone1,1 --install on-top --stash
+rc 0; has "then install on top with the experimental --stash"
+called "LIVECHECK --check-space --tar $CLONE/worktrees/313/build/ipsw/vot2g.tar --device iPhone1,1 --os 3.1.3 --port 2222 --stash"
+[[ $(grep -c '^LIVECHECK' "$T/calls.log") == 1 ]] || fail "expected one space check, with --stash"
+called "LIVE --tar $CLONE/worktrees/313/build/ipsw/vot2g.tar --device iPhone1,1 --os 3.1.3 --port 2222 --respring --stash"
+hasnt "has not been tried on a real device yet"   # the iPhone 2G on 3.1.3 is tested
+end
+
+begin "real run: --install stash is the same as --install on-top --stash"
+setup_run normal-iPod1,1-3.1.3 yes '' --yes --device iPod1,1 --install stash
+rc 0; called "LIVE --tar $CLONE/worktrees/vot2g-piezo/build/ipsw/vot2g.tar --device iPod1,1 --os 3.1.3 --port 2222 --respring --stash"
+end
+
+begin "--stash with --install restore or ipsw is refused"
+setup_run none no '' --dry-run --yes --device iPhone1,1 --install ipsw --stash
+rc 1; has "--stash applies to an install on top"
+end
+
+begin "real run: --stash on a branch whose live_install.sh has no --stash stops before installing"
+OUT="$(VOT2G_BRANCH_421=421nostash; export VOT2G_BRANCH_421; setup_run normal-iPod2,1-4.2.1 yes '' --yes --device iPod2,1 --os 4.2.1 --install on-top --stash; echo "$OUT"; echo "RC=$RC")"
+RC="$(sed -n 's/^RC=//p' <<< "$OUT" | tail -1)"
+rc 1; has "this branch's live_install.sh has no --stash yet"; notcalled "LIVE"
+end
+
+begin "real run: a live_install.sh without --check-space: no check, the install on top as before"
+OUT="$(VOT2G_BRANCH_421=421nostash; export VOT2G_BRANCH_421; setup_run normal-iPod2,1-4.2.1 yes '' --yes --device iPod2,1 --os 4.2.1 --install on-top; echo "$OUT"; echo "RC=$RC")"
+RC="$(sed -n 's/^RC=//p' <<< "$OUT" | tail -1)"
+rc 0; notcalled "LIVECHECK"; called "LIVE --tar $CLONE/worktrees/421nostash/build/ipsw/vot2g.tar --device iPod2,1 --os 4.2.1 --port 2222 --respring WRAP="
+end
+
+begin "real run: the device answers SSH but the check fails: no install on top offered"
+TEST_ROOM_RC=1; export TEST_ROOM_RC
+setup_run normal-iPhone1,1-3.1.3 yes 'yes\n\n\n\n\n\n'
+unset TEST_ROOM_RC
+rc 0; has "STOPPED: could not log in (test)"; has "live_install.sh could not check the iPhone 2G over SSH"
+has "How should VOT2G be installed? 1, clean restore"; notcalled "LIVE --tar"
+end
+
+begin "real run: no device readable over USB, but one answers over SSH: the install on top"
+setup_run none yes '' --yes --device iPhone1,2 --os 4.2.1 --install on-top
+rc 0; has "Legacy iOS Kit's tools could not read a device over USB, but one answers over SSH on port 2222"
+called "LIVECHECK --check-space"; called "LIVE --tar $CLONE/worktrees/421/build/ipsw/vot2g.tar --device iPhone1,2 --os 4.2.1"
+end
+
+begin "real run: no device readable, SSH answers, but live_install.sh's checks fail: nothing installed"
+TEST_ROOM_RC=1; export TEST_ROOM_RC
+setup_run none yes '' --yes --device iPhone1,2 --os 4.2.1
+unset TEST_ROOM_RC
+rc 0; has "could not check the iPhone 3G over SSH"; notcalled "LIVE --tar"; has "VOT2G was not installed."
+TEST_ROOM_RC=1; export TEST_ROOM_RC
+setup_run none yes '' --yes --device iPhone1,2 --os 4.2.1 --install on-top
+unset TEST_ROOM_RC
+rc 1; has "did not pass live_install.sh's checks"; notcalled "LIVE --tar"
+end
+
+begin "dry run: another iOS version that answers over SSH is reported, and only the restore offered"
+setup_run normal-iPhone1,2-4.1 yes '2\n2\n\n\n' --dry-run
+rc 0; has "The connected iPhone 3G answers over SSH, so it is jailbroken, but it runs iOS 4.1, not 4.2.1"
+has "1, clean restore"; hasnt "1, install on top"
+end
+
+begin "dry run: an iPhone 3G on 4.2.1 without SSH is told how to get the install on top"
+setup_run normal-iPhone1,2-4.2.1 no 'yes\n\n\n' --dry-run
+rc 0; has "If it is jailbroken already, install OpenSSH on it from Cydia and run setup again: setup then offers the install on top."
 end
 
 begin "real run: restore needs the keyboard"

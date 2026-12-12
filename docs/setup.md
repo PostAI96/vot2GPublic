@@ -4,9 +4,10 @@ The public repository has five branches. `main` holds only the setup scripts. `3
 iPhone OS 3.1.3, `421` for iOS 4.2.1, `BSI-Legacy` is `313` plus Braille Screen Input, and `vot2g-piezo`
 is `313` plus Piezo Earcons and Braille Screen Input for the first generation iPod touch. A user clones the repository, which lands on `main`, and runs
 `./setup.sh`. Setup asks which device and iOS version to build for, checks the right branch out into its
-own git worktree, runs that branch's own bootstrap, and then offers to install the result. Nothing here
-has run against a device: everything was tested with `--dry-run`, a fake device layer and stub branches
-(see "What is tested" below).
+own git worktree, runs that branch's own bootstrap, and then offers to install the result. Setup itself
+has been tested with `--dry-run`, a fake device layer and stub branches (see "What is tested" below);
+its experimental stash install on top (`live_install.sh --stash`) has worked on one second generation
+iPod touch on 4.2.1 when run by hand.
 
 ## How it works, step by step
 
@@ -69,18 +70,44 @@ has run against a device: everything was tested with `--dry-run`, a fake device 
    --ipsw-dir <clone>/firmware [--yes]`. The 4.2.1 build needs macOS for now (its firmware step copies
    the device's system volume from an `hdiutil` mount). Options a branch does not have are not
    passed. Anything after `--` on setup's command line goes to the bootstrap unchanged.
-8. Install, offered after the build according to the device's state now:
-   - normal mode, the target device on the target version, SSH answering (setup starts Legacy iOS Kit's
-     `iproxy` on port 2222 and reads the SSH greeting; it does not log in): 1, install on top (keeps apps
-     and data, backs up every file it replaces); 2, clean restore; 3, not now;
+8. Install, offered after the build according to the device's state now. Whether the device answers
+   over SSH (setup starts Legacy iOS Kit's `iproxy` on port 2222 and reads the SSH greeting; it does
+   not log in) is checked for every device and iOS version alike, so a phone found jailbroken with
+   OpenSSH, however it was jailbroken, gets the install on top, the iPhone 3G on 4.2.1 included:
+   - normal mode, the target device on the target version, SSH answering: setup first logs in (the root
+     password below) and runs the branch's `scripts/vot2g/live_install.sh --check-space`, which does
+     the install's own steps 1 and 2 and stops: the device's model, version and commands, and the room on
+     the system partition, with the same numbers as the install itself (exit 0 room, 3 no room, 1 any
+     other problem; nothing is changed). With room: 1, install on top (keeps apps and data, backs up
+     every file it replaces); 2, clean restore; 3, not now. Without room, setup asks again with
+     `--check-space --stash`, and if that fits it says so and offers instead 1, install on top with the
+     experimental stash install, which keeps most of VOT2G on the data partition (`live_install.sh
+     --stash`: new folders and files go to `/var/stash/vot2g`, linked from /, with an undo script on the
+     device; the branch's docs explain it); 2, clean restore; 3, not now. If even the stash install does
+     not fit, or the check failed (a wrong password, another model, a missing command), only 1, clean
+     restore; 2, not now. A branch whose `live_install.sh` has no `--check-space` is not asked, and the
+     install on top is offered as before (the script still checks the room itself);
    - normal mode without SSH: 1, jailbreak with Legacy iOS Kit (its own menus, `--old-menu`, choose
-     Jailbreak Device), then install on top; 2, clean restore; 3, not now. Not for the iPhone 3G on
-     4.2.1: Legacy iOS Kit's ramdisk jailbreak refuses S5L8900 devices on 4.2.1
+     Jailbreak Device), then install on top (with the same room check first; if only the stash install
+     fits, setup asks yes or no before using it, default no); 2, clean restore; 3, not now. Not for the
+     iPhone 3G on 4.2.1: Legacy iOS Kit's ramdisk jailbreak refuses S5L8900 devices on 4.2.1
      (`device_jailbreak_confirm`: "You will need to go to Restore/Downgrade instead"), so there only the
-     clean restore is offered;
-   - normal mode on another iOS version: 1, clean restore; 2, not now;
+     clean restore is offered, and setup adds that a 3G jailbroken another way gets the install on top
+     once OpenSSH is installed on it from Cydia;
+   - normal mode on another iOS version: 1, clean restore; 2, not now (setup also says whether it
+     answers over SSH, and, if VOT2G builds for that version, that building for it allows an install on
+     top);
    - recovery or DFU mode: 1, clean restore; 2, not now;
+   - no device Legacy iOS Kit's tools can read, but one answers over SSH (`iproxy` needs no pairing):
+     the room check above, which also checks that it is the target model on the target version, then
+     the install on top (or the stash install) or not now; no restore, which needs the device read. If
+     the check fails, nothing is installed. After such an install setup waits for SSH alone;
    - another device, or no device: nothing is installed, and setup says how to install later.
+
+   `--stash` (or `--install stash`) asks for the stash install outright: only `--check-space --stash`
+   is run, and the install on top passes `--stash` to `live_install.sh`. The stash install says first
+   that it is experimental, has worked on one iPod touch 2nd generation on 4.2.1 and not yet on other
+   devices, and how to undo it over SSH (`sh /var/root/vot2g-undo.sh`, then `killall SpringBoard`).
 
    Every list that is asked also ends with "only build that custom IPSW" (`--install ipsw`, below),
    placed after "not now" so the earlier numbers and the default stay as they were. `--install ipsw` also
@@ -88,8 +115,8 @@ has run against a device: everything was tested with `--dry-run`, a fake device 
    device for it at all.
 
    Install on top runs the branch's `scripts/vot2g/live_install.sh --tar <payload> --device <model> --os
-   <version> --port 2222 --respring`, with Legacy iOS Kit's `sshpass -e` and the root password (asked
-   hidden, Return for alpine, or `VOT2G_SSH_PASSWORD`). Then setup waits up to two minutes for the device
+   <version> --port 2222 --respring [--stash]`, with Legacy iOS Kit's `sshpass -e` and the root password
+   (asked hidden, Return for alpine, or `VOT2G_SSH_PASSWORD`). Then setup waits up to two minutes for the device
    to answer over SSH again; if it does not, it stops and points to the restore option and to the backup,
    and never tries anything more. A clean restore always asks "A clean restore erases everything on the
    <device> and puts iOS <version> with VOT2G on it. Continue?" and only the word yes, typed at the
@@ -170,9 +197,15 @@ has run against a device: everything was tested with `--dry-run`, a fake device 
 - "Have VoiceOver already on at the first boot, so the device talks straight away?" (when the branch has
   `--voiceover-on`; Return is no)
 - The read-back: "<device>, iOS <version>, branch <branch>, <features>, <firmware>. Continue?" (Return is yes)
+- "Type the root password of the device for SSH, or press Return for alpine, the default:" (hidden;
+  asked before the room check when the device answers over SSH)
 - "How should VOT2G be installed?" with the choices above (Return is "not now")
 - "Install VOT2G on top on the <device>, keeping apps and data, after backing up every file it replaces?"
-  (Return is yes)
+  (Return is yes), or for the stash install "Install VOT2G on top on the <device> with the stash install,
+  keeping apps and data and most of VOT2G on the data partition, after backing up every file it
+  replaces?" (Return is yes)
+- After a jailbreak, when only the stash install fits: "Install with the experimental stash install
+  instead, keeping most of VOT2G on the data partition?" (Return is no)
 - "Type the root password of the device for SSH, or press Return for alpine, the default:" (hidden)
 - The erase question above (only the word yes continues)
 - After a restore with a first-boot setting answered yes, once the device answers over SSH: the root
@@ -191,8 +224,11 @@ up to five times. When input ends, a question with a default takes it and one wi
 - `--triple-click yes|no`, `--voiceover-on yes|no` (3.1.3 and 4.2.1, when the branch's bootstrap has
   them; default no; a yes on a branch without them stops setup, a no is accepted and not passed)
 - `--firmwarePath FILE` (repeatable; `--firmware-path` also works)
-- `--install on-top|jailbreak|restore|ipsw|none` (refused if the device's state does not allow it;
-  `ipsw` is always allowed and needs no device)
+- `--install on-top|stash|jailbreak|restore|ipsw|none` (refused if the device's state does not allow it,
+  for example `on-top` when the system partition is too full, where the message lists `stash`; `ipsw`
+  is always allowed and needs no device; `stash` is `on-top` with `--stash`)
+- `--stash`: the experimental stash install for an install on top (with `--install on-top`, `stash` or
+  `jailbreak`, or chosen in the install question); refused with `--install restore`, `ipsw` or `none`
 - `--yes` (defaults for every question except the erase question), `--dry-run` (prints every action:
   git, the bootstrap command, the install commands; it does read the device and the branch)
 - `--no-detect`, `--worktrees DIR`, `--lik-dir DIR`, `--port N`, `-h`/`--help`
@@ -221,7 +257,12 @@ way to make the 4.2.1 build's inputs.
   `vot/target/<device>_3.1.3`). Its download, decrypt and extract helpers moved unchanged into
   `scripts/vot2g/fw_functions.sh` (the dry-run output before and after is identical, 133 lines).
 - `scripts/vot2g/live_install.sh`: `--device` and `--os`; checks the device's model (M68AP, N82AP, N45AP,
-  N72AP) and build (7E18 or 8C148).
+  N72AP) and build (7E18 or 8C148). Since 2026-12-12 on all four branches: `--check-space` (steps 1 and
+  2 only; setup's room check), the EXPERIMENTAL `--stash` (with `scripts/vot2g/stash_plan.py` and its
+  undo script; first on `421`, now on `313`, `BSI-Legacy` and `vot2g-piezo` too), and a check that the
+  device has every command the install runs there; nothing it runs on the device uses `wc`, which some
+  jailbroken devices lack (before, the backup step printed a harmless "sh: wc: command not found" on
+  them).
 - `scripts/vot2g/restore_hooks.sh` (hooks version 4): `--vot2g` applies to a jailbroken restore of exactly
   the device and version in `vot2g.target` (any of the four on 3.1.3, iPhone 3G and iPod touch 2G on
   4.2.1), and to the iPhone 2G on 3.1.3 when there is no `vot2g.target`, as before. The 512 MiB first-grow
@@ -290,6 +331,18 @@ Each is made from a branch of the private repository by `scripts/vot2g/make_publ
 - 2026-12-11, the first-boot settings: 90 cases pass with macOS's bash 3.2 (78 before; 11 of the 12 new
   cases fail with the previous setup.sh, the twelfth checks that a branch without the options is
   unaffected). No other bash and no shellcheck on the test Mac.
+- 2026-12-12, SSH on every target, the room check and the stash install: 131 cases pass with macOS's
+  bash 3.2 (116 before). The new ones: a jailbroken iPhone 3G on 4.2.1 whose `ideviceinfo` has no
+  ProductType (only HardwareModel N82AP) gets the room check and the install on top, in a real and a dry
+  run; too little room offers the stash install and installs with `--stash`; too little even for that
+  offers only the restore; `--install on-top` is refused then, listing `stash`; `--stash` and `--install
+  stash` pass `--stash` through, with one check; `--stash` is refused with `--install ipsw`, and stops on a
+  branch whose `live_install.sh` lacks it; a branch without `--check-space` installs on top as before; a
+  failed check offers no install on top; no device readable but SSH answering installs on top, and
+  installs nothing when the check fails; another iOS version answering SSH is reported; and the iPhone 3G
+  on 4.2.1 without SSH is told about OpenSSH. The stub `live_install.sh` answers `--check-space` with
+  `TEST_ROOM_RC` and, with `--stash`, `TEST_STASH_ROOM_RC`; `421nostash` is a 421 whose
+  `live_install.sh` has neither option. All 116 earlier cases pass unchanged.
 - 2026-12-11, `--install ipsw` and the first-boot check after a restore: 116 cases pass with macOS's
   bash 3.2 (90 before). 22 of the 26 new cases fail with the previous setup.sh; the other four check that
   the after-restore step is not taken where it must not be (both settings no, restore declined, install
@@ -324,8 +377,10 @@ Each is made from a branch of the private repository by `scripts/vot2g/make_publ
   has a restore that reuses an IPSW made that way. For the iPod touch 2nd generation on 3.1.3, Legacy iOS
   Kit without a device makes the new-bootrom kind of IPSW (no O in the name); an old-bootrom iPod restored
   with a device connected gets an O IPSW of its own, so it would not reuse it. Only the iPhone 2G and first generation
-  iPod touch (including Piezo Earcons) on 3.1.3 have been installed on hardware; the other six device
-  and version combinations have never been installed.
+  iPod touch (including Piezo Earcons) on 3.1.3 have been installed on hardware, and the iPod touch 2nd
+  generation on 4.2.1 with the stash install on top (by hand, not through setup); VoiceOver has also run
+  on an iPhone 3G on 4.2.1 (CHANGELOG, 2026-12-11). The other device and version combinations have never
+  been installed.
 - Linux (detection there may need Legacy iOS Kit's own usbmuxd), and bash 4 or 5.
 - Full non-dry runs of the bootstraps with `--device` other than the iPhone 2G, and of `bootstrap_421.sh`
   (download, decompile about 17 minutes, build about 5, verify); the decompile, build and checks were

@@ -1,0 +1,8 @@
+ActivationState: Activated
+BuildVersion: 8C148
+DeviceClass: iPhone
+HardwareModel: N82AP
+ProductVersion: 4.2.1
+ProtocolVersion: 2
+UniqueChipID: 1234567890
+UniqueDeviceID: 0000000000000000000000000000000000000000

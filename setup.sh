@@ -28,10 +28,17 @@
 #   --firmwarePath FILE    use this IPSW instead of downloading it; give it once per file. Each file
 #                          is recognised by its SHA-1, so any of the IPSWs the build needs can be given
 #   --install WHAT         after the build: on-top (keeps apps and data; backs up what it replaces),
-#                          jailbreak (Legacy iOS Kit's jailbreak, then on-top), restore (erases the
-#                          device; always asks, even with --yes), ipsw (only builds the custom IPSW
-#                          with VOT2G in it, to restore this or other devices of the same model and
-#                          version from later; needs no device connected), or none
+#                          stash (on-top with --stash, below), jailbreak (Legacy iOS Kit's jailbreak,
+#                          then on-top), restore (erases the device; always asks, even with --yes),
+#                          ipsw (only builds the custom IPSW with VOT2G in it, to restore this or other
+#                          devices of the same model and version from later; needs no device
+#                          connected), or none
+#   --stash                install on top with live_install.sh's EXPERIMENTAL --stash, which keeps most
+#                          of VOT2G on the data partition, for a system partition too full for an
+#                          ordinary install on top. Without it, setup offers --stash by itself when the
+#                          device answers over SSH and its system partition is too full for the
+#                          ordinary install (it asks live_install.sh --check-space). Tried so far on
+#                          one iPod touch 2nd generation on 4.2.1
 #   --yes                  take the default answer to every question, except the erase question
 #   --dry-run              print every action instead of doing it
 #   --no-detect            do not look for a connected device
@@ -53,7 +60,7 @@ SETUP_HOME="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=setup/lib.sh
 source "$SETUP_HOME/setup/lib.sh"
 
-DEVICE=""; OS=""; VOICEOVER=""; DTT=""; BSI=""; PIEZO=""; TRIPLE=""; VOON=""; INSTALL=""; NO_DETECT=0; PORT="${VOT2G_PHONE_PORT:-2222}"
+DEVICE=""; OS=""; VOICEOVER=""; DTT=""; BSI=""; PIEZO=""; TRIPLE=""; VOON=""; INSTALL=""; NO_DETECT=0; PORT="${VOT2G_PHONE_PORT:-2222}"; STASH=0
 WORKTREES=""; SETUP_LIK_DIR=""; FW_PATHS=(); PASS=()
 while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -67,6 +74,7 @@ while [[ $# -gt 0 ]]; do
         --voiceover-on) VOON="${2:-}"; shift 2 ;;
         --firmwarePath|--firmware-path) FW_PATHS+=("${2:-}"); shift 2 ;;
         --install) INSTALL="${2:-}"; shift 2 ;;
+        --stash) STASH=1; shift ;;
         --yes|-y) SETUP_ASSUME_YES=1; shift ;;
         --dry-run) SETUP_DRY_RUN=1; shift ;;
         --no-detect) NO_DETECT=1; shift ;;
@@ -86,7 +94,11 @@ case "$BSI" in ""|yes|no) ;; *) die "--braille-screen-input takes yes or no" ;; 
 case "$PIEZO" in ""|yes|no) ;; *) die "--piezo-earcons takes yes or no" ;; esac
 case "$TRIPLE" in ""|yes|no) ;; *) die "--triple-click takes yes or no" ;; esac
 case "$VOON" in ""|yes|no) ;; *) die "--voiceover-on takes yes or no" ;; esac
-case "$INSTALL" in ""|on-top|jailbreak|restore|ipsw|none) ;; *) die "--install takes on-top, jailbreak, restore, ipsw or none" ;; esac
+case "$INSTALL" in ""|on-top|stash|jailbreak|restore|ipsw|none) ;; *) die "--install takes on-top, stash, jailbreak, restore, ipsw or none" ;; esac
+[[ $INSTALL == stash ]] && STASH=1
+if (( STASH )); then
+    case "$INSTALL" in ""|on-top|stash|jailbreak) [[ $INSTALL == on-top ]] && INSTALL=stash ;; *) die "--stash applies to an install on top (--install on-top, stash or jailbreak), not to --install $INSTALL" ;; esac
+fi
 [[ $PORT =~ ^[0-9]+$ ]] || die "--port takes a number"
 if [[ -n $DEVICE && -n $OS ]] && ! dev_supports_os "$DEVICE" "$OS"; then
     die "the $(dev_name "$DEVICE") runs iPhone OS 3.1.3 at most, so --os 4.2.1 does not apply to it"
@@ -397,7 +409,9 @@ fi
 (( CAP_VOON )) && SUMMARY+=", VoiceOver on at the first boot $VOON"
 SUMMARY+=", $FW_SENTENCE"
 if [[ $INSTALL == ipsw ]]; then SUMMARY+=", then build a custom IPSW with VOT2G in it, without installing"
-elif [[ -n $INSTALL ]]; then SUMMARY+=", then install: $INSTALL"; fi
+elif [[ $INSTALL == stash ]]; then SUMMARY+=", then install on top with the experimental --stash"
+elif [[ -n $INSTALL ]]; then SUMMARY+=", then install: $INSTALL$( (( STASH )) && echo ', with the experimental --stash')"
+elif (( STASH )); then SUMMARY+=", with the experimental --stash if it is installed on top"; fi
 ask_yn "$SUMMARY. Continue?" yes || { say "Stopped. Nothing was changed."; exit 0; }
 
 # ---------------------------------------------------------------- 6. the branch's worktree
@@ -460,6 +474,10 @@ else say "The build is done. The VOT2G payload for the $(dev_name "$DEVICE") on 
 # ---------------------------------------------------------------- 8. install
 # What is possible depends on the device's state now: normal mode with SSH (install on top), normal
 # mode without SSH (jailbreak then install on top, or a clean restore), recovery or DFU mode (restore).
+# Whether the device answers over SSH (that is, it is jailbroken with OpenSSH) is checked for every
+# device and iOS version, and even when Legacy iOS Kit's tools cannot read it: whenever it answers
+# and is the target on the target version, the install on top is offered (live_install.sh checks the
+# model and version itself before it changes anything).
 # --install ipsw needs no device (Legacy iOS Kit makes the IPSW with --no-device), so it skips this.
 STATE=none
 if [[ $INSTALL == ipsw ]]; then
@@ -472,7 +490,11 @@ elif [[ -n ${VOT2G_FAKE_DEVICE:-} || -f $SETUP_LIK_DIR/restore.sh ]] && [[ $INST
                 say "The connected device is $(article "$(dev_name "$DET_TYPE")") $(dev_name "$DET_TYPE"), not the $(dev_name "$DEVICE") this build is for, so setup will not install on it."
                 STATE=other
             elif [[ $DET_VERS != "$OS" ]]; then
-                say "The connected $(dev_name "$DEVICE") runs iOS $DET_VERS, not $OS, so VOT2G cannot be installed on top; only a clean restore to $OS can add it."
+                if ssh_reachable "$PORT"; then
+                    say "The connected $(dev_name "$DEVICE") answers over SSH, so it is jailbroken, but it runs iOS $DET_VERS, not $OS, so VOT2G for $OS cannot be installed on top; only a clean restore to $OS can add it.$(dev_supports_os "$DEVICE" "$DET_VERS" && echo " To install on top instead, run setup again and build for iOS $DET_VERS.")"
+                else
+                    say "The connected $(dev_name "$DEVICE") runs iOS $DET_VERS, not $OS, so VOT2G cannot be installed on top; only a clean restore to $OS can add it."
+                fi
                 STATE=normal-other-os
             elif ssh_reachable "$PORT"; then
                 say "The $(dev_name "$DEVICE") is on iOS $OS and answers over SSH."
@@ -489,7 +511,15 @@ elif [[ -n ${VOT2G_FAKE_DEVICE:-} || -f $SETUP_LIK_DIR/restore.sh ]] && [[ $INST
                 say "The device is in $DET_MODE mode, so only a restore is possible."
                 STATE=restore-mode
             fi ;;
-        *) say "No device is connected over USB." ;;
+        *)
+            # Legacy iOS Kit's tools read nothing (or are missing), but a jailbroken device can still
+            # answer over SSH through iproxy (usbmuxd needs no pairing for that).
+            if ssh_reachable "$PORT"; then
+                say "Legacy iOS Kit's tools could not read a device over USB, but one answers over SSH on port $PORT, so it is jailbroken with OpenSSH. Setup can install on top on it once live_install.sh has checked that it is the $(dev_name "$DEVICE") on iOS $OS."
+                STATE=ssh-unread
+            else
+                say "No device is connected over USB."
+            fi ;;
     esac
 fi
 
@@ -499,7 +529,68 @@ if [[ $OS != 3.1.3 ]] || [[ $DEVICE != iPhone1,1 && $DEVICE != iPod1,1 ]]; then
 fi
 
 install_later() {
-    say "To install it later, connect the device and run ./setup.sh --device $DEVICE --os $OS --install on-top, jailbreak or restore; the build is reused."
+    say "To install it later, connect the device and run ./setup.sh --device $DEVICE --os $OS --install on-top, stash, jailbreak or restore; the build is reused. The stash install is the experimental one that keeps most of VOT2G on the data partition, for a system partition too full for on-top."
+}
+# Whether an install on top fits, as live_install.sh itself reckons it: setup runs the branch's
+# live_install.sh --check-space (its steps 1 and 2: the device's model, version and commands, and the
+# room on / and, with --stash, on /var; nothing is changed), so the numbers are never worked out twice.
+# Sets ROOM and STASH_ROOM to yes, no, error (it could not check: SSH, the wrong device, a missing
+# command) or unchecked (a dry run, or a live_install.sh without --check-space or --stash).
+ROOM=unchecked; STASH_ROOM=unchecked; ROOM_CHECKED=0
+live_check() { # [--stash]: live_install.sh --check-space, its output indented; returns its exit status
+    VOT2G_SSH_WRAP="$(lik_bin_dir "$SETUP_LIK_DIR")/sshpass -e" SSHPASS="$VOT2G_SSH_PASSWORD" \
+        bash "$WT/scripts/vot2g/live_install.sh" --check-space --tar "$TAR" --device "$DEVICE" --os "$OS" --port "$PORT" "$@" 2>&1 | sed 's/^/    /'
+    return "${PIPESTATUS[0]}"
+}
+check_room() {
+    local text rc
+    ROOM_CHECKED=1
+    text="$(cat "$WT/scripts/vot2g/live_install.sh" 2>/dev/null)"
+    if [[ $SETUP_DRY_RUN == 1 ]]; then
+        note "[dry-run] check over SSH that the device is the target and has room$( (( STASH )) && echo ' for the stash install'), with the branch's live install script and its --check-space$( (( STASH )) || echo '; if an ordinary install on top does not fit, check again with --stash')"
+        return 0
+    fi
+    has_flag "$text" --check-space || return 0   # an older live_install.sh checks the room itself when it installs
+    ssh_password
+    ssh_reachable "$PORT" > /dev/null || true    # keeps iproxy running
+    if (( ! STASH )); then
+        say "Checking the $(dev_name "$DEVICE") over SSH, and the room on its system partition for an install on top."
+        live_check; rc=$?
+        case "$rc" in 0) ROOM=yes ;; 3) ROOM=no ;; *) ROOM=error ;; esac
+        [[ $ROOM == no ]] || return 0
+    fi
+    has_flag "$text" --stash || return 0
+    say "Checking the room for the experimental stash install, which keeps most of VOT2G on the data partition."
+    live_check --stash; rc=$?
+    case "$rc" in 0) STASH_ROOM=yes ;; 3) STASH_ROOM=no ;; *) STASH_ROOM=error ;; esac
+    return 0
+}
+# room_choice: after check_room, says what it found and sets ON_TOP to the install on top that is
+# possible: on-top, stash, or nothing.
+room_choice() {
+    ON_TOP=""
+    if [[ $ROOM == error || $STASH_ROOM == error ]]; then
+        say "live_install.sh could not check the $(dev_name "$DEVICE") over SSH (its message is above), so setup does not offer the install on top now."
+        return 0
+    fi
+    if (( STASH )); then
+        if [[ $STASH_ROOM == no ]]; then
+            say "The system partition is too full even for the stash install (the numbers are above)."
+        else
+            ON_TOP=stash
+        fi
+        return 0
+    fi
+    if [[ $ROOM == no ]]; then
+        case "$STASH_ROOM" in
+            yes) say "The system partition is too full for an ordinary install on top (the numbers are above), but the experimental stash install fits: it keeps most of VOT2G on the data partition and only links it from the system partition."
+                 ON_TOP=stash ;;
+            no) say "The system partition is too full for an install on top, even with the experimental stash install (the numbers are above)." ;;
+            *) say "The system partition is too full for an install on top, and this branch's live_install.sh has no stash install yet." ;;
+        esac
+        return 0
+    fi
+    ON_TOP=on-top
 }
 offer() { # <allowed choices...> -> INSTALL. "Do not install now" is the default; ipsw, always possible, comes after it.
     local labels=() c n=0 def=""
@@ -507,6 +598,7 @@ offer() { # <allowed choices...> -> INSTALL. "Do not install now" is the default
         n=$((n + 1))
         case "$c" in
             on-top) labels+=("install on top, keeping your apps and data; every file it replaces is backed up first") ;;
+            stash) labels+=("install on top with the experimental stash install, which keeps most of VOT2G on the data partition, for a system partition too full for an ordinary install; your apps and data stay, every file it replaces is backed up first, and an undo script is kept on the device") ;;
             jailbreak) labels+=("jailbreak it with Legacy iOS Kit, which keeps your apps and data, then install on top") ;;
             restore) labels+=("clean restore with a custom IPSW that contains VOT2G; this erases the device") ;;
             none) labels+=("do not install now"); def=$n ;;
@@ -520,13 +612,32 @@ offer() { # <allowed choices...> -> INSTALL. "Do not install now" is the default
     ask_choice "How should VOT2G be installed?" "$def" "${labels[@]}"
     INSTALL="$(echo "$* ipsw" | cut -d' ' -f"$CHOICE")"
 }
+on_top_choice() { # -> ON_TOP: on-top, stash or nothing, after checking the room (unless --install says otherwise)
+    ON_TOP=""
+    case "$INSTALL" in none|restore|jailbreak) ON_TOP=on-top; return 0 ;; esac   # no install on top now: no need to log in
+    check_room
+    room_choice
+}
 [[ $INSTALL == ipsw ]] || case "$STATE" in
-    ssh) offer on-top restore none ;;
+    ssh)
+        on_top_choice
+        # shellcheck disable=SC2086  # ON_TOP is one word or none
+        offer $ON_TOP restore none ;;
+    ssh-unread)
+        # Legacy iOS Kit cannot see this device, so it cannot restore it: only the install on top.
+        on_top_choice
+        if [[ -z $ON_TOP && ( $ROOM == error || $STASH_ROOM == error ) ]]; then
+            [[ -z $INSTALL || $INSTALL == none ]] || die "--install $INSTALL: the device that answers over SSH did not pass live_install.sh's checks (above)"
+            INSTALL=none
+        else
+            # shellcheck disable=SC2086
+            offer $ON_TOP none
+        fi ;;
     nossh)
         # Legacy iOS Kit's Jailbreak Device (ramdisk method) refuses S5L8900 devices on 4.2.1
         # (device_jailbreak_confirm: "You will need to go to Restore/Downgrade instead").
         if [[ $DEVICE == iPhone1,2 && $OS == 4.2.1 ]]; then
-            say "Legacy iOS Kit cannot jailbreak an iPhone 3G that is already on 4.2.1, so only a clean restore can add VOT2G."
+            say "Legacy iOS Kit cannot jailbreak an iPhone 3G that is already on 4.2.1, so only a clean restore can add VOT2G. If it is jailbroken already, install OpenSSH on it from Cydia and run setup again: setup then offers the install on top."
             offer restore none
         else
             offer jailbreak restore none
@@ -550,7 +661,8 @@ check_after_install() { # the device must come back; if it does not, stop and po
     for i in 1 2 3 4 5 6 7 8 9 10 11 12; do
         sleep "${VOT2G_RECHECK_SLEEP:-10}"
         detect_device
-        [[ $DET_MODE == Normal ]] && ssh_reachable "$PORT" && { say "The device is back and answers over SSH."; return 0; }
+        # (a device Legacy iOS Kit's tools could not read before the install is judged by SSH alone)
+        { [[ $DET_MODE == Normal ]] || [[ $STATE == ssh-unread ]]; } && ssh_reachable "$PORT" && { say "The device is back and answers over SSH."; return 0; }
         stop_iproxy
     done
     say "The device has not come back in two minutes. Stop here and do not try the install again."
@@ -558,21 +670,52 @@ check_after_install() { # the device must come back; if it does not, stop and po
     exit 1
 }
 install_on_top() {
-    [[ -n $UNTESTED ]] && say "$UNTESTED"
-    ask_yn "Install VOT2G on top on the $(dev_name "$DEVICE"), keeping apps and data, after backing up every file it replaces?" yes \
-        || { say "Not installed."; install_later; return 0; }
-    local live="$WT/scripts/vot2g/live_install.sh" text
+    local live="$WT/scripts/vot2g/live_install.sh" text undo=/var/root/vot2g-undo.sh
     text="$(cat "$live" 2>/dev/null)"
     if [[ $SETUP_DRY_RUN != 1 && ( $DEVICE != iPhone1,1 || $OS != 3.1.3 ) ]] && ! has_flag "$text" --device; then
         die "this branch's live_install.sh installs on the iPhone 2G only so far"
     fi
+    [[ $INSTALL == stash ]] && STASH=1
+    if (( ! ROOM_CHECKED )); then   # after the jailbreak route: the room was not checked yet
+        check_room
+        room_choice
+        if [[ -z $ON_TOP ]]; then say "Not installed."; install_later; return 0; fi
+        if [[ $ON_TOP == stash ]] && (( ! STASH )); then
+            ask_yn "Install with the experimental stash install instead, keeping most of VOT2G on the data partition?" no \
+                || { say "Not installed."; install_later; return 0; }
+            STASH=1
+        fi
+    fi
+    if (( STASH )) && [[ -n $text ]] && ! has_flag "$text" --stash; then
+        die "this branch's live_install.sh has no --stash yet; update the branch (setup does when its worktree has no local changes) or leave out --stash"
+    fi
+    if (( STASH )); then
+        say "The stash install is experimental: it has worked on one iPod touch 2nd generation on iOS 4.2.1, where VoiceOver works, also after a reboot, and has not been tried on other devices yet. It keeps an undo script on the device: to take VOT2G off again over SSH, run sh $undo, then killall SpringBoard."
+        [[ -n $UNTESTED && ( $DEVICE != iPod2,1 || $OS != 4.2.1 ) ]] && say "$UNTESTED"
+        ask_yn "Install VOT2G on top on the $(dev_name "$DEVICE") with the stash install, keeping apps and data and most of VOT2G on the data partition, after backing up every file it replaces?" yes \
+            || { say "Not installed."; install_later; return 0; }
+    else
+        [[ -n $UNTESTED ]] && say "$UNTESTED"
+        ask_yn "Install VOT2G on top on the $(dev_name "$DEVICE"), keeping apps and data, after backing up every file it replaces?" yes \
+            || { say "Not installed."; install_later; return 0; }
+    fi
     ssh_password
     ssh_reachable "$PORT" > /dev/null || true   # keeps iproxy running for the install
-    VOT2G_SSH_WRAP="$(lik_bin_dir "$SETUP_LIK_DIR")/sshpass -e" SSHPASS="$VOT2G_SSH_PASSWORD" \
-        run bash "$live" --tar "$TAR" --device "$DEVICE" --os "$OS" --port "$PORT" --respring \
-        || die "the install stopped (see above). Do not run it again on your own: anything it replaced is backed up in $WT/backups/phone, and a clean restore (--install restore) is the way back."
+    if (( STASH )); then
+        VOT2G_SSH_WRAP="$(lik_bin_dir "$SETUP_LIK_DIR")/sshpass -e" SSHPASS="$VOT2G_SSH_PASSWORD" \
+            run bash "$live" --tar "$TAR" --device "$DEVICE" --os "$OS" --port "$PORT" --respring --stash \
+            || die "the install stopped (see above). Do not run it again on your own. The undo script on the device takes off what was installed, over SSH: sh $undo (a copy is in $WT/backups/phone); anything it replaced is backed up there too, and a clean restore (--install restore) is the other way back."
+    else
+        VOT2G_SSH_WRAP="$(lik_bin_dir "$SETUP_LIK_DIR")/sshpass -e" SSHPASS="$VOT2G_SSH_PASSWORD" \
+            run bash "$live" --tar "$TAR" --device "$DEVICE" --os "$OS" --port "$PORT" --respring \
+            || die "the install stopped (see above). Do not run it again on your own: anything it replaced is backed up in $WT/backups/phone, and a clean restore (--install restore) is the way back."
+    fi
     check_after_install
-    say "VOT2G is installed on top. Turn VoiceOver on in Settings, General, Accessibility, or set Triple-click Home to VoiceOver."
+    if (( STASH )); then
+        say "VOT2G is installed on top, most of it on the data partition. Turn VoiceOver on in Settings, General, Accessibility, or set Triple-click Home to VoiceOver. To take it off again over SSH: sh $undo, then killall SpringBoard."
+    else
+        say "VOT2G is installed on top. Turn VoiceOver on in Settings, General, Accessibility, or set Triple-click Home to VoiceOver."
+    fi
 }
 # --install ipsw: Legacy iOS Kit's Misc Utilities, Create Custom IPSW (its mode custom-ipsw, which only
 # its menus reach), started with --no-device and the jailbreak option on, builds the same custom IPSW
@@ -606,7 +749,7 @@ build_ipsw() {
 case "$INSTALL" in
     none) say "VOT2G was not installed."; install_later ;;
     ipsw) build_ipsw ;;
-    on-top) install_on_top ;;
+    on-top|stash) install_on_top ;;
     jailbreak)
         [[ -n $UNTESTED ]] && say "$UNTESTED"
         if [[ $SETUP_DRY_RUN != 1 && ! -t 0 ]]; then die "the jailbreak runs in Legacy iOS Kit's own menus, so it needs you at the keyboard"; fi
