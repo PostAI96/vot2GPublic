@@ -20,8 +20,9 @@
 #   1. checks it is the --device model (uname) on the --os build (SystemVersion.plist) with tar on it;
 #   2. checks the system partition has room for the payload plus 20 MiB (the 2G's stock-size
 #      partition from a non-VOT2G restore may not: then restore with --vot2g instead);
-#   3. backs up every file the payload would replace (on 3.1.3 in practice only SpringBoard.app's
-#      M68AP.plist or N45AP.plist, and VOT2G files from an earlier install) into /var/root/vot2g-backup-<time>.tar on the phone,
+#   3. backs up every file the payload would replace (in practice only SpringBoard.app's device plist:
+#      M68AP.plist or N45AP.plist on 3.1.3, N82AP.plist or N72AP.plist on 4.2.1, and VOT2G files from an
+#      earlier install) into /var/root/vot2g-backup-<time>.tar on the phone,
 #      and copies that backup to backups/phone/ here;
 #   4. uploads the tar to /var/tmp and unpacks it over / as root (owners and modes from the tar);
 #   5. loads com.apple.voiced and com.apple.VoiceOverTouch into launchd, as a reboot would (vot's

@@ -11,7 +11,10 @@ nothing from git. Output (all under build/armv6_421/, which git ignores):
   identity.txt               step 0: SHA-1 of every input in both ARMv7 firmwares
   rootfs/<target>/           what would be installed on that target: the translated binaries plus the
                              ARMv7 firmware's resources the target lacks (never replaces a file the
-                             target already has, e.g. its own armv6 scrod or AccessibilitySettings)
+                             target already has, e.g. its own armv6 scrod or AccessibilitySettings),
+                             plus one deliberate exception: the target's own SpringBoard device plist
+                             (targets.json springboard_plist) with capabilities["accessibility"] = True,
+                             so Settings > General shows Accessibility (device_plist.py)
   rootfs/<target>.manifest   every staged file, its SHA-1 and where it came from
   optional/<target>/         Voice Control plug-ins (built and verified, not part of the install tree)
 
@@ -27,6 +30,8 @@ import os
 import shutil
 import subprocess
 import sys
+
+import device_plist
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
@@ -247,6 +252,15 @@ def stage(target):
                 put(os.path.relpath(os.path.join(dp, fn), src))
     for f in files:
         put(f)
+    # The one exception to "never replace": the target's own SpringBoard device plist, with
+    # capabilities["accessibility"] = True (otherwise unchanged, same format and mode), so that
+    # Settings > General shows the Accessibility row. Fails when the plist or its capabilities are
+    # missing. Staged on every run, including --skip-existing (bootstrap_421.sh --reuse-build).
+    dp_rel = device_plist.rel_for(t)
+    if dp_rel in manifest_rels:
+        raise SystemExit(f"{dp_rel} would be staged twice")
+    manifest_rels.add(dp_rel)
+    manifest.append(device_plist.stage(t, trg, dst))
     # Optional Voice Control plug-ins, outside the install tree
     for p, tgs in CFG["optional_vsplugins"].items():
         if p.startswith("_") or target not in tgs:
@@ -261,7 +275,8 @@ def stage(target):
     n_cp = sum(1 for m in manifest if m.startswith("COPIED"))
     n_kept = sum(1 for m in manifest if m.startswith("KEPT"))
     print(f"{target}: staged {n_tr} translated binaries and {n_cp} resource files; "
-          f"{n_kept} files left to the target's own copies")
+          f"{n_kept} files left to the target's own copies; patched the target's {dp_rel} "
+          f"(capabilities: accessibility)")
 
 
 def main():

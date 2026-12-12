@@ -32,8 +32,9 @@
 #   --decompile-jobs N parallel Ghidra workers (default 2)
 #   --quick            skip the differential emulation test in step 6 (the static checks still run)
 #   --reuse-build      step 5 keeps every binary an earlier run already translated (build_421.py
-#                      --skip-existing) and only translates what is missing; leave it off after
-#                      the translator or its inputs change
+#                      --skip-existing) and only translates what is missing; the install tree is still
+#                      staged again (with the device plist that shows Settings > General >
+#                      Accessibility); leave it off after the translator or its inputs change
 #   --force-firmware   decrypt and extract again
 #   --triple-click yes|no  Triple-click Home set to toggle VoiceOver from the first boot (default no)
 #   --voiceover-on yes|no  VoiceOver already running at the first boot after the restore or install (default no)

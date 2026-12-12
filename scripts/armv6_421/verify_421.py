@@ -12,6 +12,10 @@ Per translated binary staged for a target:
      and every function left native decodes as ARMv6-valid Thumb-1 (capstone);
   4. link_check.py: every linked library exists in the target's 4.2.1 rootfs (disk or armv6 shared
      cache) or in the staged tree, every bound symbol resolves, selectors are looked up (info);
+Per target (device_plist.py):
+  the staged SpringBoard device plist (N82AP, N72AP) has capabilities.accessibility true and every
+  other key, its format and its mode as in the target's own; no other staged file replaces one the
+  target already has (the device plist is the manifest's only PATCHED-TARGET line);
 Shared (the binaries are identical for both targets):
   5. difftest.py: Unicorn differential run of the original (Cortex-A8) against the translation
      (ARM1176) for every function entry (capped for the biggest images).
@@ -30,6 +34,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
 sys.path.insert(0, HERE)
 import build_421 as B  # noqa: E402
+import device_plist  # noqa: E402
 from thumb2_armv6 import thumb1_v6_ok, iter_load_commands  # noqa: E402
 import capstone  # noqa: E402
 import lief  # noqa: E402
@@ -161,11 +166,16 @@ def verify_target(target, lines):
     tree = os.path.join(OUT, "rootfs", target)
     trg = os.path.join(B.VOTDIFF, t["rootfs"], "rootfs")
     cache = os.path.join(trg, "System/Library/Caches/com.apple.dyld/dyld_shared_cache_armv6")
-    man = [l.split(" ", 2) for l in open(os.path.join(OUT, "rootfs", target + ".manifest")).read().splitlines()
-           if l.startswith("TRANSLATED")]
+    man_lines = open(os.path.join(OUT, "rootfs", target + ".manifest")).read().splitlines()
+    man = [l.split(" ", 2) for l in man_lines if l.startswith("TRANSLATED")]
     rels = sorted(x[2] for x in man)
     fails = 0
     lines.append(f"== {target}: {t['name']} -- {len(rels)} translated binaries staged")
+    # Settings > General > Accessibility: the device plist, the one file replaced on purpose
+    for check in (device_plist.check_device_plist, device_plist.check_nothing_else_replaced):
+        ok, out = check(t, tree, trg, man_lines)
+        lines.extend(out)
+        fails += not ok
     for rel in rels:
         p = os.path.join(tree, rel)
         lipo = sh(["lipo", "-info", p]).stdout.strip().split(" is architecture: ")[-1]

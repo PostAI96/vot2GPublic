@@ -4,7 +4,9 @@
     "The iPod3,1 and iPhone2,1 4.2.1 AccessibilityBundles lists are identical (62 entries) and every file",
     "in them is byte-identical, so the per-device set is decided by whether the bundle's host (app,",
     "framework, preference bundle, plug-in) exists in that target's own 4.2.1 root filesystem.",
-    "Checked against votdiff/<target>/rootfs_listing.txt on 2026-12-01 (see docs/armv6-421.md)."
+    "Checked against votdiff/<target>/rootfs_listing.txt on 2026-12-01 (see docs/armv6-421.md).",
+    "springboard_plist: the target's own SpringBoard device plist (SpringBoard.app/<model>AP.plist), staged with",
+    "capabilities accessibility = true so Settings > General shows Accessibility (scripts/armv6_421/device_plist.py)."
   ],
   "common_bundles": [
     "AccessibilitySettingsLoader.bundle",
@@ -68,6 +70,7 @@
       "name": "iPhone 3G, iOS 4.2.1 (8C148)",
       "armv7_source": "3gs_4.2.1",
       "rootfs": "iphone1-2_4.2.1",
+      "springboard_plist": "N82AP.plist",
       "extra_bundles": [
         "MobilePhone.axbundle",
         "MobileSMS.axbundle"
@@ -77,6 +80,7 @@
       "name": "iPod touch 2nd generation, iOS 4.2.1 (8C148)",
       "armv7_source": "ipod3_4.2.1",
       "rootfs": "ipod2_4.2.1",
+      "springboard_plist": "N72AP.plist",
       "extra_bundles": [
         "Nike.axbundle",
         "SportsTrainerFramework.axbundle",
