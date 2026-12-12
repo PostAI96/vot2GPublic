@@ -35,10 +35,11 @@
 #                          connected), or none
 #   --stash                install on top with live_install.sh's EXPERIMENTAL --stash, which keeps most
 #                          of VOT2G on the data partition, for a system partition too full for an
-#                          ordinary install on top. Without it, setup offers --stash by itself when the
-#                          device answers over SSH and its system partition is too full for the
-#                          ordinary install (it asks live_install.sh --check-space). Tried so far on
-#                          one iPod touch 2nd generation on 4.2.1
+#                          ordinary install on top. Without it, when the device answers over SSH,
+#                          setup asks live_install.sh --check-space whether each install fits and
+#                          offers the stash install too: when the ordinary install fits, as a question
+#                          whose default is no; when only the stash install fits, in its place, and
+#                          then its default is yes. Tried so far on one iPod touch 2nd generation on 4.2.1
 #   --yes                  take the default answer to every question, except the erase question
 #   --dry-run              print every action instead of doing it
 #   --no-detect            do not look for a connected device
@@ -99,6 +100,7 @@ case "$INSTALL" in ""|on-top|stash|jailbreak|restore|ipsw|none) ;; *) die "--ins
 if (( STASH )); then
     case "$INSTALL" in ""|on-top|stash|jailbreak) [[ $INSTALL == on-top ]] && INSTALL=stash ;; *) die "--stash applies to an install on top (--install on-top, stash or jailbreak), not to --install $INSTALL" ;; esac
 fi
+INSTALL_GIVEN="$INSTALL"   # what --install asked for, before setup chooses
 [[ $PORT =~ ^[0-9]+$ ]] || die "--port takes a number"
 if [[ -n $DEVICE && -n $OS ]] && ! dev_supports_os "$DEVICE" "$OS"; then
     die "the $(dev_name "$DEVICE") runs iPhone OS 3.1.3 at most, so --os 4.2.1 does not apply to it"
@@ -535,8 +537,10 @@ install_later() {
 # live_install.sh --check-space (its steps 1 and 2: the device's model, version and commands, and the
 # room on / and, with --stash, on /var; nothing is changed), so the numbers are never worked out twice.
 # Sets ROOM and STASH_ROOM to yes, no, error (it could not check: SSH, the wrong device, a missing
-# command) or unchecked (a dry run, or a live_install.sh without --check-space or --stash).
-ROOM=unchecked; STASH_ROOM=unchecked; ROOM_CHECKED=0
+# command) or unchecked (a dry run, or a live_install.sh without --check-space or --stash). The stash
+# room is checked as well whenever the branch has --stash, as setup offers the stash install too,
+# except after an ordinary check that failed or when --install on-top chose the ordinary install.
+ROOM=unchecked; STASH_ROOM=unchecked; ROOM_CHECKED=0; STASH_FITS=0; ON_TOP=""
 live_check() { # [--stash]: live_install.sh --check-space, its output indented; returns its exit status
     VOT2G_SSH_WRAP="$(lik_bin_dir "$SETUP_LIK_DIR")/sshpass -e" SSHPASS="$VOT2G_SSH_PASSWORD" \
         bash "$WT/scripts/vot2g/live_install.sh" --check-space --tar "$TAR" --device "$DEVICE" --os "$OS" --port "$PORT" "$@" 2>&1 | sed 's/^/    /'
@@ -547,7 +551,7 @@ check_room() {
     ROOM_CHECKED=1
     text="$(cat "$WT/scripts/vot2g/live_install.sh" 2>/dev/null)"
     if [[ $SETUP_DRY_RUN == 1 ]]; then
-        note "[dry-run] check over SSH that the device is the target and has room$( (( STASH )) && echo ' for the stash install'), with the branch's live install script and its --check-space$( (( STASH )) || echo '; if an ordinary install on top does not fit, check again with --stash')"
+        note "[dry-run] check over SSH that the device is the target and has room$( (( STASH )) && echo ' for the stash install'), with the branch's live install script and its --check-space$( (( STASH )) || echo '; check again with --stash for the experimental stash install, which setup offers too')"
         return 0
     fi
     has_flag "$text" --check-space || return 0   # an older live_install.sh checks the room itself when it installs
@@ -557,7 +561,8 @@ check_room() {
         say "Checking the $(dev_name "$DEVICE") over SSH, and the room on its system partition for an install on top."
         live_check; rc=$?
         case "$rc" in 0) ROOM=yes ;; 3) ROOM=no ;; *) ROOM=error ;; esac
-        [[ $ROOM == no ]] || return 0
+        [[ $ROOM == error ]] && return 0                              # the stash check would fail the same way
+        [[ $ROOM == yes && $INSTALL_GIVEN == on-top ]] && return 0    # the ordinary install was asked for
     fi
     has_flag "$text" --stash || return 0
     say "Checking the room for the experimental stash install, which keeps most of VOT2G on the data partition."
@@ -566,10 +571,11 @@ check_room() {
     return 0
 }
 # room_choice: after check_room, says what it found and sets ON_TOP to the install on top that is
-# possible: on-top, stash, or nothing.
+# offered: on-top, stash (only the stash install fits, or --stash), or nothing. STASH_FITS=1 when the
+# ordinary install fits and the stash install does too, so setup asks about it, with no as the default.
 room_choice() {
-    ON_TOP=""
-    if [[ $ROOM == error || $STASH_ROOM == error ]]; then
+    ON_TOP=""; STASH_FITS=0
+    if [[ $ROOM == error || ( $STASH_ROOM == error && $ROOM != yes ) ]]; then
         say "live_install.sh could not check the $(dev_name "$DEVICE") over SSH (its message is above), so setup does not offer the install on top now."
         return 0
     fi
@@ -591,6 +597,11 @@ room_choice() {
         return 0
     fi
     ON_TOP=on-top
+    case "$STASH_ROOM" in
+        yes) STASH_FITS=1 ;;
+        no) say "The ordinary install on top fits, but the experimental stash install does not (the numbers are above), so it is not offered." ;;
+        error) say "live_install.sh could not check the room for the experimental stash install (its message is above), so only the ordinary install on top is offered." ;;
+    esac
 }
 offer() { # <allowed choices...> -> INSTALL. "Do not install now" is the default; ipsw, always possible, comes after it.
     local labels=() c n=0 def=""
@@ -681,10 +692,15 @@ install_on_top() {
         room_choice
         if [[ -z $ON_TOP ]]; then say "Not installed."; install_later; return 0; fi
         if [[ $ON_TOP == stash ]] && (( ! STASH )); then
-            ask_yn "Install with the experimental stash install instead, keeping most of VOT2G on the data partition?" no \
+            ask_yn "Install with the experimental stash install instead, keeping most of VOT2G on the data partition?" yes \
                 || { say "Not installed."; install_later; return 0; }
             STASH=1
         fi
+    fi
+    # Both fit: the stash install is offered too, with no as the default (--install on-top chose already).
+    if (( ! STASH )) && [[ $ON_TOP == on-top && $STASH_FITS == 1 && $INSTALL_GIVEN != on-top ]]; then
+        say "The experimental stash install fits too. It keeps most of VOT2G on the data partition and only links it from the system partition, and keeps an undo script on the device; it is meant for a system partition too full for the ordinary install, which this one is not."
+        ask_yn "Use the experimental stash install instead of the ordinary install on top?" no && STASH=1
     fi
     if (( STASH )) && [[ -n $text ]] && ! has_flag "$text" --stash; then
         die "this branch's live_install.sh has no --stash yet; update the branch (setup does when its worktree has no local changes) or leave out --stash"

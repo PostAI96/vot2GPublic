@@ -78,18 +78,28 @@ iPod touch on 4.2.1 when run by hand.
      password below) and runs the branch's `scripts/vot2g/live_install.sh --check-space`, which does
      the install's own steps 1 and 2 and stops: the device's model, version and commands, and the room on
      the system partition, with the same numbers as the install itself (exit 0 room, 3 no room, 1 any
-     other problem; nothing is changed). With room: 1, install on top (keeps apps and data, backs up
-     every file it replaces); 2, clean restore; 3, not now. Without room, setup asks again with
-     `--check-space --stash`, and if that fits it says so and offers instead 1, install on top with the
-     experimental stash install, which keeps most of VOT2G on the data partition (`live_install.sh
-     --stash`: new folders and files go to `/var/stash/vot2g`, linked from /, with an undo script on the
-     device; the branch's docs explain it); 2, clean restore; 3, not now. If even the stash install does
-     not fit, or the check failed (a wrong password, another model, a missing command), only 1, clean
-     restore; 2, not now. A branch whose `live_install.sh` has no `--check-space` is not asked, and the
-     install on top is offered as before (the script still checks the room itself);
+     other problem; nothing is changed). When the branch's `live_install.sh` has `--stash`, setup then
+     asks again with `--check-space --stash`, for the experimental stash install, which keeps most of
+     VOT2G on the data partition (`live_install.sh --stash`: new folders and files go to
+     `/var/stash/vot2g`, linked from /, with an undo script on the device; the branch's docs explain
+     it). The stash install is always offered when it fits, with no as its default unless the ordinary
+     install does not fit:
+     - with room for the ordinary install: 1, install on top (keeps apps and data, backs up every file it
+       replaces); 2, clean restore; 3, not now. Choosing 1 then asks "Use the experimental stash install
+       instead of the ordinary install on top?", where Return (and `--yes`) is no. If the stash install
+       does not fit, or its check failed, setup says so and does not ask;
+     - without room for the ordinary install, but room for the stash install: setup says so and offers
+       in its place 1, install on top with the experimental stash install; 2, clean restore; 3, not now;
+       the stash install's own question that follows has yes as its default;
+     - if even the stash install does not fit, or the check failed (a wrong password, another model, a
+       missing command): only 1, clean restore; 2, not now.
+
+     A branch whose `live_install.sh` has no `--check-space` is not asked, and the install on top is
+     offered as before (the script still checks the room itself);
    - normal mode without SSH: 1, jailbreak with Legacy iOS Kit (its own menus, `--old-menu`, choose
-     Jailbreak Device), then install on top (with the same room check first; if only the stash install
-     fits, setup asks yes or no before using it, default no); 2, clean restore; 3, not now. Not for the
+     Jailbreak Device), then install on top (with the same room checks first; if only the stash install
+     fits, setup asks yes or no before using it, default yes; if both fit, it asks about the stash
+     install with no as the default); 2, clean restore; 3, not now. Not for the
      iPhone 3G on 4.2.1: Legacy iOS Kit's ramdisk jailbreak refuses S5L8900 devices on 4.2.1
      (`device_jailbreak_confirm`: "You will need to go to Restore/Downgrade instead"), so there only the
      clean restore is offered, and setup adds that a 3G jailbroken another way gets the install on top
@@ -105,7 +115,9 @@ iPod touch on 4.2.1 when run by hand.
    - another device, or no device: nothing is installed, and setup says how to install later.
 
    `--stash` (or `--install stash`) asks for the stash install outright: only `--check-space --stash`
-   is run, and the install on top passes `--stash` to `live_install.sh`. The stash install says first
+   is run, and the install on top passes `--stash` to `live_install.sh`. `--install on-top` asks for
+   the ordinary install outright: the stash room is checked only if the ordinary install does not fit
+   (to list `stash` in the refusal), and the stash install is not asked about. The stash install says first
    that it is experimental, has worked on one iPod touch 2nd generation on 4.2.1 and not yet on other
    devices, and how to undo it over SSH (`sh /var/root/vot2g-undo.sh`, then `killall SpringBoard`).
 
@@ -204,8 +216,11 @@ iPod touch on 4.2.1 when run by hand.
   (Return is yes), or for the stash install "Install VOT2G on top on the <device> with the stash install,
   keeping apps and data and most of VOT2G on the data partition, after backing up every file it
   replaces?" (Return is yes)
+- When the ordinary install on top was chosen and the stash install fits too (not with `--install
+  on-top` or `--stash`): "Use the experimental stash install instead of the ordinary install on top?"
+  (Return is no)
 - After a jailbreak, when only the stash install fits: "Install with the experimental stash install
-  instead, keeping most of VOT2G on the data partition?" (Return is no)
+  instead, keeping most of VOT2G on the data partition?" (Return is yes)
 - "Type the root password of the device for SSH, or press Return for alpine, the default:" (hidden)
 - The erase question above (only the word yes continues)
 - After a restore with a first-boot setting answered yes, once the device answers over SSH: the root
@@ -331,6 +346,13 @@ Each is made from a branch of the private repository by `scripts/vot2g/make_publ
 - 2026-12-11, the first-boot settings: 90 cases pass with macOS's bash 3.2 (78 before; 11 of the 12 new
   cases fail with the previous setup.sh, the twelfth checks that a branch without the options is
   unaffected). No other bash and no shellcheck on the test Mac.
+- 2026-12-12, the stash install always offered: 136 cases pass with macOS's bash 3.2 (131 before). The
+  first case below now answers the new stash question; the new ones: with room for both, the stash
+  install is asked about with Return as no (the ordinary install is used) and with yes (`--stash` is
+  passed); `--install on-top` runs one check and asks nothing about the stash install; when the stash
+  install does not fit, or its check fails, the ordinary install is still offered and the stash question
+  is not asked. The jailbreak route's question (now Return is yes when only the stash install fits)
+  needs Legacy iOS Kit's menus at a terminal, so it is not covered by these tests.
 - 2026-12-12, SSH on every target, the room check and the stash install: 131 cases pass with macOS's
   bash 3.2 (116 before). The new ones: a jailbroken iPhone 3G on 4.2.1 whose `ideviceinfo` has no
   ProductType (only HardwareModel N82AP) gets the room check and the install on top, in a real and a dry

@@ -837,13 +837,57 @@ end
 
 # ---------------------------------------------------------------- SSH on every target, the room, and --stash
 begin "real run: a jailbroken iPhone 3G on 4.2.1 whose ideviceinfo has no ProductType gets the install on top"
-setup_run normal-iPhone1,2-4.2.1-noproducttype yes 'yes\n\n1\n\n'
+setup_run normal-iPhone1,2-4.2.1-noproducttype yes 'yes\n\n1\n\n\n'
 rc 0; has "Found an iPhone 3G (iPhone1,2) on iOS 4.2.1"; has "The iPhone 3G is on iOS 4.2.1 and answers over SSH."
 has "Checking the iPhone 3G over SSH, and the room on its system partition for an install on top."
 has "How should VOT2G be installed? 1, install on top, keeping your apps and data"
 called "LIVECHECK --check-space --tar $CLONE/worktrees/421/build/ipsw/vot2g.tar --device iPhone1,2 --os 4.2.1 --port 2222 WRAP=$T/lik/bin/"
 called "LIVE --tar $CLONE/worktrees/421/build/ipsw/vot2g.tar --device iPhone1,2 --os 4.2.1 --port 2222 --respring WRAP="
-notcalled "--stash"; has "VOT2G is installed on top."
+notcalled "--respring --stash"; has "VOT2G is installed on top."
+end
+
+begin "real run: both installs fit: the stash install is offered too, and no is the default"
+setup_run normal-iPod2,1-4.2.1 yes 'yes\n\n1\n\n\n'
+rc 0; called "LIVECHECK --check-space --tar $CLONE/worktrees/421/build/ipsw/vot2g.tar --device iPod2,1 --os 4.2.1 --port 2222 WRAP="
+called "LIVECHECK --check-space --tar $CLONE/worktrees/421/build/ipsw/vot2g.tar --device iPod2,1 --os 4.2.1 --port 2222 --stash"
+has "How should VOT2G be installed? 1, install on top, keeping your apps and data"
+hasnt "1, install on top with the experimental stash install"
+has "The experimental stash install fits too."
+has "Use the experimental stash install instead of the ordinary install on top?"
+has "Type yes or no, or press Return for no: You answered no."
+called "LIVE --tar $CLONE/worktrees/421/build/ipsw/vot2g.tar --device iPod2,1 --os 4.2.1 --port 2222 --respring WRAP="
+notcalled "--respring --stash"; has "VOT2G is installed on top. Turn VoiceOver on"
+end
+
+begin "real run: both installs fit and the stash install is chosen"
+setup_run normal-iPod2,1-4.2.1 yes 'yes\n\n1\nyes\n\n'
+rc 0; has "Use the experimental stash install instead of the ordinary install on top?"
+has "The stash install is experimental: it has worked on one iPod touch 2nd generation on iOS 4.2.1"
+called "LIVE --tar $CLONE/worktrees/421/build/ipsw/vot2g.tar --device iPod2,1 --os 4.2.1 --port 2222 --respring --stash WRAP="
+has "VOT2G is installed on top, most of it on the data partition."
+end
+
+begin "real run: --install on-top chooses the ordinary install: no stash check, no stash question"
+setup_run normal-iPod2,1-4.2.1 yes '' --yes --device iPod2,1 --os 4.2.1 --install on-top
+rc 0; [[ $(grep -c '^LIVECHECK' "$T/calls.log") == 1 ]] || fail "expected one space check, without --stash"
+notcalled "--stash"; hasnt "Use the experimental stash install"; has "VOT2G is installed on top. Turn VoiceOver on"
+end
+
+begin "real run: the ordinary install fits but the stash install does not: it is not offered"
+TEST_STASH_ROOM_RC=3; export TEST_STASH_ROOM_RC
+setup_run normal-iPod2,1-4.2.1 yes 'yes\n\n1\n\n'
+unset TEST_STASH_ROOM_RC
+rc 0; has "The ordinary install on top fits, but the experimental stash install does not (the numbers are above), so it is not offered."
+hasnt "Use the experimental stash install"; notcalled "--respring --stash"; has "VOT2G is installed on top. Turn VoiceOver on"
+end
+
+begin "real run: the ordinary install fits and the stash check fails: the ordinary install is still offered"
+TEST_STASH_ROOM_RC=1; export TEST_STASH_ROOM_RC
+setup_run normal-iPod2,1-4.2.1 yes 'yes\n\n1\n\n'
+unset TEST_STASH_ROOM_RC
+rc 0; has "could not check the room for the experimental stash install (its message is above), so only the ordinary install on top is offered."
+has "1, install on top, keeping your apps and data"; hasnt "Use the experimental stash install"
+called "LIVE --tar $CLONE/worktrees/421/build/ipsw/vot2g.tar --device iPod2,1 --os 4.2.1 --port 2222 --respring WRAP="
 end
 
 begin "dry run: a jailbroken iPhone 3G on 4.2.1 is offered the install on top"

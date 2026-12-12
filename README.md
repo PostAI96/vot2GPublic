@@ -28,10 +28,12 @@ Apple's firmware, builds, and offers to
 install: on top of a jailbroken device (keeping your apps and data), after jailbreaking it with Legacy
 iOS Kit, or by a clean restore, which erases the device and is never done without you typing yes.
 Setup checks whether the device answers over SSH on every model and iOS version, so a device jailbroken
-long ago, the iPhone 3G on 4.2.1 included, gets the install on top. If its system partition is too full
-for that, setup offers the experimental stash install instead (`--stash`), which keeps most of VOT2G on
-the data partition, linked from the system partition, and leaves an undo script on the device; it
-worked on a second generation iPod touch on 4.2.1 and has not been tried on other devices yet.
+long ago, the iPhone 3G on 4.2.1 included, gets the install on top. Setup also offers the experimental
+stash install (`--stash`) whenever it fits, which keeps most of VOT2G on the data partition, linked from
+the system partition, and leaves an undo script on the device: if the ordinary install fits, the stash
+question's default is no; if the system partition is too full for the ordinary install, the stash install
+is offered in its place, with yes as its default. It worked on a second generation iPod touch on 4.2.1
+and has not been tried on other devices yet.
 After a restore, if you chose Triple-click Home or VoiceOver on at the first boot, setup waits for the
 device to start and makes sure of them over SSH. With `--install ipsw` (also offered in the install
 question) setup only builds the custom IPSW with VOT2G in it, with no device connected, so you can
