@@ -624,7 +624,7 @@ case "$INSTALL" in
             say "Not restored."; install_later
         else
             hand_off_tar
-            say "Legacy iOS Kit opens next, with numbered menus and its jailbreak option on. Choose Restore/Downgrade, then iOS $OS$([[ $OS == 4.2.1 ]] && echo ', listed as the latest iOS'), and answer yes when it asks about the jailbreak. It builds the custom IPSW with VOT2G in it and restores the device."
+            say "Legacy iOS Kit opens next, with numbered menus and its jailbreak option already on, because VOT2G needs the jailbreak, so it does not ask about it. Choose Restore/Downgrade, then iOS $OS$([[ $OS == 4.2.1 ]] && echo ', listed as the latest iOS'). It builds the custom IPSW with VOT2G in it and restores the device."
             run bash "$WT/scripts/vot2g/run_restore.sh" --lik "$SETUP_LIK_DIR" --old-menu --jailbreak \
                 || die "Legacy iOS Kit's restore stopped with an error (see above)"
             # An install on top (and so the jailbreak route) runs the first-boot job itself
