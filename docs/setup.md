@@ -38,7 +38,11 @@ has run against a device: everything was tested with `--dry-run`, a fake device 
    instead of `313`, after checking that it has every option already chosen. (A `313` branch whose own
    bootstrap has `--braille-screen-input` is asked directly, with no change of branch.) If the branch has
    no secure character sound (the public `313` before this change), the second choice says Touch Typing
-   only. 4.2.1: none yet, and setup says so.
+   only. 4.2.1: none, and setup says so, unless the branch has the first-boot settings below. Last, on
+   both versions, when the final branch's bootstrap has `--triple-click` and `--voiceover-on`: Triple-click
+   Home set to turn VoiceOver on and off from the first boot, yes or no, then VoiceOver already on at the
+   first boot, yes or no (both default no; asked after Braille Screen Input, so they are checked against
+   the branch that will build). A yes on a branch without them stops setup with a plain sentence.
 4. Firmware given with `--firmwarePath` is recognised by its SHA-1 (by name in a dry run) and passed to
    the bootstrap option for its role; a file of the wrong device, or not an Apple IPSW VOT2G uses, stops
    setup. Everything else is downloaded by the branch's bootstrap, SHA-1 checked. The iPod touch 3.1.3
@@ -59,7 +63,8 @@ has run against a device: everything was tested with `--dry-run`, a fake device 
    `313`: `bootstrap.sh --lik-dir <shared Legacy-iOS-Kit> --device <model> --touch-typing yes|no
    --secure-character yes|no --direct-touch-typing yes|no [--ipsw-3gs --ipsw-2g --ipsw-ipad --ipsw-target
    FILE] --ipsw-dir <clone>/firmware [--yes]` (`BSI-Legacy` the same plus `--braille-screen-input yes`;
-   `vot2g-piezo` the same plus `--piezo-earcons yes|no --braille-screen-input yes|no`).
+   `vot2g-piezo` the same plus `--piezo-earcons yes|no --braille-screen-input yes|no`), plus
+   `--triple-click yes|no --voiceover-on yes|no` on a branch whose bootstrap has them (3.1.3 and 4.2.1).
    `421`: `scripts/armv6_421/bootstrap_421.sh --lik-dir <dir> --device <model> [--ipsw FILE ...]
    --ipsw-dir <clone>/firmware [--yes]`. The 4.2.1 build needs macOS for now (its firmware step copies
    the device's system volume from an `hdiutil` mount). Options a branch does not have are not
@@ -105,6 +110,10 @@ has run against a device: everything was tested with `--dry-run`, a fake device 
   has it; Return is no. When `BSI-Legacy` is used after yes: "Braille Screen Input is built from branch
   BSI-Legacy, which is branch 313 plus Braille Screen Input, so setup builds from that branch, in
   <clone>/worktrees/BSI-Legacy."; on `vot2g-piezo` it builds directly in `<clone>/worktrees/vot2g-piezo`.)
+- "Set Triple-click Home to turn VoiceOver on and off, from the first boot?" (when the branch has
+  `--triple-click`; Return is no)
+- "Have VoiceOver already on at the first boot, so the device talks straight away?" (when the branch has
+  `--voiceover-on`; Return is no)
 - The read-back: "<device>, iOS <version>, branch <branch>, <features>, <firmware>. Continue?" (Return is yes)
 - "How should VOT2G be installed?" with the choices above (Return is "not now")
 - "Install VOT2G on top on the <device>, keeping apps and data, after backing up every file it replaces?"
@@ -122,6 +131,8 @@ up to five times. When input ends, a question with a default takes it and one wi
   generation on 3.1.3 only), `--braille-screen-input yes|no` (3.1.3 only;
   all default to no; an option no branch has stops setup rather than being ignored; `--braille-screen-input
   yes` builds from `vot2g-piezo` for `iPod1,1` or `BSI-Legacy` otherwise)
+- `--triple-click yes|no`, `--voiceover-on yes|no` (3.1.3 and 4.2.1, when the branch's bootstrap has
+  them; default no; a yes on a branch without them stops setup, a no is accepted and not passed)
 - `--firmwarePath FILE` (repeatable; `--firmware-path` also works)
 - `--install on-top|jailbreak|restore|none` (refused if the device's state does not allow it)
 - `--yes` (defaults for every question except the erase question), `--dry-run` (prints every action:
@@ -198,7 +209,8 @@ Each is made from a branch of the private repository by `scripts/vot2g/make_publ
 - `setup/test_setup.sh` builds a throw-away origin with `main`, `313`, `421`, `BSI-Legacy` and
   `vot2g-piezo` (stub
   bootstraps and install scripts that record how they are called) plus `313old` and `421old` as the
-  public branches were before setup, `BSIold` (Braille Screen Input without `--device`), and a stub
+  public branches were before setup, `BSIold` (Braille Screen Input without `--device`), `313fb` and
+  `421fb` (`313` and `421` with `--triple-click` and `--voiceover-on`), and a stub
   Legacy iOS Kit. It drives setup through every path with answers on
   standard input and with options: no device; each of the four devices detected in normal mode on each
   of its versions, with and without SSH; a device on another version (4.1); a device that is not one of
@@ -210,10 +222,16 @@ Each is made from a branch of the private repository by `scripts/vot2g/make_publ
   the old branches; and real (not dry) runs that create and reuse worktrees, set up a second and third
   device from the same clone (`313`, `421` and `BSI-Legacy` side by side, each keeping its payload, the
   main checkout clean and on `main`), share one firmware folder, call the bootstraps, install on top, fail part-way,
-  lose the device after an install, and refuse a restore or jailbreak without a keyboard. With
+  lose the device after an install, and refuse a restore or jailbreak without a keyboard; the first-boot
+  settings asked, defaulted by `--yes`, taken from options, passed on 3.1.3 and 4.2.1, never asked or
+  passed on a branch without them, refused there when yes, and refused after Braille Screen Input moves
+  the build to a branch without them. With
   `--ipsw-dir` pointing at real IPSWs it also checks two by SHA-1. 69 cases pass with macOS's bash 3.2
   (2026-12-01; no other bash is installed on the test Mac). shellcheck was clean on the first version
   (vot2g-setup); it was not installed for the BSI-Legacy change.
+- 2026-12-11, the first-boot settings: 90 cases pass with macOS's bash 3.2 (78 before; 11 of the 12 new
+  cases fail with the previous setup.sh, the twelfth checks that a branch without the options is
+  unaffected). No other bash and no shellcheck on the test Mac.
 - `scripts/vot2g/test_restore_hooks.sh`: all earlier cases plus the new target checks pass.
 - Dry runs of `bootstrap.sh --device iPod2,1` and `bootstrap_421.sh --device iPhone1,2` and `iPod2,1`.
 - With real firmware (the IPSWs already on the test Mac, Legacy iOS Kit's universal dmg and hfsplus,

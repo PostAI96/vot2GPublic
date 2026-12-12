@@ -20,6 +20,9 @@
 #                          vot2g-piezo for the iPod touch 1st generation, or BSI-Legacy otherwise
 #   --piezo-earcons yes|no         iPod touch 1st generation on 3.1.3: play VoiceOver earcons through
 #                          the internal piezo buzzer (default no), built from vot2g-piezo
+#   --triple-click yes|no  Triple-click Home set to toggle VoiceOver from the first boot (default no)
+#   --voiceover-on yes|no  VoiceOver already running at the first boot (default no). Both are offered
+#                          when the build branch's bootstrap has them, on 3.1.3 and 4.2.1
 #   --firmwarePath FILE    use this IPSW instead of downloading it; give it once per file. Each file
 #                          is recognised by its SHA-1, so any of the IPSWs the build needs can be given
 #   --install WHAT         after the build: on-top (keeps apps and data; backs up what it replaces),
@@ -46,7 +49,7 @@ SETUP_HOME="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=setup/lib.sh
 source "$SETUP_HOME/setup/lib.sh"
 
-DEVICE=""; OS=""; VOICEOVER=""; DTT=""; BSI=""; PIEZO=""; INSTALL=""; NO_DETECT=0; PORT="${VOT2G_PHONE_PORT:-2222}"
+DEVICE=""; OS=""; VOICEOVER=""; DTT=""; BSI=""; PIEZO=""; TRIPLE=""; VOON=""; INSTALL=""; NO_DETECT=0; PORT="${VOT2G_PHONE_PORT:-2222}"
 WORKTREES=""; SETUP_LIK_DIR=""; FW_PATHS=(); PASS=()
 while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -56,6 +59,8 @@ while [[ $# -gt 0 ]]; do
         --direct-touch-typing) DTT="${2:-}"; shift 2 ;;
         --braille-screen-input) BSI="${2:-}"; shift 2 ;;
         --piezo-earcons) PIEZO="${2:-}"; shift 2 ;;
+        --triple-click) TRIPLE="${2:-}"; shift 2 ;;
+        --voiceover-on) VOON="${2:-}"; shift 2 ;;
         --firmwarePath|--firmware-path) FW_PATHS+=("${2:-}"); shift 2 ;;
         --install) INSTALL="${2:-}"; shift 2 ;;
         --yes|-y) SETUP_ASSUME_YES=1; shift ;;
@@ -75,6 +80,8 @@ case "$VOICEOVER" in ""|3.1.3|3.2) ;; *) die "--voiceover takes 3.1.3 or 3.2" ;;
 case "$DTT" in ""|yes|no) ;; *) die "--direct-touch-typing takes yes or no" ;; esac
 case "$BSI" in ""|yes|no) ;; *) die "--braille-screen-input takes yes or no" ;; esac
 case "$PIEZO" in ""|yes|no) ;; *) die "--piezo-earcons takes yes or no" ;; esac
+case "$TRIPLE" in ""|yes|no) ;; *) die "--triple-click takes yes or no" ;; esac
+case "$VOON" in ""|yes|no) ;; *) die "--voiceover-on takes yes or no" ;; esac
 case "$INSTALL" in ""|on-top|jailbreak|restore|none) ;; *) die "--install takes on-top, jailbreak, restore or none" ;; esac
 [[ $PORT =~ ^[0-9]+$ ]] || die "--port takes a number"
 if [[ -n $DEVICE && -n $OS ]] && ! dev_supports_os "$DEVICE" "$OS"; then
@@ -211,6 +218,7 @@ use_branch() { # <branch>: build from it, in worktrees/<branch>, with the option
     CAP_KNOWN=1; [[ -n $BOOT_TEXT ]] || CAP_KNOWN=0
     if (( CAP_KNOWN )); then
         CAP_DEVICE=0; CAP_TT=0; CAP_SC=0; CAP_DTT=0; CAP_BSI=0; CAP_PIEZO=0; CAP_TARGET_IPSW=0; CAP_IPSW_DIR=0
+        CAP_TRIPLE=0; CAP_VOON=0
         has_flag "$BOOT_TEXT" --device && CAP_DEVICE=1
         has_flag "$BOOT_TEXT" --touch-typing && CAP_TT=1
         has_flag "$BOOT_TEXT" --secure-character && CAP_SC=1
@@ -219,9 +227,12 @@ use_branch() { # <branch>: build from it, in worktrees/<branch>, with the option
         has_flag "$BOOT_TEXT" --piezo-earcons && CAP_PIEZO=1
         has_flag "$BOOT_TEXT" --ipsw-target && CAP_TARGET_IPSW=1
         has_flag "$BOOT_TEXT" --ipsw-dir && CAP_IPSW_DIR=1
+        has_flag "$BOOT_TEXT" --triple-click && CAP_TRIPLE=1
+        has_flag "$BOOT_TEXT" --voiceover-on && CAP_VOON=1
     elif [[ $OS == 3.1.3 ]]; then
         # Nothing to read (dry run on a clone without the branch): assume what 3.1.3 builds offer.
         CAP_DEVICE=1; CAP_TT=1; CAP_SC=1; CAP_DTT=1; CAP_BSI=0; CAP_PIEZO=0; CAP_TARGET_IPSW=1; CAP_IPSW_DIR=1
+        CAP_TRIPLE=0; CAP_VOON=0
         if [[ $BRANCH == "$(piezo_branch)" ]]; then
             CAP_BSI=1; CAP_PIEZO=1
             say "Setup cannot read branch $BRANCH here, so it assumes Touch Typing, the secure character sound, Direct Touch Typing, Piezo Earcons and Braille Screen Input."
@@ -230,6 +241,7 @@ use_branch() { # <branch>: build from it, in worktrees/<branch>, with the option
         fi
     else
         CAP_DEVICE=1; CAP_TT=0; CAP_SC=0; CAP_DTT=0; CAP_BSI=0; CAP_PIEZO=0; CAP_TARGET_IPSW=0; CAP_IPSW_DIR=1
+        CAP_TRIPLE=0; CAP_VOON=0
     fi
     return 0
 }
@@ -297,14 +309,30 @@ if [[ $OS == 3.1.3 ]]; then
             [[ $BUILD_DEV == iPhone1,1 ]] || (( CAP_DEVICE )) || die "branch $BRANCH builds for the iPhone 2G only so far, so it cannot build for the $(dev_name "$DEVICE") yet; branch $MAIN_BRANCH can, without Braille Screen Input"
         fi
     elif [[ $BSI == yes ]]; then die "branch $BRANCH has no Braille Screen Input, and this clone has no branch $BSI_BRANCH with it"; fi
+elif (( CAP_TRIPLE || CAP_VOON )); then
+    [[ -z $VOICEOVER && -z $DTT && -z $BSI && -z $PIEZO ]] || die "--voiceover, --direct-touch-typing, --braille-screen-input and --piezo-earcons apply to 3.1.3 builds only"
 else
     [[ -z $VOICEOVER && -z $DTT && -z $BSI && -z $PIEZO ]] || die "the 4.2.1 build has no optional features yet; --voiceover, --direct-touch-typing, --braille-screen-input and --piezo-earcons apply to 3.1.3 builds"
     say "The 4.2.1 build has no optional features yet, so there are no feature questions."
 fi
+# The first-boot settings, on 3.1.3 and 4.2.1 alike, when the branch's bootstrap has them (asked last,
+# so that the branch is final: Braille Screen Input may have moved the build to another branch).
+if (( CAP_TRIPLE )); then
+    if [[ -z $TRIPLE ]]; then
+        if ask_yn "Set Triple-click Home to turn VoiceOver on and off, from the first boot?" no; then TRIPLE=yes; else TRIPLE=no; fi
+    fi
+elif [[ $TRIPLE == yes ]]; then die "branch $BRANCH cannot set Triple-click Home at the first boot yet (its bootstrap has no --triple-click)"; fi
+if (( CAP_VOON )); then
+    if [[ -z $VOON ]]; then
+        if ask_yn "Have VoiceOver already on at the first boot, so the device talks straight away?" no; then VOON=yes; else VOON=no; fi
+    fi
+elif [[ $VOON == yes ]]; then die "branch $BRANCH cannot turn VoiceOver on at the first boot yet (its bootstrap has no --voiceover-on)"; fi
 [[ -z $VOICEOVER ]] && VOICEOVER=3.1.3
 [[ -z $DTT ]] && DTT=no
 [[ -z $PIEZO ]] && PIEZO=no
 [[ -z $BSI ]] && BSI=no
+[[ -z $TRIPLE ]] && TRIPLE=no
+[[ -z $VOON ]] && VOON=no
 
 # ---------------------------------------------------------------- 4. firmware
 # Which IPSWs this build needs, by role (see SETUP_FIRMWARE in setup/lib.sh).
@@ -357,6 +385,8 @@ if [[ $OS == 3.1.3 ]]; then
     (( PIEZO_OFFERED )) && SUMMARY+=", Piezo Earcons $PIEZO"
     (( BSI_OFFERED )) && SUMMARY+=", Braille Screen Input $BSI"
 fi
+(( CAP_TRIPLE )) && SUMMARY+=", Triple-click Home for VoiceOver $TRIPLE"
+(( CAP_VOON )) && SUMMARY+=", VoiceOver on at the first boot $VOON"
 SUMMARY+=", $FW_SENTENCE"
 [[ -n $INSTALL ]] && SUMMARY+=", then install: $INSTALL"
 ask_yn "$SUMMARY. Continue?" yes || { say "Stopped. Nothing was changed."; exit 0; }
@@ -402,6 +432,8 @@ if [[ $OS == 3.1.3 ]]; then
     (( CAP_PIEZO )) && [[ $DEVICE == iPod1,1 ]] && BOOT_ARGS+=(--piezo-earcons "$PIEZO")
     (( CAP_BSI )) && BOOT_ARGS+=(--braille-screen-input "$BSI")
 fi
+(( CAP_TRIPLE )) && BOOT_ARGS+=(--triple-click "$TRIPLE")
+(( CAP_VOON )) && BOOT_ARGS+=(--voiceover-on "$VOON")
 BOOT_ARGS+=(${BOOT_FW[@]+"${BOOT_FW[@]}"})
 # One firmware folder for every worktree, so a second branch or device does not download it again.
 if (( CAP_IPSW_DIR )); then

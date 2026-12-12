@@ -7,7 +7,8 @@
 # It builds a throw-away VOT2G "origin" in a temporary folder: a main branch with this setup.sh, and
 # build branches whose bootstrap, live_install.sh and run_restore.sh are stubs that only record how
 # they were called (313, 421, BSI-Legacy and vot2g-piezo as they are meant to be, 313old and 421old as the public
-# branches were before setup existed, BSIold a Braille Screen Input branch without --device). Legacy iOS Kit is a stub too. Device detection always comes from
+# branches were before setup existed, BSIold a Braille Screen Input branch without --device, 313fb and 421fb
+# 313 and 421 with the first-boot options --triple-click and --voiceover-on). Legacy iOS Kit is a stub too. Device detection always comes from
 # setup/fixtures (VOT2G_FAKE_DEVICE) and the SSH check from VOT2G_FAKE_SSH; VOT2G_TEST_NO_HARDWARE=1
 # makes setup refuse to touch real tools if either is ever missing. Nothing outside the temporary
 # folder is changed.
@@ -108,6 +109,16 @@ make_origin() {
     stub_boot "$w/scripts/armv6_421/bootstrap_421.sh" --lik-dir --device --ipsw --ipsw-dir
     stub_scripts "$w" 1
     git -C "$w" add -A && git -C "$w" commit -qm 421
+    git -C "$w" checkout -q --orphan 313fb && git -C "$w" rm -rqf .
+    stub_boot "$w/bootstrap.sh" --lik-dir --device --touch-typing --secure-character --direct-touch-typing \
+        --ipsw-3gs --ipsw-2g --ipsw-ipad --ipsw-target --ipsw-dir --triple-click --voiceover-on
+    stub_scripts "$w" 1
+    git -C "$w" add -A && git -C "$w" commit -qm 313fb
+    git -C "$w" checkout -q --orphan 421fb && git -C "$w" rm -rqf .
+    stub_boot "$w/bootstrap.sh" --lik-dir --touch-typing --direct-touch-typing
+    stub_boot "$w/scripts/armv6_421/bootstrap_421.sh" --lik-dir --device --ipsw --ipsw-dir --triple-click --voiceover-on
+    stub_scripts "$w" 1
+    git -C "$w" add -A && git -C "$w" commit -qm 421fb
     git -C "$w" checkout -q --orphan 421old && git -C "$w" rm -rqf .
     stub_boot "$w/bootstrap.sh" --lik-dir --touch-typing --direct-touch-typing
     git -C "$w" add -A && git -C "$w" commit -qm 421old
@@ -501,6 +512,84 @@ setup_run none no '' --dry-run --device iPod2,1 --os 4.2.1 --piezo-earcons yes
 rc 1; has "the 4.2.1 build has no optional features yet"
 end
 
+# ---------------------------------------------------------------- first-boot settings (--triple-click, --voiceover-on)
+# fb_run <313 branch> <421 branch> <stdin> <setup args...>: setup_run none no with those build branches
+# (and no Braille Screen Input branch unless VOT2G_BRANCH_BSI is set).
+fb_run() {
+    local b313="$1" b421="$2" input="$3"; shift 3
+    OUT="$(VOT2G_BRANCH_313="$b313" VOT2G_BRANCH_421="$b421" VOT2G_BRANCH_BSI="${VOT2G_BRANCH_BSI:-nosuchbranch}"
+           export VOT2G_BRANCH_313 VOT2G_BRANCH_421 VOT2G_BRANCH_BSI
+           setup_run none no "$input" "$@"; echo "$OUT"; echo "RC=$RC")"
+    RC="$(sed -n 's/^RC=//p' <<< "$OUT" | tail -1)"
+}
+begin "first-boot questions on 3.1.3, asked and passed on"
+fb_run 313fb 421fb '1\n1\n\nyes\n\nyes\n' --dry-run
+rc 0; has "Set Triple-click Home to turn VoiceOver on and off, from the first boot?"
+has "Have VoiceOver already on at the first boot, so the device talks straight away?"
+has "iPhone 2G, iOS 3.1.3, branch 313fb, VoiceOver as in 3.1.3, Direct Touch Typing no, Triple-click Home for VoiceOver yes, VoiceOver on at the first boot no, firmware downloaded automatically. Continue?"
+has "$CLONE/worktrees/313fb/bootstrap.sh --lik-dir $T/lik --device iPhone1,1 --touch-typing no --secure-character no --direct-touch-typing no --triple-click yes --voiceover-on no --ipsw-dir $CLONE/firmware"
+end
+
+begin "first-boot questions: --yes takes no"
+fb_run 313fb 421fb '' --dry-run --yes --device iPhone1,1
+rc 0; has "Set Triple-click Home to turn VoiceOver on and off, from the first boot?"; has "Answered no, because of --yes."
+has "Triple-click Home for VoiceOver no, VoiceOver on at the first boot no"
+has "--triple-click no --voiceover-on no --ipsw-dir $CLONE/firmware --yes"
+end
+
+begin "first-boot questions on 4.2.1"
+fb_run 313fb 421fb '2\n\nno\nyes\nyes\n' --dry-run
+rc 0; hasnt "The 4.2.1 build has no optional features yet"
+has "iPhone 3G, iOS 4.2.1, branch 421fb, Triple-click Home for VoiceOver no, VoiceOver on at the first boot yes, firmware downloaded automatically. Continue?"
+has "scripts/armv6_421/bootstrap_421.sh --lik-dir $T/lik --device iPhone1,2 --triple-click no --voiceover-on yes --ipsw-dir $CLONE/firmware"
+end
+
+begin "--triple-click and --voiceover-on from flags are not asked"
+fb_run 313fb 421fb '' --dry-run --yes --device iPod2,1 --os 4.2.1 --triple-click yes --voiceover-on yes
+rc 0; hasnt "Set Triple-click Home"; hasnt "Have VoiceOver already on"
+has "branch 421fb, Triple-click Home for VoiceOver yes, VoiceOver on at the first boot yes"
+has "--device iPod2,1 --triple-click yes --voiceover-on yes --ipsw-dir $CLONE/firmware --yes"
+end
+
+begin "a branch without the first-boot options is neither asked nor passed them"
+setup_run none no '' --dry-run --yes --device iPhone1,1
+rc 0; hasnt "Set Triple-click Home"; hasnt "Have VoiceOver already on"; hasnt "--triple-click"; hasnt "--voiceover-on"
+hasnt "Triple-click Home for VoiceOver"
+setup_run none no '' --dry-run --yes --device iPhone1,2 --os 4.2.1
+rc 0; has "The 4.2.1 build has no optional features yet"; hasnt "--triple-click"; hasnt "--voiceover-on"
+end
+
+begin "--triple-click yes or --voiceover-on yes on a branch without them is refused"
+setup_run none no '' --dry-run --yes --device iPhone1,1 --triple-click yes
+rc 1; has "STOPPED: branch 313 cannot set Triple-click Home at the first boot yet (its bootstrap has no --triple-click)"
+setup_run none no '' --dry-run --yes --device iPhone1,2 --os 4.2.1 --voiceover-on yes
+rc 1; has "STOPPED: branch 421 cannot turn VoiceOver on at the first boot yet (its bootstrap has no --voiceover-on)"
+end
+
+begin "--triple-click no on a branch without it is accepted and not passed"
+setup_run none no '' --dry-run --yes --device iPhone1,1 --triple-click no --voiceover-on no
+rc 0; hasnt "--triple-click"; hasnt "--voiceover-on"
+end
+
+begin "Braille Screen Input moving to a branch without the first-boot options"
+OUT="$(VOT2G_BRANCH_BSI=BSI-Legacy; export VOT2G_BRANCH_BSI; fb_run 313fb 421fb '' --dry-run --yes --device iPhone1,1 --braille-screen-input yes --triple-click yes; echo "$OUT")"
+RC="$(sed -n 's/^RC=//p' <<< "$OUT" | tail -1)"
+rc 1; has "builds from that branch"; has "STOPPED: branch BSI-Legacy cannot set Triple-click Home at the first boot yet"
+end
+
+begin "4.2.1 with first-boot options and a 3.1.3 feature flag"
+fb_run 313fb 421fb '' --dry-run --device iPhone1,2 --os 4.2.1 --voiceover 3.2
+rc 1; has "STOPPED: --voiceover, --direct-touch-typing, --braille-screen-input and --piezo-earcons apply to 3.1.3 builds only"
+end
+
+for bad in "--triple-click maybe" "--voiceover-on 1"; do
+    begin "bad option: $bad"
+    # shellcheck disable=SC2086
+    setup_run none no '' --dry-run $bad
+    rc 1; has "STOPPED: ${bad%% *} takes yes or no"
+    end
+done
+
 # ---------------------------------------------------------------- --firmwarePath by name (dry run)
 mkdir -p "$T/fw"
 for n in iPod1,1_3.1.3_7E18_Restore.ipsw iPod2,1_3.1.3_7E18_Restore.ipsw iPhone2,1_3.1.3_7E18_Restore.ipsw iPhone2,1_4.2.1_8C148a_Restore.ipsw nothing.ipsw; do : > "$T/fw/$n"; done
@@ -614,6 +703,13 @@ end
 begin "real run: jailbreak needs the keyboard"
 setup_run normal-iPhone1,1-3.1.3 no '' --yes --device iPhone1,1 --install jailbreak
 rc 1; has "needs you at the keyboard"; notcalled "LIK"
+end
+
+begin "real run: 4.2.1 with the first-boot options"
+fb_run 313fb 421fb '' --yes --device iPod2,1 --os 4.2.1 --voiceover-on yes
+rc 0; [[ -f $CLONE/worktrees/421fb/.git ]] || fail "no worktree at worktrees/421fb"
+called "$CLONE/worktrees/421fb/scripts/armv6_421/bootstrap_421.sh"
+called "ARGS --lik-dir $T/lik --device iPod2,1 --triple-click no --voiceover-on yes --ipsw-dir $CLONE/firmware --yes"
 end
 
 # ---------------------------------------------------------------- real IPSWs (SHA-1)
