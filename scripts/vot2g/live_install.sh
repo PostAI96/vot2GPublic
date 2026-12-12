@@ -90,7 +90,12 @@ fi
 step "2. Space on the system partition (need $NEED_KB KB)"
 if [[ $VOT2G_DRY_RUN != 1 ]]; then
     FREE_KB="$(ph 'df -k /' | sed -n 2p | tr -s ' ' | cut -d' ' -f4)"
-    [[ ${FREE_KB:-0} -gt $NEED_KB ]] || die "only ${FREE_KB:-?} KB free on /, need $NEED_KB KB. Restore with Legacy iOS Kit's --vot2g (it grows the partition by the payload, like its other tars), or build a smaller payload (bootstrap.sh --english-only)."
+    if [[ $OS == 4.2.1 ]]; then   # the 4.2.1 bootstrap has no language filter, so no smaller payload
+        SMALLER="The 4.2.1 build has no smaller payload."
+    else
+        SMALLER="Or build a smaller payload (bootstrap.sh --english-only)."
+    fi
+    [[ ${FREE_KB:-0} -gt $NEED_KB ]] || die "only ${FREE_KB:-?} KB free on /, need $NEED_KB KB. Restore with Legacy iOS Kit's --vot2g (setup's --install restore), which grows the partition by the payload; a live install cannot grow it. $SMALLER"
     ok "$FREE_KB KB free"
 else
     ph 'df -k /'
