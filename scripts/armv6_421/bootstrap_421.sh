@@ -18,7 +18,8 @@
 #   5. build           scripts/armv6_421/build_421.py for this device (about 5 minutes)
 #   6. verify          scripts/armv6_421/verify_421.py: the static checks and, unless --quick, the
 #                      differential emulation test; any failure stops here
-#   7. payload         build/ipsw/vot2g.tar from build/armv6_421/rootfs/<device> (owner root, group wheel)
+#   7. payload         build/ipsw/vot2g.tar from build/armv6_421/rootfs/<device> (owner root, group wheel),
+#                      plus the first-boot job when --triple-click or --voiceover-on is yes
 #   8. hand-off        the tar and vot2g.target to <Legacy iOS Kit>/build/ipsw/, the device's IPSW next
 #                      to Legacy iOS Kit's restore.sh
 #
@@ -34,6 +35,10 @@
 #                      --skip-existing) and only translates what is missing; leave it off after
 #                      the translator or its inputs change
 #   --force-firmware   decrypt and extract again
+#   --triple-click yes|no  Triple-click Home set to toggle VoiceOver from the first boot (default no)
+#   --voiceover-on yes|no  VoiceOver already running at the first boot after the restore or install (default no)
+#                      Either one adds the first-boot job (scripts/vot2g/build_firstboot.sh) to the payload;
+#                      it runs once and only sets what is not set yet. With both no the payload is unchanged.
 #   --skip-deps        do not install anything
 #   --yes              take the default answer to every question
 #   --dry-run          print what would run; change nothing
@@ -51,7 +56,7 @@ source "$HERE/scripts/vot2g/lib.sh"
 source "$HERE/scripts/vot2g/firmware.conf"
 
 DEVICE=""; FW_ARGS=(); IPSW_DIR="$HERE/vot/ipsw"; LIK_DIR="$HERE/Legacy-iOS-Kit"; UPDATE_LIK=1; JOBS=2; QUICK=0; REUSE=0
-FORCE_FW=0; SKIP_DEPS=0; USER_IPSWS=()
+FORCE_FW=0; SKIP_DEPS=0; USER_IPSWS=(); TRIPLE_CLICK=no; VOICEOVER_ON=no
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --device) DEVICE="$2"; shift 2 ;;
@@ -63,6 +68,8 @@ while [[ $# -gt 0 ]]; do
         --quick) QUICK=1; shift ;;
         --reuse-build) REUSE=1; shift ;;
         --force-firmware) FORCE_FW=1; shift ;;
+        --triple-click) TRIPLE_CLICK="$2"; shift 2 ;;
+        --voiceover-on) VOICEOVER_ON="$2"; shift 2 ;;
         --skip-deps) SKIP_DEPS=1; shift ;;
         --yes|-y) VOT2G_ASSUME_YES=1; shift ;;
         --dry-run) VOT2G_DRY_RUN=1; shift ;;
@@ -75,6 +82,8 @@ case "$DEVICE" in
     *) die "--device takes iPhone1,2 (iPhone 3G) or iPod2,1 (iPod touch 2nd generation)" ;;
 esac
 [[ $JOBS =~ ^[1-9][0-9]*$ ]] || die "--decompile-jobs takes a number"
+case "$TRIPLE_CLICK" in yes|no) ;; *) die "--triple-click takes yes or no" ;; esac
+case "$VOICEOVER_ON" in yes|no) ;; *) die "--voiceover-on takes yes or no" ;; esac
 export VOT2G_DRY_RUN VOT2G_ASSUME_YES
 [[ $LIK_DIR == /* ]] || LIK_DIR="$PWD/$LIK_DIR"
 for f in ${USER_IPSWS[@]+"${USER_IPSWS[@]}"}; do
@@ -174,12 +183,19 @@ step "7/8 Payload tar"
 TAR="$HERE/build/ipsw/vot2g.tar"; TREE="$B421/rootfs/$DEVICE"
 [[ $VOT2G_DRY_RUN == 1 || -d $TREE/System ]] || die "no install tree at $TREE"
 run mkdir -p "$HERE/build/ipsw"
+FB=()   # the first-boot job, only when chosen, so a payload without it is packed exactly as before
+if [[ $TRIPLE_CLICK == yes || $VOICEOVER_ON == yes ]]; then
+    logged build_firstboot bash "$HERE/scripts/vot2g/build_firstboot.sh" \
+        || die "the first-boot job (--triple-click, --voiceover-on) did not build (see above)"
+    FB=("$HERE/build/firstboot/vot2g-firstboot" "$TRIPLE_CLICK" "$VOICEOVER_ON")
+fi
 # Pack in GNU format with GNU LongLink at >= 100 bytes (xpwn's hfs_untar ignores ustar/pax
 # headers and reads an unterminated 100-byte name field straight into the mode digits).
 if [[ $VOT2G_DRY_RUN == 1 ]]; then
-    printf '    [dry-run] pack %s/System -> %s (GNU tar, root:wheel, LongLink at >= 100 bytes)\n' "$TREE" "$TAR"
+    printf '    [dry-run] pack %s/System -> %s (GNU tar, root:wheel, LongLink at >= 100 bytes)%s\n' "$TREE" "$TAR" \
+        "$([[ ${#FB[@]} -gt 0 ]] && echo ", plus the first-boot job (triple-click $TRIPLE_CLICK, voiceover-on $VOICEOVER_ON)")"
 else
-    py - "$HERE/scripts/vot2g/payload.py" "$TREE" "$TAR" <<'PY' || die "packing $TAR failed"
+    py - "$HERE/scripts/vot2g/payload.py" "$TREE" "$TAR" ${FB[@]+"${FB[@]}"} <<'PY' || die "packing $TAR failed"
 import importlib.util, io, os, stat, sys, tarfile
 
 spec = importlib.util.spec_from_file_location("payload", sys.argv[1])
@@ -203,6 +219,16 @@ for dp, dn, fns in os.walk(os.path.join(tree, "System")):
         while d:
             dirs.add(d)
             d = os.path.dirname(d)
+if len(sys.argv) > 4:   # the first-boot job: VOT2G's own program (built) and its launchd plist (written here)
+    if not os.path.isfile(sys.argv[4]):
+        raise SystemExit("no first-boot job at %s" % sys.argv[4])
+    for rel, src, mode in ((mod.FB_EXE, sys.argv[4], 0o755),
+                           (mod.FB_PLIST, mod.firstboot_plist(sys.argv[5] == "yes", sys.argv[6] == "yes"), 0o644)):
+        files.append((rel, src, mode))
+        d = os.path.dirname(rel)
+        while d:
+            dirs.add(d)
+            d = os.path.dirname(d)
 mtime = int(os.environ.get("SOURCE_DATE_EPOCH", "1261180800"))
 def info(name, typ, mode, size=0):
     ti = mod._HfsUntarTarInfo(name)
@@ -213,8 +239,11 @@ with tarfile.open(tmp, "w", format=tarfile.GNU_FORMAT) as tf:
     for d in sorted(dirs, key=lambda p: (p.count("/"), p)):
         tf.addfile(info(d, tarfile.DIRTYPE, 0o755))
     for rel, src, mode in sorted(files):
-        with open(src, "rb") as fh:
-            data = fh.read()
+        if isinstance(src, bytes):
+            data = src
+        else:
+            with open(src, "rb") as fh:
+                data = fh.read()
         tf.addfile(info(rel, tarfile.REGTYPE, mode, len(data)), io.BytesIO(data))
 os.replace(tmp, out)
 mod._verify_hfs_untar_headers(out)

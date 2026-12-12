@@ -27,7 +27,11 @@
 #   5. loads com.apple.voiced and com.apple.VoiceOverTouch into launchd, as a reboot would (vot's
 #      job has RunAtLoad false and waits for its trigger file, so VoiceOver stays off until it is
 #      switched on in Settings);
-#   6. with --respring, restarts SpringBoard so it reads the patched plist (Settings >
+#   6. with a payload built with --triple-click yes or --voiceover-on yes, runs its first-boot job now
+#      (launchctl load; it would run at the next boot anyway): the done marker of an earlier install is
+#      removed first, so this install's choices are applied, still only where nothing is set yet. The
+#      job restarts SpringBoard itself when it set anything;
+#   7. with --respring, restarts SpringBoard so it reads the patched plist (Settings >
 #      General > Accessibility appears); otherwise the next reboot does that.
 # Undo: unpack the backup tar over / and delete the new files (the tar's own listing says which).
 set -uo pipefail
@@ -111,8 +115,15 @@ step "5. Loading the speech daemon's and VoiceOver's launchd jobs"
 ph 'for j in com.apple.voiced com.apple.VoiceOverTouch; do launchctl list | grep -q "$j\$" || launchctl load /System/Library/LaunchDaemons/$j.plist; done; launchctl list | grep -E "voiced|VoiceOverTouch"' \
     || warn "launchctl did not list both jobs; a reboot loads them"
 
+FB=/System/Library/LaunchDaemons/com.vot2g.firstboot.plist   # (grep reads the whole listing: grep -q under pipefail can fail on SIGPIPE)
+if { [[ -s $TAR ]] && tar -tf "$TAR" | grep -x "${FB#/}" > /dev/null; } || { [[ $VOT2G_DRY_RUN == 1 && ! -s $TAR ]]; }; then
+    step "6. Running the first-boot job (Triple-click Home or VoiceOver on, where not set yet)"
+    ph "rm -f /var/mobile/Library/Preferences/com.vot2g.firstboot.done; launchctl unload $FB 2>/dev/null; launchctl load $FB && sleep 3 && cat /var/mobile/Library/Preferences/com.vot2g.firstboot.done" \
+        || warn "the first-boot job did not report back; it runs again at the next boot (its record: /var/mobile/Library/Preferences/com.vot2g.firstboot.done)"
+fi
+
 if (( RESPRING )); then
-    step "6. Respring (SpringBoard reads the patched plist)"
+    step "7. Respring (SpringBoard reads the patched plist)"
     ph 'killall SpringBoard'
 else
     info "Reboot or respring the phone (killall SpringBoard over SSH) to show Settings > General > Accessibility."
