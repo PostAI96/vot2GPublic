@@ -1,0 +1,16 @@
+--- !tapi-tbd
+tbd-version:     4
+targets:         [ armv6-ios ]
+install-name:    '/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation'
+current-version: 150.0.0
+compatibility-version: 150.0.0
+exports:
+  - targets: [ armv6-ios ]
+    symbols:
+      - '_CFPreferencesAppSynchronize'
+      - '_CFPreferencesCopyAppValue'
+      - '_CFPreferencesSetAppValue'
+      - '_CFRelease'
+      - '___CFConstantStringClassReference'
+      - '_kCFBooleanTrue'
+...

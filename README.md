@@ -86,6 +86,8 @@ Every step writes a log to `build/bootstrap/`.
 - `--direct-touch-typing yes|no`: answer the Direct Touch Typing question in advance (it needs no iPad firmware).
 - `--secure-character yes|no`: add SecureCharacter, the iPad's sound for typing into password fields (default no; it needs the iPad firmware, like Touch Typing).
 - `--braille-screen-input yes|no`: answer the Braille Screen Input question in advance (it needs no extra firmware).
+- `--triple-click yes|no`: set Triple-click Home to toggle VoiceOver from the first boot (default no; see "Triple-click Home and VoiceOver at the first boot" below).
+- `--voiceover-on yes|no`: have VoiceOver already running at the first boot after the restore or install (default no; same section).
 - `--ipsw-ipad FILE`: for Touch Typing or SecureCharacter, use your own iPad IPSW (`iPad1,1_3.2_7B367_Restore.ipsw`, or `iPad1,1_3.2.2_7B500_Restore.ipsw`) instead of downloading it. Its SHA-1 is checked against Apple's.
 - `--measure`: also measure the free space on the system partition with a real merge (`scripts/vot2g/measure_partition.sh`).
 - `--decompile-jobs N`: how many Ghidra workers run at once (default 4).
@@ -93,6 +95,23 @@ Every step writes a log to `build/bootstrap/`.
 - `--skip-deps`: install nothing, because you manage the tools yourself.
 - `--yes`: take the default answer to every question.
 - `--dry-run`: print what would run, and change nothing.
+
+## Triple-click Home and VoiceOver at the first boot
+
+Two build options let a phone talk from its first boot, so nobody has to find the Accessibility settings without speech. Both default to no, and with both no the payload is exactly what it was before.
+
+- `--triple-click yes` sets Triple-click Home to toggle VoiceOver.
+- `--voiceover-on yes` has VoiceOver already running at the first boot after the restore or the live install. It also marks VoiceOver's use as confirmed, because otherwise VoiceOver turns itself off again after 30 seconds.
+
+Either one adds a small first-boot job to the payload: `System/Library/VOT2G/vot2g-firstboot` (built from `src/firstboot/vot2g_firstboot.c` by `scripts/vot2g/build_firstboot.sh`) and its launch daemon `System/Library/LaunchDaemons/com.vot2g.firstboot.plist`. A restore puts the payload on the system partition, while the settings live on the data partition, which is why a job is needed. At boot the job becomes the mobile user and switches on only what is not set yet, through the same libAccessibility calls Settings uses, in the order that turned VoiceOver on and kept it working on an iPhone 3G on iOS 4.2.1: accessibility on, VoiceOver on, its use confirmed, then Triple-click Home. A setting already on the phone is never changed. If VoiceOver's own launch daemon is not loaded yet, the job loads it. If VoiceOver was ever switched on or off on that phone, the job leaves VoiceOver alone. When it changed anything and SpringBoard is already running, it restarts SpringBoard once, so SpringBoard reads the new settings. It then writes a short record of what it did to `/var/mobile/Library/Preferences/com.vot2g.firstboot.done`, and from then on it exits at once. The live install runs the job straight away.
+
+The same program applies the settings by hand, as root over SSH, for example after a restore:
+
+```
+/System/Library/VOT2G/vot2g-firstboot --now --triple-click --voiceover-on
+```
+
+Leave out the choice you do not want. `--now` ignores the record of an earlier run and prints what it did. It still never changes a setting that is already on the phone, unless you add `--force`. The program is on the phone only when the payload was built with one of the two options.
 
 ## Languages and voices
 
