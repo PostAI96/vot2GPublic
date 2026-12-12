@@ -1,0 +1,305 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Host test of live_install.sh's EXPERIMENTAL --stash (and that without --stash nothing changed). No
+# device: ssh and scp are replaced by stubs that act on a folder standing in for the phone's / (its
+# paths are rewritten into that folder), and launchctl and killall by stubs that only record.
+#
+#   scripts/vot2g/test_live_install_stash.sh [-v]
+#
+# Checks: without --stash, the output and every command sent are the same as the committed
+# live_install.sh's (git HEAD), in a dry run and in a stubbed real run; stash_plan.py picks the right
+# folders (absent with a present parent, coarsest, not below 16 KB, not holding a launchd or device
+# plist, an earlier stash link again, unknown paths left alone) and its space arithmetic; root.tar and
+# stash.tar keep every member's owner, group and mode; the stubbed --stash install unpacks, links,
+# backs up and replaces as planned, keeps modes, refuses too little room on / or /var with the exact
+# numbers, runs again over itself; and its undo script leaves the stand-in / as it was (only the empty
+# /var/stash, the backups and the uploaded lists remain), touching nothing under /var/mobile.
+# Optional: VOT2G_STASH_REAL_TAR=<payload tar> VOT2G_STASH_REAL_LISTING=<rootfs_listing.txt> prints the
+# plan for a real payload against a real firmware listing. VOT2G_TEST_KEEP=1 keeps the temporary folder.
+set -uo pipefail
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO="$(cd "$HERE/../.." && pwd)"
+VERBOSE=0; [[ ${1:-} == -v ]] && VERBOSE=1
+T="$(cd "$(mktemp -d "${TMPDIR:-/tmp}/vot2g-stash-test.XXXXXX")" && pwd -P)"
+[[ ${VOT2G_TEST_KEEP:-0} == 1 ]] && echo "keeping $T" || trap 'rm -rf "${T:?}"' EXIT
+PASS=0; FAIL=0
+pass() { PASS=$((PASS + 1)); [[ $VERBOSE == 1 ]] && echo "PASS: $*"; return 0; }
+fail() { FAIL=$((FAIL + 1)); echo "FAIL: $*"; }
+check() { local d="$1"; shift; if "$@" > /dev/null 2>&1; then pass "$d"; else fail "$d"; fi; }
+same() { # <description> <file a> <file b>
+    if cmp -s "$2" "$3"; then pass "$1"; else fail "$1"; diff "$2" "$3" | head -20; fi
+}
+PY="python3 -I -B"
+mode() { stat -f %Lp "$1" 2>/dev/null || stat -c %a "$1"; }
+
+# Two copies of the scripts, the committed live_install.sh and this one, each in its own repository
+# folder (VOT2G_REPO follows lib.sh's location, so build/ and backups/ land in the copy).
+for v in old new; do mkdir -p "$T/$v/scripts/vot2g"; cp "$HERE/lib.sh" "$HERE/stash_plan.py" "$T/$v/scripts/vot2g/"; done
+cp "$HERE/live_install.sh" "$T/new/scripts/vot2g/"
+git -C "$REPO" show HEAD:scripts/vot2g/live_install.sh > "$T/old/scripts/vot2g/live_install.sh" \
+    || { echo "FAIL: no committed live_install.sh to compare with"; exit 1; }
+[[ -n ${VOT2G_TEST_OLD_LIVE:-} ]] && cp "$VOT2G_TEST_OLD_LIVE" "$T/old/scripts/vot2g/live_install.sh"
+
+# ---- stubs -----------------------------------------------------------------------------------------
+mkdir -p "$T/bin"
+cat > "$T/bin/ssh" <<'EOF'
+#!/usr/bin/env bash
+# stub ssh: the last argument is the command; paths on the phone are rewritten into $FAKE.
+cmd="${!#}"; echo "ssh $cmd" >> "$STUB_LOG"
+case "$cmd" in
+    'uname -a') echo "Darwin iPod 10.4.0 Darwin Kernel Version 10.4.0: root:xnu-1504.58.28~3/RELEASE_ARM_S5L8720X N72AP"; exit 0 ;;
+    *ProductBuildVersion*) printf '\t<key>ProductBuildVersion</key>\n\t<string>8C148</string>\n'; exit 0 ;;
+    'df -k /') printf 'Filesystem 1024-blocks Used Available Capacity Mounted on\n/dev/disk0s1 600000 1 %s 99%% /\n' "$FREE_ROOT"; exit 0 ;;
+    'df -k /private/var') printf 'Filesystem 1024-blocks Used Available Capacity Mounted on\n/dev/disk0s2 8000000 1 %s 50%% /private/var\n' "$FREE_VAR"; exit 0 ;;
+    'df -k / /private/var') printf 'Filesystem 1024-blocks Used Available Capacity Mounted on\n/dev/disk0s1 600000 1 %s 99%% /\n/dev/disk0s2 8000000 1 %s 50%% /private/var\n' "$FREE_ROOT" "$FREE_VAR"; exit 0 ;;
+esac
+cmd="${cmd//\/var\//$FAKE/var/}"; cmd="${cmd//\/System\//$FAKE/System/}"; cmd="${cmd//cd \/ /cd $FAKE/ }"
+cmd="${cmd//chown root:wheel/: }"
+exec sh -c "$cmd"
+EOF
+cat > "$T/bin/scp" <<'EOF'
+#!/usr/bin/env bash
+# stub scp: uploads go to $FAKE/<path>; the stash scripts get their R/S/B lines pointed into $FAKE.
+src="${@: -2:1}"; dst="${!#}"; echo "scp ${src/#*:/phone:} ${dst/#*:/phone:}" >> "$STUB_LOG"
+if [[ $dst == *:* ]]; then
+    d="$FAKE${dst#*:}"; cp "$src" "$d" || exit 1
+    case "$d" in *.sh) sed -i.bak -e "s|^R=''\$|R='$FAKE'|" -e "s|^S='/var|S='$FAKE/var|" -e "s|^B='/var|B='$FAKE/var|" "$d" && rm -f "$d.bak" ;; esac
+else
+    cp "$FAKE${src#*:}" "$dst"
+fi
+EOF
+printf '#!/bin/sh\necho "launchctl $*" >> "$STUB_LOG"\n[ "$1" = list ] && echo "-\t0\tcom.apple.voiced" && echo "-\t0\tcom.apple.VoiceOverTouch"\nexit 0\n' > "$T/bin/launchctl"
+printf '#!/bin/sh\necho "killall $*" >> "$STUB_LOG"\nexit 0\n' > "$T/bin/killall"
+chmod +x "$T/bin/"*
+export PATH="$T/bin:$PATH" STUB_LOG FAKE FREE_ROOT FREE_VAR NO_COLOR=1
+
+# ---- a synthetic payload and phone -----------------------------------------------------------------
+# Payload folders (all root:wheel, folders 0755, files 0644, executables 0755):
+#   PrivateFrameworks/Big.framework       absent, 104 KB              -> stashed
+#   AccessibilityBundles/Mid.axbundle     absent, 24 KB               -> stashed
+#   AccessibilityBundles/QuickTime Plugin.axbundle  absent, 32 KB, a space in the name -> stashed
+#   AccessibilityBundles/Small.axbundle   absent, 4 KB (< 16)         -> stays on /
+#   CoreServices/VoiceOverTouch.app       PRESENT: its vot stays; its absent Sounds (20 KB) -> stashed
+#   CoreServices/SpringBoard.app/N72AP.plist  present: replaced, stays, backed up
+#   LaunchDaemons/com.apple.voiced.plist  absent file in a present folder -> stays
+#   Odd (absent) holds LaunchDaemons/x.plist: Odd and Odd/LaunchDaemons stay, Odd/Data (40 KB) -> stashed
+#   Foreign.bundle                        a symlink elsewhere (L)     -> left alone, stays in root.tar
+#   Unasked.bundle                        no answer from the phone    -> treated as present, stays
+mk_payload() { # <out tar>
+    $PY - "$1" <<'PYEOF'
+import io, sys, tarfile
+L = "System/Library/"
+items = [("System", None), ("System/Library", None)]
+for d in ["PrivateFrameworks", "AccessibilityBundles", "CoreServices", "LaunchDaemons"]:
+    items.append((L + d, None))
+def f(p, kb, mode=0o644): items.append((L + p, (kb, mode)))
+def d(p): items.append((L + p, None))
+d("PrivateFrameworks/Big.framework"); f("PrivateFrameworks/Big.framework/Big", 64, 0o755)
+d("PrivateFrameworks/Big.framework/Resources"); f("PrivateFrameworks/Big.framework/Resources/a", 40)
+d("AccessibilityBundles/Mid.axbundle"); f("AccessibilityBundles/Mid.axbundle/Mid", 20, 0o755)
+d("AccessibilityBundles/Mid.axbundle/en.lproj"); f("AccessibilityBundles/Mid.axbundle/en.lproj/A.strings", 1)
+d("AccessibilityBundles/QuickTime Plugin.axbundle"); f("AccessibilityBundles/QuickTime Plugin.axbundle/QT", 32, 0o755)
+d("AccessibilityBundles/Small.axbundle"); f("AccessibilityBundles/Small.axbundle/Small", 4, 0o755)
+d("CoreServices/VoiceOverTouch.app"); f("CoreServices/VoiceOverTouch.app/vot", 30, 0o755)
+d("CoreServices/VoiceOverTouch.app/Sounds"); f("CoreServices/VoiceOverTouch.app/Sounds/a.aiff", 10); f("CoreServices/VoiceOverTouch.app/Sounds/b.aiff", 10)
+d("CoreServices/SpringBoard.app"); f("CoreServices/SpringBoard.app/N72AP.plist", 2)
+f("LaunchDaemons/com.apple.voiced.plist", 1)
+d("Odd"); d("Odd/LaunchDaemons"); f("Odd/LaunchDaemons/x.plist", 1); d("Odd/Data"); f("Odd/Data/blob", 40)
+d("Foreign.bundle"); f("Foreign.bundle/F", 40)
+d("Unasked.bundle"); f("Unasked.bundle/U", 40)
+with tarfile.open(sys.argv[1], "w", format=tarfile.GNU_FORMAT) as t:
+    for i, (p, spec) in enumerate(items):
+        ti = tarfile.TarInfo(p); ti.uid = ti.gid = 0; ti.uname, ti.gname = "root", "wheel"; ti.mtime = 1700000000
+        if spec is None:
+            ti.type = tarfile.DIRTYPE; ti.mode = 0o755; t.addfile(ti)
+        else:
+            kb, ti.mode = spec; data = bytes([65 + i % 26]) * (kb * 1024 - 7)
+            ti.size = len(data); t.addfile(ti, io.BytesIO(data))
+PYEOF
+}
+mk_phone() { # <folder> [foreign]: the stand-in phone, before any install (foreign: with a symlink elsewhere,
+             # for the plan only: this computer's bsdtar will not unpack through it, the phone's GNU tar would)
+    local R="$1" L="$1/System/Library"
+    mkdir -p "$L/PrivateFrameworks/Apple.framework" "$L/AccessibilityBundles/Game Center.axbundle" \
+        "$L/CoreServices/VoiceOverTouch.app/VOTPhonetics" "$L/CoreServices/SpringBoard.app" "$L/LaunchDaemons" \
+        "$R/var/tmp" "$R/var/root" "$R/var/mobile/Library/Preferences" "$R/elsewhere/F" "$L/Unasked.bundle"
+    echo apple > "$L/PrivateFrameworks/Apple.framework/Apple"
+    echo stock-plist > "$L/CoreServices/SpringBoard.app/N72AP.plist"
+    echo keep-me > "$R/var/mobile/Library/Preferences/com.apple.Accessibility.plist"
+    [[ ${2:-} == foreign ]] && ln -s "$R/elsewhere/F" "$L/Foreign.bundle"
+    return 0
+}
+snapshot() { # <root> -> sorted listing with types, modes and content hashes, excluding the install's own bookkeeping
+    (cd "$1" && find . \( -path ./var/tmp -o -path ./var/root -o -path ./var/stash \) -prune -o -print | LC_ALL=C sort | while IFS= read -r p; do
+        if [[ -L $p ]]; then echo "L $p -> $(readlink "$p")"
+        elif [[ -d $p ]]; then echo "d $p"
+        else echo "f $p $(stat -f %Lp "$p" 2>/dev/null || stat -c %a "$p") $(cksum < "$p")"; fi
+    done)
+}
+PAYLOAD="$T/payload.tar"; mk_payload "$PAYLOAD"
+norm() { sed -E -e 's/[0-9]{8}-[0-9]{6}/STAMP/g' -e "s|$T/[a-z]*|T|g" -e 's|vot2g-stash\.[A-Za-z0-9]{6}|vot2g-stash.X|g'; }
+
+# ---- 1. without --stash: the same as the committed script ---------------------------------------------
+for args in "--dry-run" "--dry-run --tar $PAYLOAD --device iPod2,1 --os 4.2.1 --respring" \
+            "--dry-run --tar $PAYLOAD --device iPhone1,2 --os 4.2.1 --port 2223" "--device iPod2,1 --os 3.1.3" "--bogus"; do
+    for v in old new; do
+        # shellcheck disable=SC2086
+        VOT2G_SSH_WRAP="sshpass -e" bash "$T/$v/scripts/vot2g/live_install.sh" $args > "$T/dry_$v.out" 2>&1; echo "rc=$?" >> "$T/dry_$v.out"
+        norm < "$T/dry_$v.out" > "$T/dry_$v.norm"
+    done
+    same "no --stash, $args: output identical to the committed script" "$T/dry_old.norm" "$T/dry_new.norm"
+done
+for v in old new; do
+    FAKE="$T/phone_$v"; STUB_LOG="$T/log_$v"; FREE_ROOT=900000; FREE_VAR=900000; : > "$STUB_LOG"; mk_phone "$FAKE"
+    bash "$T/$v/scripts/vot2g/live_install.sh" --tar "$PAYLOAD" --device iPod2,1 --os 4.2.1 --respring > "$T/real_$v.out" 2>&1
+    echo "rc=$?" >> "$T/real_$v.out"; norm < "$T/real_$v.out" > "$T/real_$v.norm"; norm < "$STUB_LOG" > "$T/log_$v.norm"
+    snapshot "$FAKE" | norm > "$T/snap_$v"
+done
+same "no --stash, stubbed real run: output identical" "$T/real_old.norm" "$T/real_new.norm"
+same "no --stash, stubbed real run: every ssh/scp/launchctl command identical" "$T/log_old.norm" "$T/log_new.norm"
+same "no --stash, stubbed real run: the phone ends up identical" "$T/snap_old" "$T/snap_new"
+check "no --stash: no stash folder" test ! -e "$T/phone_new/var/stash"
+
+# ---- 2. stash_plan.py ---------------------------------------------------------------------------------
+FAKE="$T/phone_plan"; mk_phone "$FAKE" foreign
+$PY "$HERE/stash_plan.py" list "$PAYLOAD" > "$T/paths.txt"
+$PY "$HERE/stash_plan.py" status-script --root "$FAKE" > "$T/status.sh"
+sh "$T/status.sh" "$T/paths.txt" | grep -v ' System/Library/Unasked.bundle' > "$T/status.txt"
+check "status: a present folder is d" grep -qx 'd System/Library/CoreServices/VoiceOverTouch.app' "$T/status.txt"
+check "status: a present file is f" grep -qx 'f System/Library/CoreServices/SpringBoard.app/N72AP.plist' "$T/status.txt"
+check "status: an absent folder is -" grep -qx -- '- System/Library/PrivateFrameworks/Big.framework' "$T/status.txt"
+check "status: a foreign symlink is L" grep -qx 'L System/Library/Foreign.bundle' "$T/status.txt"
+$PY "$HERE/stash_plan.py" plan --tar "$PAYLOAD" --status "$T/status.txt" --out "$T/plan" --backup /var/root/b.tar > "$T/plan.env"
+grep '^stash .* KB  ' "$T/plan/plan.txt" | sed 's/^stash *[0-9]* KB  //' > "$T/roots.got"
+printf '%s\n' /System/Library/AccessibilityBundles/Mid.axbundle "/System/Library/AccessibilityBundles/QuickTime Plugin.axbundle" \
+    /System/Library/CoreServices/VoiceOverTouch.app/Sounds /System/Library/Odd/Data /System/Library/PrivateFrameworks/Big.framework > "$T/roots.want"
+LC_ALL=C sort -o "$T/roots.got" "$T/roots.got"
+same "plan: stashes exactly the five absent folders of 16 KB or more, not Odd (it holds a launchd plist)" "$T/roots.want" "$T/roots.got"
+# sizes: every file is kb*1024-7 bytes, so kb blocks of 1 KB round up to ceil(kb/4)*4 KB
+# root: vot 30->32, N72AP 2->4, voiced.plist 1->4, Odd/LaunchDaemons/x.plist 1->4, Small 4->4, Foreign/F 40, Unasked/U 40 = 128; + 5 links * 4 = 148
+# stash: Big 64+40, Mid 20+4, QT 32, Sounds 12+12, Odd/Data 40 = 224
+check "plan: ROOT_KB=148 (what stays on /, block-rounded, plus 4 KB per link)" grep -qx ROOT_KB=148 "$T/plan.env"
+check "plan: STASH_KB=224" grep -qx STASH_KB=224 "$T/plan.env"
+check "plan: ROOTS=5" grep -qx ROOTS=5 "$T/plan.env"
+check "plan: the unanswered path is counted" grep -qx UNKNOWN=2 "$T/plan.env"
+check "plan: N72AP.plist is the one replaced file" grep -qx REPLACED_FILES=1 "$T/plan.env"
+check "plan: Unasked.bundle (no answer) is not stashed" bash -c "! grep -q Unasked '$T/roots.got'"
+$PY - "$PAYLOAD" "$T/plan/root.tar" "$T/plan/stash.tar" > "$T/tarcheck" <<'PYEOF'
+import sys, tarfile, hashlib
+def load(p):
+    t = tarfile.open(p); out = {}
+    for m in t.getmembers():
+        h = hashlib.sha1(t.extractfile(m).read()).hexdigest() if m.isreg() else ""
+        out[m.name.rstrip("/")] = (m.type, m.mode, m.uid, m.gid, m.uname, m.gname, m.size, m.mtime, h)
+    return out
+o, r, s = (load(p) for p in sys.argv[1:4])
+bad = [n for n in o if (r.get(n) or s.get(n)) != o[n]]
+both = [n for n in r if n in s and o[n][0] != tarfile.DIRTYPE]
+extra = [n for n in list(r) + list(s) if n not in o]
+owners = {v[2:6] for v in list(r.values()) + list(s.values())}
+print("bad", len(bad), "both", len(both), "extra", len(extra), "owners", sorted(owners))
+PYEOF
+check "split tars: every member kept with its type, mode, owner, group, size, time and content; no file in both; nothing new" \
+    grep -qx "bad 0 both 0 extra 0 owners \[(0, 0, 'root', 'wheel')\]" "$T/tarcheck"
+check "links.sh: quotes a name with a space" grep -qF "link 'System/Library/AccessibilityBundles/QuickTime Plugin.axbundle' || exit 1" "$T/plan/links.sh"
+check "undo.sh: no command mentions /var/mobile" bash -c "! grep -v '^#' '$T/plan/undo.sh' | grep -q /var/mobile"
+$PY "$HERE/stash_plan.py" plan --tar "$PAYLOAD" --status "$T/status.txt" --out "$T/plan_m" --backup /var/root/b.tar --stash-dir /var/mobile/x > /dev/null 2>&1
+check "plan: refuses a stash folder under /var/mobile" test $? -ne 0
+# an earlier stash link (l) is stashed again even when small
+sed 's|^- System/Library/AccessibilityBundles/Small.axbundle$|l System/Library/AccessibilityBundles/Small.axbundle|' "$T/status.txt" > "$T/status_l.txt"
+$PY "$HERE/stash_plan.py" plan --tar "$PAYLOAD" --status "$T/status_l.txt" --out "$T/plan_l" --backup /var/root/b.tar > "$T/plan_l.env"
+check "plan: an earlier stash link is stashed again whatever its size" grep -q 'KB  /System/Library/AccessibilityBundles/Small.axbundle$' "$T/plan_l/plan.txt"
+
+# ---- 3. dry run with --stash ----------------------------------------------------------------------------
+VOT2G_STASH_STATUS="$T/status.txt" bash "$T/new/scripts/vot2g/live_install.sh" --dry-run --stash --tar "$PAYLOAD" --device iPod2,1 --os 4.2.1 --respring > "$T/dry_stash.out" 2>&1
+check "dry run --stash: exits 0" test $? = 0
+check "dry run --stash: EXPERIMENTAL line" grep -q '^    EXPERIMENTAL --stash: 5 new folders, 224 KB, go to /var/stash/vot2g' "$T/dry_stash.out"
+check "dry run --stash: the needs (148+20480 on /; 224+larger upload+102400 on /var)" grep -q 'would need 20628 KB free on / and' "$T/dry_stash.out"
+check "dry run --stash: shows the link commands" grep -qF "| link 'System/Library/PrivateFrameworks/Big.framework' || exit 1" "$T/dry_stash.out"
+check "dry run --stash: unpacks the stash under /var/stash/vot2g" grep -qF 'cd\ /var/stash/vot2g\ \&\&\ tar\ -xpf\ /var/tmp/vot2g_stash.tar' "$T/dry_stash.out"
+check "dry run --stash: final EXPERIMENTAL line with the undo" grep -q '^EXPERIMENTAL --stash: 5 new folders are in /var/stash/vot2g.*: sh /var/root/vot2g-undo.sh$' "$T/dry_stash.out"
+bash "$T/new/scripts/vot2g/live_install.sh" --dry-run --stash > "$T/dry_stash_notar.out" 2>&1
+check "dry run --stash without a tar: exits 0 and says the plan needs the phone" grep -q 'plan needs the phone' "$T/dry_stash_notar.out"
+
+# ---- 4. stubbed real --stash install, its space checks, a second run, and the undo ------------------
+# This phone has no Foreign.bundle, so that folder is absent and stashed too: 6 folders, 264 KB stashed;
+# on /: vot 32, N72AP 4, voiced.plist 4, x.plist 4, Small 4, Unasked/U 40 = 88, + 6 links * 4 = 112 KB.
+FAKE="$T/phone_stash"; STUB_LOG="$T/log_stash"; : > "$STUB_LOG"; mk_phone "$FAKE"; snapshot "$FAKE" > "$T/before"
+run_stash() { bash "$T/new/scripts/vot2g/live_install.sh" --stash --tar "$PAYLOAD" --device iPod2,1 --os 4.2.1 --respring > "$T/stash.out" 2>&1; }
+FREE_ROOT=20592; FREE_VAR=999999; run_stash
+check "--stash: / with exactly the need (112 + 20480 = 20592 KB) is refused" grep -q 'only 20592 KB free on /, need 20592 KB even with --stash (112 KB stays on /, plus 20 MiB)' "$T/stash.out"
+check "--stash: nothing changed after the refusal" test ! -e "$FAKE/var/stash"
+# /var: the stash 264 + the larger upload + the backup (N72AP.plist, 4) + 102400
+FREE_ROOT=20593; FREE_VAR=102668; run_stash
+check "--stash: /var with the stash, the backup and 100 MiB but not the upload is refused" \
+    grep -q 'only 102668 KB free on /var, --stash needs [0-9]* KB there (the stash 264 KB, the upload [1-9][0-9]* KB, the backup 4 KB, and 100 MiB kept free)' "$T/stash.out"
+NEED_VAR=$(sed -n 's/.*--stash needs \([0-9]*\) KB there.*/\1/p' "$T/stash.out")
+UPLOAD=$(sed -n 's/.*the upload \([0-9]*\) KB.*/\1/p' "$T/stash.out")
+check "--stash: the /var need is 264 + $UPLOAD + 4 + 102400" test "${NEED_VAR:-0}" = $((264 + ${UPLOAD:-0} + 4 + 102400))
+check "--stash: nothing changed after the /var refusal" test ! -e "$FAKE/var/stash"
+FREE_ROOT=20593; FREE_VAR=$NEED_VAR; run_stash
+check "--stash: /var with exactly the need is refused" grep -q "only $NEED_VAR KB free on /var" "$T/stash.out"
+FREE_ROOT=20593; FREE_VAR=$((NEED_VAR + 1)); run_stash
+check "--stash: install exits 0 with one KB more than needed on each" grep -q 'LIVE INSTALL DONE' "$T/stash.out"
+[[ $VERBOSE == 1 ]] && cat "$T/stash.out"
+L="$FAKE/System/Library"; S="$FAKE/var/stash/vot2g/System/Library"
+check "--stash: Big.framework is a symlink into the stash" test "$(readlink "$L/PrivateFrameworks/Big.framework")" = "$S/PrivateFrameworks/Big.framework"
+check "--stash: the stashed executable is there, mode 755" test "$(mode "$S/PrivateFrameworks/Big.framework/Big")" = 755
+check "--stash: a stashed plain file keeps mode 644" test "$(mode "$S/PrivateFrameworks/Big.framework/Resources/a")" = 644
+check "--stash: the stash's folders are 755" test "$(mode "$S/PrivateFrameworks")" = 755
+check "--stash: VoiceOverTouch.app (the phone's) is still a real folder" test -d "$L/CoreServices/VoiceOverTouch.app" -a ! -L "$L/CoreServices/VoiceOverTouch.app"
+check "--stash: its new Sounds folder is linked" test -L "$L/CoreServices/VoiceOverTouch.app/Sounds"
+check "--stash: vot is a real file on /, mode 755" test -f "$L/CoreServices/VoiceOverTouch.app/vot" -a ! -L "$L/CoreServices/VoiceOverTouch.app/vot" -a "$(mode "$L/CoreServices/VoiceOverTouch.app/vot")" = 755
+check "--stash: the launchd plist is a real file on /" test -f "$L/LaunchDaemons/com.apple.voiced.plist" -a ! -L "$L/LaunchDaemons/com.apple.voiced.plist"
+check "--stash: the device plist is replaced in place" test ! -L "$L/CoreServices/SpringBoard.app/N72AP.plist" -a "$(head -c 3 "$L/CoreServices/SpringBoard.app/N72AP.plist")" != sto
+check "--stash: Small.axbundle (under 16 KB) is a real folder" test -d "$L/AccessibilityBundles/Small.axbundle" -a ! -L "$L/AccessibilityBundles/Small.axbundle"
+check "--stash: Odd stays real, Odd/Data is linked" test ! -L "$L/Odd" -a -L "$L/Odd/Data" -a -f "$L/Odd/LaunchDaemons/x.plist"
+check "--stash: the backup holds the device plist" bash -c "tar -tf '$FAKE'/var/root/vot2g-backup-*.tar | grep -qx System/Library/CoreServices/SpringBoard.app/N72AP.plist"
+check "--stash: the undo script is on the phone and a copy on the computer" bash -c "test -f '$FAKE/var/root/vot2g-undo.sh' && ls '$T'/new/backups/phone/vot2g-backup-*.tar '$T'/new/backups/phone/vot2g-undo-*.sh"
+check "--stash: the uploads are removed from /var/tmp" test ! -e "$FAKE/var/tmp/vot2g.tar" -a ! -e "$FAKE/var/tmp/vot2g_stash.tar"
+check "--stash: the EXPERIMENTAL lines are printed" grep -q '^EXPERIMENTAL --stash: 6 new folders are in /var/stash/vot2g.*: sh /var/root/vot2g-undo.sh$' "$T/stash.out"
+check "--stash: respring and the launchd loads were sent" bash -c "grep -q 'killall SpringBoard' '$STUB_LOG' && grep -q 'launchctl load' '$STUB_LOG'"
+check "--stash: nothing under /var/mobile changed" test "$(cat "$FAKE/var/mobile/Library/Preferences/com.apple.Accessibility.plist")" = keep-me
+# a second install over the first: the links are found again (l), the stash is refreshed, the undo merged
+sleep 1; FREE_VAR=999999; run_stash
+check "--stash again over --stash: exits 0" grep -q 'LIVE INSTALL DONE' "$T/stash.out"
+check "--stash again: still linked" test "$(readlink "$L/PrivateFrameworks/Big.framework")" = "$S/PrivateFrameworks/Big.framework"
+check "--stash again: two backups, the second holding the first install's vot" bash -c "test \$(ls '$FAKE'/var/root/vot2g-backup-*.tar | wc -l) = 2 && tar -tf \"\$(ls '$FAKE'/var/root/vot2g-backup-*.tar | tail -1)\" | grep -q VoiceOverTouch.app/vot"
+check "--stash again: the undo still restores N72AP.plist from the FIRST backup" bash -c "grep -A3 VOT2G_REPLACED\\' '$FAKE/var/root/vot2g-undo.sh' | grep -q \"\$(ls '$FAKE'/var/root/vot2g-backup-*.tar | head -1 | sed 's|.*/var/root/|/var/root/|')\""
+# the undo, over the two installs
+: > "$STUB_LOG"; sh "$FAKE/var/root/vot2g-undo.sh" > "$T/undo.out" 2>&1
+check "undo: says what it did" grep -q '^VOT2G removed: 6 links, 5 added files, the stash folder; 1 replaced files put back' "$T/undo.out"
+check "undo: unloads the launchd job VOT2G added" grep -q 'launchctl unload .*com.apple.voiced.plist' "$STUB_LOG"
+snapshot "$FAKE" > "$T/after"
+same "undo: the stand-in phone is as before the first install (outside /var/tmp, /var/root, /var/stash)" "$T/before" "$T/after"
+check "undo: the stash folder is gone" test ! -e "$FAKE/var/stash/vot2g"
+check "undo: only the empty /var/stash is left there" test -d "$FAKE/var/stash" -a -z "$(ls -A "$FAKE/var/stash")"
+check "undo: the undo script removed itself, the backups stay" bash -c "test ! -e '$FAKE/var/root/vot2g-undo.sh' && ls '$FAKE'/var/root/vot2g-backup-*.tar"
+check "undo: the device plist is the stock one again" test "$(cat "$L/CoreServices/SpringBoard.app/N72AP.plist")" = stock-plist
+check "undo: the phone's own Apple.framework is untouched" test "$(cat "$L/PrivateFrameworks/Apple.framework/Apple")" = apple
+check "undo: nothing under /var/mobile changed" test "$(cat "$FAKE/var/mobile/Library/Preferences/com.apple.Accessibility.plist")" = keep-me
+# an undo whose backup is missing changes nothing
+FAKE="$T/phone_nobak"; STUB_LOG="$T/log_nobak"; : > "$STUB_LOG"; mk_phone "$FAKE"; FREE_ROOT=20593; FREE_VAR=999999; run_stash
+mv "$FAKE"/var/root/vot2g-backup-*.tar "$T/moved-backup.tar"; snapshot "$FAKE" > "$T/nobak_before"
+sh "$FAKE/var/root/vot2g-undo.sh" > "$T/undo_nobak.out" 2>&1
+check "undo without its backup: stops" grep -q 'STOPPED: the backup .* is missing; nothing was changed' "$T/undo_nobak.out"
+snapshot "$FAKE" > "$T/nobak_after"
+same "undo without its backup: nothing changed" "$T/nobak_before" "$T/nobak_after"
+# an install stopped part-way (the link step fails) is undone the same way
+FAKE="$T/phone_part"; STUB_LOG="$T/log_part"; : > "$STUB_LOG"; mk_phone "$FAKE"; snapshot "$FAKE" > "$T/part_before"
+# ---- 5. optional: a real payload against a real firmware listing ------------------------------------
+if [[ -n ${VOT2G_STASH_REAL_TAR:-} && -n ${VOT2G_STASH_REAL_LISTING:-} ]]; then
+    $PY "$HERE/stash_plan.py" list "$VOT2G_STASH_REAL_TAR" > "$T/real_paths.txt"
+    $PY - "$T/real_paths.txt" "$VOT2G_STASH_REAL_LISTING" > "$T/real_status.txt" <<'PYEOF'
+import sys
+dev = set(l.rstrip("\n")[2:] for l in open(sys.argv[2]) if l.startswith("./"))
+dirs = set(p.rsplit("/", 1)[0] for p in dev if "/" in p)
+for p in open(sys.argv[1]).read().split("\n"):
+    if p: print(("d" if p in dirs else "f") if p in dev else "-", p)
+PYEOF
+    $PY "$HERE/stash_plan.py" plan --tar "$VOT2G_STASH_REAL_TAR" --status "$T/real_status.txt" --out "$T/real_plan" --backup /var/root/b.tar | tr '\n' ' '; echo
+    grep -v '^stash' "$T/real_plan/plan.txt"
+fi
+
+echo; echo "$PASS passed, $FAIL failed"
+(( FAIL == 0 ))

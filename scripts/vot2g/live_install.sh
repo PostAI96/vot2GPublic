@@ -6,7 +6,7 @@
 # setup/test_setup.sh). Read it before the first use.
 #
 #   scripts/vot2g/live_install.sh [--tar build/ipsw/vot2g.tar] [--device MODEL] [--os 3.1.3|4.2.1]
-#                                 [--host root@localhost] [--port 2222] [--respring] [--dry-run]
+#                                 [--host root@localhost] [--port 2222] [--respring] [--stash] [--dry-run]
 #
 # --device: iPhone1,1 (iPhone 2G, the default; M68AP), iPhone1,2 (iPhone 3G; N82AP), iPod1,1 (iPod
 # touch 1st generation; N45AP) or iPod2,1 (iPod touch 2nd generation; N72AP). --os: 3.1.3 (7E18, the
@@ -35,10 +35,30 @@
 #   7. with --respring, restarts SpringBoard so it reads the patched plist (Settings >
 #      General > Accessibility appears); otherwise the next reboot does that.
 # Undo: unpack the backup tar over / and delete the new files (the tar's own listing says which).
+#
+# --stash (EXPERIMENTAL, off by default, never tried on a device): for a system partition too full
+# for the payload when restoring is not wanted. Like Cydia's old stash, the payload's bulky NEW
+# folders (each folder the phone does not have whose parent it has: VoiceServices.framework, the
+# .axbundles, VoiceOverTouch.app's Sounds, ...) are unpacked into /var/stash/vot2g on the data
+# partition, under their own path, and a symlink at their place on / points there. Real files on /
+# stay real: the launchd plists, SpringBoard's device plist, every file that replaces one the phone
+# has, files put straight into a folder the phone already has (VoiceOverTouch.app/vot), and new
+# folders under 16 KB. Nothing the phone already has is moved or linked, and --stash itself touches
+# nothing under /var/mobile (step 6 does, for a payload built with a first-boot option). Step 2 asks the phone what it has of each payload path (scripts/vot2g/stash_plan.py
+# makes the plan on this computer and splits the tar in two), then needs room on / for only what
+# stays there plus 20 MiB, and on /var for the stash, the larger upload and the backup plus 100 MiB.
+# Backup and respring are as above. It keeps an undo script on the phone, /var/root/vot2g-undo.sh
+# (copies in backups/phone/), that works over SSH alone, without SpringBoard: it unloads the launchd
+# jobs VOT2G added, removes VOT2G's symlinks, the files and folders it added on /, puts back the files
+# it replaced from the backup tars, and deletes /var/stash/vot2g and itself; nothing else. A later
+# --stash install merges into it, so it always goes back to before the first one. Unknown until
+# tried on a device: launchd, dyld and the frameworks and bundles working through symlinks into /var
+# (mounted nosuid, nodev), sandboxed apps reading accessibility bundles there, VoiceOver and voiced
+# starting. docs/armv6-421.md, "Live install with --stash", has the details.
 set -uo pipefail
 # shellcheck source=scripts/vot2g/lib.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
-DEVICE=iPhone1,1; OS=3.1.3; TAR="$VOT2G_REPO/build/ipsw/vot2g.tar"; HOST="${VOT2G_PHONE_HOST:-root@localhost}"; PORT="${VOT2G_PHONE_PORT:-2222}"; RESPRING=0
+DEVICE=iPhone1,1; OS=3.1.3; TAR="$VOT2G_REPO/build/ipsw/vot2g.tar"; HOST="${VOT2G_PHONE_HOST:-root@localhost}"; PORT="${VOT2G_PHONE_PORT:-2222}"; RESPRING=0; STASH=0
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --tar) TAR="$2"; shift 2 ;;
@@ -47,6 +67,7 @@ while [[ $# -gt 0 ]]; do
         --host) HOST="$2"; shift 2 ;;
         --port) PORT="$2"; shift 2 ;;
         --respring) RESPRING=1; shift ;;
+        --stash) STASH=1; shift ;;
         --dry-run) VOT2G_DRY_RUN=1; shift ;;
         -h|--help) sed -n '2,/^set -uo pipefail/p' "$0" | grep -v -e '^set -uo' -e 'SPDX-License-Identifier' -e '^# VOT2G-[A-Z]*-[BE][EN][GD]' | sed -e 's/^# //' -e 's/^#$//'; exit 0 ;;
         *) die "unknown option $1" ;;
@@ -73,6 +94,13 @@ put() { run ${WRAP[@]+"${WRAP[@]}"} scp -O -q "${SSH_OPTS[@]}" -P "$PORT" "$1" "
 get() { run ${WRAP[@]+"${WRAP[@]}"} scp -O -q "${SSH_OPTS[@]}" -P "$PORT" "$HOST:$1" "$2"; }
 STAMP="$(date +%Y%m%d-%H%M%S)"
 NEED_KB=$(( $(size_of "$TAR" 2>/dev/null || echo 0) / 1024 + 20480 ))
+if (( STASH )); then   # EXPERIMENTAL; see --stash above
+    python3_ok || die "--stash needs Python 3.8 or newer (python3) on this computer"
+    STASH_DIR=/var/stash/vot2g; UNDO=/var/root/vot2g-undo.sh; SPLIT="$VOT2G_REPO/build/ipsw/stash_$STAMP"
+    [[ $VOT2G_DRY_RUN == 1 ]] && SPLIT="$(mktemp -d "${TMPDIR:-/tmp}/vot2g-stash.XXXXXX")"
+    stash_plan() { py "$VOT2G_LIB_DIR/stash_plan.py" "$@"; }
+    df_free() { ph "df -k $1" | sed -n 2p | tr -s ' ' | cut -d' ' -f4; }
+fi
 
 step "1. Checking the phone at $HOST port $PORT"
 if [[ $VOT2G_DRY_RUN != 1 ]]; then
@@ -86,19 +114,69 @@ if [[ $VOT2G_DRY_RUN != 1 ]]; then
 else
     ph 'uname -a'
 fi
+if (( STASH )); then
+    ph 'command -v readlink >/dev/null && command -v ln >/dev/null' || die "--stash needs readlink and ln on the device"
+fi
 
-step "2. Space on the system partition (need $NEED_KB KB)"
-if [[ $VOT2G_DRY_RUN != 1 ]]; then
-    FREE_KB="$(ph 'df -k /' | sed -n 2p | tr -s ' ' | cut -d' ' -f4)"
-    if [[ $OS == 4.2.1 ]]; then   # the 4.2.1 bootstrap has no language filter, so no smaller payload
-        SMALLER="The 4.2.1 build has no smaller payload."
-    else
-        SMALLER="Or build a smaller payload (bootstrap.sh --english-only)."
+if (( STASH )); then
+    step "2. EXPERIMENTAL --stash: what the phone has, and space on / and on /var"
+    if [[ -s $TAR ]]; then
+        mkdir -p "$SPLIT" && stash_plan list "$TAR" > "$SPLIT/paths.txt" && stash_plan status-script > "$SPLIT/status.sh" \
+            || die "could not list the payload for --stash; nothing was changed"
     fi
-    [[ ${FREE_KB:-0} -gt $NEED_KB ]] || die "only ${FREE_KB:-?} KB free on /, need $NEED_KB KB. Restore with Legacy iOS Kit's --vot2g (setup's --install restore), which grows the partition by the payload; a live install cannot grow it. $SMALLER"
-    ok "$FREE_KB KB free"
+    put "$SPLIT/paths.txt" /var/tmp/vot2g_paths.txt || die "upload failed; nothing was changed"
+    put "$SPLIT/status.sh" /var/tmp/vot2g_status.sh || die "upload failed; nothing was changed"
+    if [[ $VOT2G_DRY_RUN != 1 ]]; then
+        ph 'sh /var/tmp/vot2g_status.sh /var/tmp/vot2g_paths.txt' > "$SPLIT/status.txt" \
+            || die "could not ask the phone what it has; nothing was changed"
+    else
+        ph 'sh /var/tmp/vot2g_status.sh /var/tmp/vot2g_paths.txt'
+        # a dry run can take the phone's answer from a file (tests: scripts/vot2g/test_live_install_stash.sh)
+        [[ -s $TAR && -n ${VOT2G_STASH_STATUS:-} ]] && cp "$VOT2G_STASH_STATUS" "$SPLIT/status.txt"
+    fi
+    PREV=()   # an earlier --stash install's undo script: merged, so the one undo goes back to before the first
+    if ph "[ -f $UNDO ]" && [[ $VOT2G_DRY_RUN != 1 ]]; then
+        get "$UNDO" "$SPLIT/previous-undo.sh" || die "could not read the earlier $UNDO; nothing was changed"
+        PREV=(--previous-undo "$SPLIT/previous-undo.sh")
+    fi
+    if [[ -s $SPLIT/status.txt ]]; then
+        stash_plan plan --tar "$TAR" --status "$SPLIT/status.txt" --out "$SPLIT" --stash-dir "$STASH_DIR" \
+            --backup "/var/root/vot2g-backup-$STAMP.tar" --undo-path "$UNDO" ${PREV[@]+"${PREV[@]}"} > "$SPLIT/plan.env" \
+            || die "the --stash plan failed; nothing was changed"
+        while IFS='=' read -r k v; do printf -v "S_$k" '%s' "$v"; done < "$SPLIT/plan.env"
+        [[ $VOT2G_DRY_RUN == 1 || $S_UNKNOWN == 0 ]] || die "the phone did not answer about $S_UNKNOWN payload paths; nothing was changed"
+        S_UPLOAD_KB=$(( S_ROOT_TAR_KB > S_STASH_TAR_KB ? S_ROOT_TAR_KB : S_STASH_TAR_KB ))
+        NEED_KB=$(( S_ROOT_KB + 20480 ))                          # what stays on /, plus the usual 20 MiB
+        NEED_VAR_KB=$(( S_STASH_KB + S_UPLOAD_KB + S_BACKUP_KB + 102400 ))   # the stash, the larger upload, the backup, 100 MiB kept free
+        info "EXPERIMENTAL --stash: $S_ROOTS new folders, $S_STASH_KB KB, go to $STASH_DIR on the data partition, each linked from its place on /; $S_ROOT_FILES files, $S_ROOT_KB KB with the links, stay on /:"
+        sed -n 's/^stash \{1,\}\([0-9]*\) KB  /      \1 KB  /p' "$SPLIT/plan.txt"
+        info "(the whole plan: $SPLIT/plan.txt)"
+    else
+        info "[dry-run] the --stash plan needs the phone's answer"
+    fi
+    if [[ $VOT2G_DRY_RUN != 1 ]]; then
+        FREE_KB="$(df_free /)"; FREE_VAR_KB="$(df_free /private/var)"
+        [[ ${FREE_KB:-0} -gt $NEED_KB ]] || die "only ${FREE_KB:-?} KB free on /, need $NEED_KB KB even with --stash ($S_ROOT_KB KB stays on /, plus 20 MiB). Nothing was changed."
+        [[ ${FREE_VAR_KB:-0} -gt $NEED_VAR_KB ]] || die "only ${FREE_VAR_KB:-?} KB free on /var, --stash needs $NEED_VAR_KB KB there (the stash $S_STASH_KB KB, the upload $S_UPLOAD_KB KB, the backup $S_BACKUP_KB KB, and 100 MiB kept free). Nothing was changed."
+        ok "$FREE_KB KB free on /, need $NEED_KB KB; $FREE_VAR_KB KB free on /var, need $NEED_VAR_KB KB"
+    else
+        ph 'df -k /'; ph 'df -k /private/var'
+        [[ -n ${S_ROOT_KB:-} ]] && info "[dry-run] would need $NEED_KB KB free on / and $NEED_VAR_KB KB free on /var"
+    fi
 else
-    ph 'df -k /'
+    step "2. Space on the system partition (need $NEED_KB KB)"
+    if [[ $VOT2G_DRY_RUN != 1 ]]; then
+        FREE_KB="$(ph 'df -k /' | sed -n 2p | tr -s ' ' | cut -d' ' -f4)"
+        if [[ $OS == 4.2.1 ]]; then   # the 4.2.1 bootstrap has no language filter, so no smaller payload
+            SMALLER="The 4.2.1 build has no smaller payload."
+        else
+            SMALLER="Or build a smaller payload (bootstrap.sh --english-only)."
+        fi
+        [[ ${FREE_KB:-0} -gt $NEED_KB ]] || die "only ${FREE_KB:-?} KB free on /, need $NEED_KB KB. Restore with Legacy iOS Kit's --vot2g (setup's --install restore), which grows the partition by the payload; a live install cannot grow it. $SMALLER"
+        ok "$FREE_KB KB free"
+    else
+        ph 'df -k /'
+    fi
 fi
 
 step "3. Backing up what the payload would replace"
@@ -111,11 +189,29 @@ ph "cd / && : > /var/tmp/vot2g_existing.txt && while IFS= read -r f; do [ -f \"\
     || die "the backup on the phone failed; nothing was changed"
 ph "[ -e /var/root/vot2g-backup-$STAMP.tar ]" && { get "/var/root/vot2g-backup-$STAMP.tar" "$VOT2G_REPO/backups/phone/vot2g-backup-$STAMP.tar" \
     || die "could not copy the backup to this computer; nothing was changed"; ok "backup: backups/phone/vot2g-backup-$STAMP.tar"; }
+if (( STASH )); then
+    put "$SPLIT/undo.sh" "$UNDO" || die "upload of the undo script failed; nothing was changed"
+    run cp "$SPLIT/undo.sh" "$VOT2G_REPO/backups/phone/vot2g-undo-$STAMP.sh" || die "could not keep a copy of the undo script; nothing was changed"
+    ok "undo script: $UNDO on the phone (a copy: backups/phone/vot2g-undo-$STAMP.sh); to undo over SSH: sh $UNDO"
+fi
 
 step "4. Installing the payload"
-put "$TAR" /var/tmp/vot2g.tar || die "upload of the payload failed; nothing was changed"
-ph "cd / && tar -xpf /var/tmp/vot2g.tar && rm -f /var/tmp/vot2g.tar && echo unpacked" || die "unpacking failed part-way: restore with the backup above"
-ph 'df -k /'
+if (( STASH )); then
+    put "$SPLIT/stash.tar" /var/tmp/vot2g_stash.tar || die "upload of the stash part failed; nothing was changed"
+    ph "[ -d /var/stash ] || { mkdir /var/stash && chown root:wheel /var/stash && chmod 755 /var/stash; }; mkdir -p $STASH_DIR && chown root:wheel $STASH_DIR && chmod 755 $STASH_DIR && cd $STASH_DIR && tar -xpf /var/tmp/vot2g_stash.tar && rm -f /var/tmp/vot2g_stash.tar && echo unpacked into $STASH_DIR" \
+        || die "unpacking into $STASH_DIR failed part-way: undo with sh $UNDO"
+    put "$SPLIT/root.tar" /var/tmp/vot2g.tar || die "upload of the payload failed: undo with sh $UNDO"
+    ph "cd / && tar -xpf /var/tmp/vot2g.tar && rm -f /var/tmp/vot2g.tar && echo unpacked" || die "unpacking failed part-way: undo with sh $UNDO"
+    # the links last: a stashed folder's parent can be a new folder that root.tar makes
+    put "$SPLIT/links.sh" /var/tmp/vot2g_links.sh || die "upload of the link script failed: undo with sh $UNDO"
+    [[ $VOT2G_DRY_RUN == 1 && -s $SPLIT/links.sh ]] && sed 's/^/        | /' "$SPLIT/links.sh"
+    ph 'sh /var/tmp/vot2g_links.sh' || die "making the symlinks failed part-way: undo with sh $UNDO"
+    ph 'df -k / /private/var'
+else
+    put "$TAR" /var/tmp/vot2g.tar || die "upload of the payload failed; nothing was changed"
+    ph "cd / && tar -xpf /var/tmp/vot2g.tar && rm -f /var/tmp/vot2g.tar && echo unpacked" || die "unpacking failed part-way: restore with the backup above"
+    ph 'df -k /'
+fi
 
 step "5. Loading the speech daemon's and VoiceOver's launchd jobs"
 ph 'for j in com.apple.voiced com.apple.VoiceOverTouch; do launchctl list | grep -q "$j\$" || launchctl load /System/Library/LaunchDaemons/$j.plist; done; launchctl list | grep -E "voiced|VoiceOverTouch"' \
@@ -133,6 +229,9 @@ if (( RESPRING )); then
     ph 'killall SpringBoard'
 else
     info "Reboot or respring the phone (killall SpringBoard over SSH) to show Settings > General > Accessibility."
+fi
+if (( STASH )); then
+    echo "EXPERIMENTAL --stash: ${S_ROOTS:-the} new folders are in $STASH_DIR on the data partition, linked from their places on /. To undo over SSH (no SpringBoard needed): sh $UNDO"
 fi
 echo
 echo "LIVE INSTALL DONE. Turn VoiceOver on in Settings > General > Accessibility, or set Triple-click Home to VoiceOver."
