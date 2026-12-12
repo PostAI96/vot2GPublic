@@ -18,7 +18,8 @@
 #    These need Ghidra and a JDK 21. Each was checked against the private repository's copies.
 # 3. runs scripts/build_core.sh (Milestones 1-2, including the voiced translation from the user's
 #    own 3GS firmware), scripts/build_m3.sh and scripts/build_m6.sh (Milestones 3-6), each with
-#    its static checks; any hard failure stops here.
+#    its static checks; any hard failure stops here; then scripts/vot2g/build_firstboot.sh (the
+#    first-boot job, which payload.py packs only with --triple-click yes or --voiceover-on yes).
 # 4. checks that every executable payload.py would pack was written by this run (not left over
 #    from git or an earlier build), and records their SHA-256 in build/vot2g-build-stamp.txt,
 #    which payload.py tar requires.
@@ -177,6 +178,13 @@ for b in build_core build_m3 build_m6; do
     fi
     grep -h 'hard failures = ' "$LOGS/$b.log" | tail -1 | sed 's/^/    /'
 done
+step "scripts/vot2g/build_firstboot.sh (log: build/bootstrap/build_firstboot.log)"
+if [[ $VOT2G_DRY_RUN == 1 ]]; then
+    run bash "$VOT2G_REPO/scripts/vot2g/build_firstboot.sh"
+elif ! bash "$VOT2G_REPO/scripts/vot2g/build_firstboot.sh" > "$LOGS/build_firstboot.log" 2>&1; then
+    echo "---- last lines of build/bootstrap/build_firstboot.log:"; tail -25 "$LOGS/build_firstboot.log"
+    die "scripts/vot2g/build_firstboot.sh failed"
+fi
 
 step "Checking that every payload executable was built by this run"
 if [[ $VOT2G_DRY_RUN == 1 ]]; then

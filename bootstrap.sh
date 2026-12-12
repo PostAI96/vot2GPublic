@@ -63,6 +63,11 @@
 #   --braille-screen-input yes|no  answer the Braille Screen Input question up front
 #   --ipsw-ipad FILE       your own iPad1,1_3.2_7B367 or iPad1,1_3.2.2_7B500 IPSW for Touch Typing or
 #                          SecureCharacter (SHA-1 checked)
+#   --triple-click yes|no  Triple-click Home set to toggle VoiceOver from the first boot (default no)
+#   --voiceover-on yes|no  VoiceOver already running at the first boot after the restore or install (default no)
+#                          Either one adds a small first-boot job to the payload (scripts/vot2g/build_firstboot.sh,
+#                          src/firstboot/vot2g_firstboot.c). It runs once and only sets what is not set yet, so
+#                          settings already on the device are kept. With both no the payload is unchanged.
 #   --measure              also measure the partition's free space with the real merge (scripts/vot2g/measure_partition.sh)
 #   --skip-deps            do not install anything (you manage the tools yourself)
 #   --yes                  take the default answer to every question (non-interactive)
@@ -81,6 +86,7 @@ source "$HERE/scripts/vot2g/lib.sh"
 DEVICE=iPhone1,1; IPSW_TARGET=""; LIK_DIR="$HERE/Legacy-iOS-Kit"; UPDATE_LIK=1; IPSW_3GS=""; IPSW_2G=""; IPSW_IPAD=""; IPSW_DIR="$HERE/vot/ipsw"; FORCE_FW=0
 DECOMPILE=1; JOBS=4; PAYLOAD_ARGS=(); TOUCH_TYPING=""; DIRECT_TOUCH_TYPING=""; SECURE_CHARACTER=no; BRAILLE_SCREEN_INPUT=""; MEASURE=0; SKIP_DEPS=0
 PIEZO_EARCONS=no
+TRIPLE_CLICK=no; VOICEOVER_ON=no
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --device) DEVICE="$2"; shift 2 ;;
@@ -102,6 +108,8 @@ while [[ $# -gt 0 ]]; do
         --piezo-earcons) PIEZO_EARCONS="$2"; shift 2 ;;
         --braille-screen-input) BRAILLE_SCREEN_INPUT="$2"; shift 2 ;;
         --ipsw-ipad) IPSW_IPAD="$2"; shift 2 ;;
+        --triple-click) TRIPLE_CLICK="$2"; shift 2 ;;
+        --voiceover-on) VOICEOVER_ON="$2"; shift 2 ;;
         --measure) MEASURE=1; shift ;;
         --skip-deps) SKIP_DEPS=1; shift ;;
         --yes|-y) VOT2G_ASSUME_YES=1; shift ;;
@@ -115,6 +123,8 @@ case "$DIRECT_TOUCH_TYPING" in ""|yes|no) ;; *) die "--direct-touch-typing takes
 case "$SECURE_CHARACTER" in yes|no) ;; *) die "--secure-character takes yes or no" ;; esac
 case "$PIEZO_EARCONS" in yes|no) ;; *) die "--piezo-earcons takes yes or no" ;; esac
 case "$BRAILLE_SCREEN_INPUT" in ""|yes|no) ;; *) die "--braille-screen-input takes yes or no" ;; esac
+case "$TRIPLE_CLICK" in yes|no) ;; *) die "--triple-click takes yes or no" ;; esac
+case "$VOICEOVER_ON" in yes|no) ;; *) die "--voiceover-on takes yes or no" ;; esac
 [[ $JOBS =~ ^[1-9][0-9]*$ ]] || die "--decompile-jobs takes a number"
 # Which build the device takes on 3.1.3 (docs/ipod1g-313.md): the second generation reuses the first's.
 case "$DEVICE" in
@@ -228,6 +238,9 @@ PAYLOAD_ARGS+=(--device "$BUILD_DEVICE")
 [[ $BUILD_DEVICE == iPod1,1 ]] && PAYLOAD_ARGS+=(--target-rootfs "$HERE/vot/target/${DEVICE}_3.1.3")
 PAYLOAD_ARGS+=(--touch-typing "$TOUCH_TYPING" --direct-touch-typing "$DIRECT_TOUCH_TYPING" --secure-character "$SECURE_CHARACTER")
 PAYLOAD_ARGS+=(--piezo-earcons "$PIEZO_EARCONS")
+# The first-boot choices are passed only when on, so a payload without them is made exactly as before.
+[[ $TRIPLE_CLICK == yes ]] && PAYLOAD_ARGS+=(--triple-click yes)
+[[ $VOICEOVER_ON == yes ]] && PAYLOAD_ARGS+=(--voiceover-on yes)
 [[ -n $IPSW_IPAD && $IPSW_IPAD != /* ]] && IPSW_IPAD="$PWD/$IPSW_IPAD"
 
 # ---------------------------------------------------------------- 3. firmware

@@ -58,6 +58,15 @@ Filters (default: every language):
                                     (scripts/earcons/; docs/piezo-earcons.md); refused for any other
                                     device, and when the staged vot does not match the choice
 
+First boot (both default no; with both no the payload is exactly what it is without them):
+  --triple-click yes|no            Triple-click Home set to toggle VoiceOver
+  --voiceover-on yes|no            VoiceOver already running at the first boot after the restore or install
+                                    Either one adds the first-boot job: System/Library/VOT2G/vot2g-firstboot
+                                    (built by scripts/vot2g/build_firstboot.sh into build/firstboot/) and
+                                    System/Library/LaunchDaemons/com.vot2g.firstboot.plist, which runs it once
+                                    at boot with the choices as arguments. It only adds preferences that are
+                                    not set yet (src/firstboot/vot2g_firstboot.c says what and why).
+
 The tar is written for two consumers: xpwn's hfs_untar (Legacy iOS Kit's ipsw tool, which merges
 it into the custom IPSW's root filesystem) and tar on the phone (a live install). hfs_untar reads
 only ustar/GNU headers (no pax 'x' records), needs every parent directory before its files, takes
@@ -131,6 +140,28 @@ PZ_DICT = VOT_APP + "/VoiceOverBuzzToneSequences.plist"
 PZ_SOURCE = "scripts/earcons/VoiceOverBuzzToneSequences.plist"
 PZ_VOT_MARKER = b"hertz_millisecs\0"
 PZ_DEVICES = ("iPod1,1",)
+# The first-boot job (--triple-click, --voiceover-on): VOT2G's own program and its launchd plist.
+FB_EXE = "System/Library/VOT2G/vot2g-firstboot"
+FB_PLIST = "System/Library/LaunchDaemons/com.vot2g.firstboot.plist"
+FB_LABEL = "com.vot2g.firstboot"
+FB_COMPONENT = "first-boot job"
+
+
+def firstboot_exe(root):
+    """Where scripts/vot2g/build_firstboot.sh puts the job (build/ is never committed)."""
+    return os.path.join(root, "build", "firstboot", "vot2g-firstboot")
+
+
+def firstboot_plist(triple_click, voiceover_on):
+    """The job's launchd plist: run once at every boot (RunAtLoad, no KeepAlive), as root (no UserName;
+    the job itself becomes mobile for the preferences), with the choices as arguments. XML, sorted."""
+    args = ["/" + FB_EXE]
+    if triple_click:
+        args.append("--triple-click")
+    if voiceover_on:
+        args.append("--voiceover-on")
+    return plistlib.dumps({"Label": FB_LABEL, "ProgramArguments": args, "RunAtLoad": True},
+                          fmt=plistlib.FMT_XML, sort_keys=True)
 
 
 class Component:
@@ -316,15 +347,25 @@ def with_tt_strings(src, lang, tt):
     return plistlib.dumps(table, fmt=plistlib.FMT_BINARY)
 
 
-def plan(rootfs, stage_root, lproj_keep, tts_keep, need_rootfs=True, tt=None, sc_sound=None, pz_dict=None):
+def plan(rootfs, stage_root, lproj_keep, tts_keep, need_rootfs=True, tt=None, sc_sound=None, pz_dict=None,
+         firstboot=None):
     """Every file of the payload, in no particular order. Raises SystemExit with a clear message
     when a required source is missing. sc_sound: SecureCharacter's sound, from the iPad firmware.
-    pz_dict: the piezo earcons' dictionary (VOT2G's own), for the iPod touch 1G add-on."""
+    pz_dict: the piezo earcons' dictionary (VOT2G's own), for the iPod touch 1G add-on.
+    firstboot: None, or (the built job, triple_click, voiceover_on)."""
     entries, missing = [], []
     if pz_dict is not None:
         entries.append(Entry(PZ_DICT, pz_dict, origin="vot2g", component=VOT_APP))
     if sc_sound is not None:
         entries.append(Entry(SC_SOUND, sc_sound, component=VOT_APP))
+    if firstboot is not None:
+        exe, triple_click, voiceover_on = firstboot
+        if os.path.isfile(exe):
+            entries.append(Entry(FB_EXE, exe, mode=0o755, origin="vot2g", component=FB_COMPONENT))
+        else:
+            missing.append("VOT2G build: %s (scripts/vot2g/build_firstboot.sh)" % exe)
+        entries.append(Entry(FB_PLIST, data=firstboot_plist(triple_click, voiceover_on), mode=0o644,
+                             origin="vot2g-data", component=FB_COMPONENT))
     for comp in components(stage_root):
         if comp.kind == "exe":
             src = os.path.join(stage_root, comp.path)
@@ -403,7 +444,7 @@ def mib(n):
 
 def cmd_report(args, entries):
     by_comp, by_lang, by_tts = {}, {}, {}
-    tot = {"apple": 0, "vot2g": 0}
+    tot = {"apple": 0, "vot2g": 0, "vot2g-data": 0}
     tot_tar = 1024
     tot_4k = 0
     dirs = set()
@@ -426,8 +467,11 @@ def cmd_report(args, entries):
     tot_tar += 512 * len(dirs)
     print("VOT2G payload: %d files in %d directories" % (len(entries), len(dirs)))
     print("  VOT2G armv6 builds:          %12d bytes (%s)" % (tot["vot2g"], mib(tot["vot2g"])))
+    if tot["vot2g-data"]:
+        print("  VOT2G-written files:         %12d bytes (%s)" % (tot["vot2g-data"], mib(tot["vot2g-data"])))
     print("  Apple resources (firmware):  %12d bytes (%s)" % (tot["apple"], mib(tot["apple"])))
-    print("  file bytes total:            %12d bytes (%s)" % (tot["apple"] + tot["vot2g"], mib(tot["apple"] + tot["vot2g"])))
+    total = sum(tot.values())
+    print("  file bytes total:            %12d bytes (%s)" % (total, mib(total)))
     print("  tar size:                    %12d bytes (%s)" % (tot_tar, mib(tot_tar)))
     print("  on HFS+ at 4 KiB blocks:     %12d bytes (%s, files only; directories add a little)" % (tot_4k, mib(tot_4k)))
     lsum = sum(by_lang.values())
@@ -495,7 +539,9 @@ def cmd_stamp(args):
         raise SystemExit("stamp needs --newer-than FILE and --out FILE")
     since = os.path.getmtime(args.newer_than)
     lines, bad = [], []
-    for dest, src in vot2g_executables(args.stage):
+    # The first-boot job is built every time (scripts/vot2g/build_all.sh), so a payload with
+    # --triple-click or --voiceover-on needs no other build; without them it is not packed.
+    for dest, src in vot2g_executables(args.stage) + [(FB_EXE, firstboot_exe(args.root))]:
         if not os.path.isfile(src):
             bad.append("%s: missing" % dest)
             continue
@@ -676,6 +722,8 @@ def cmd_list(args):
     print("  iPad1,1 3.2 or 3.2.2 root filesystem: %s" % SC_SOUND)
     print("With the piezo earcons (iPod1,1 only; vot built with VOT2G_PIEZO_EARCONS=1), also VOT2G's own")
     print("  %s, from %s (no firmware file)" % (PZ_DICT, PZ_SOURCE))
+    print("With --triple-click yes or --voiceover-on yes, also VOT2G's own %s (not from firmware) and" % FB_EXE)
+    print("  %s, written by this script" % FB_PLIST)
 
 
 def touch_typing(args):
@@ -790,6 +838,10 @@ def main():
     ap.add_argument("--piezo-earcons", choices=["auto", "yes", "no"], default="auto",
                     help="the iPod touch 1G's piezo earcons (iPod1,1 only; default auto: as the staged vot was built)")
     ap.add_argument("--ipad", help="the iPad's extracted VoiceOver (default: <root>/vot/ipad_3.2)")
+    ap.add_argument("--triple-click", choices=["yes", "no"], default="no",
+                    help="first boot: Triple-click Home toggles VoiceOver (adds the first-boot job)")
+    ap.add_argument("--voiceover-on", choices=["yes", "no"], default="no",
+                    help="first boot: VoiceOver already on (adds the first-boot job)")
     ap.add_argument("--mtime", default=os.environ.get("SOURCE_DATE_EPOCH", "1261180800"),
                     help="mtime for every tar entry (default 2009-12-19, so the tar is reproducible)")
     ap.add_argument("--allow-missing", action="store_true", help="report: show sizes even if sources are missing")
@@ -817,8 +869,11 @@ def main():
     tt = touch_typing(args)
     sc_sound = secure_character(args)
     pz_dict = piezo_earcons(args)
+    firstboot = None
+    if args.triple_click == "yes" or args.voiceover_on == "yes":
+        firstboot = (firstboot_exe(args.root), args.triple_click == "yes", args.voiceover_on == "yes")
     entries, missing = plan(args.rootfs, args.stage, lproj_keep, tts_keep, need_rootfs=need, tt=tt, sc_sound=sc_sound,
-                            pz_dict=pz_dict)
+                            pz_dict=pz_dict, firstboot=firstboot)
     if missing:
         print("WARNING: %d sources missing (sizes below leave them out):" % len(missing))
         for m in missing:
@@ -835,6 +890,9 @@ def main():
             print("Touch Typing: off")
         print("SecureCharacter: %s" % (("on; its sound from " + os.path.relpath(sc_sound, args.root)) if sc_sound else "off"))
         print("Piezo earcons: %s" % (("on; " + PZ_DICT.split("/")[-1] + " from " + PZ_SOURCE) if pz_dict else "off"))
+        if firstboot is not None:   # (nothing printed without it, so that report reads as before)
+            print("First-boot job: on (%s)" % ", ".join(n for n, on in (("Triple-click Home toggles VoiceOver", firstboot[1]),
+                                                                       ("VoiceOver on", firstboot[2])) if on))
         cmd_report(args, entries)
     elif args.command == "stage":
         cmd_stage(args, entries)
