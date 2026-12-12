@@ -22,12 +22,16 @@
 #                          the internal piezo buzzer (default no), built from vot2g-piezo
 #   --triple-click yes|no  Triple-click Home set to toggle VoiceOver from the first boot (default no)
 #   --voiceover-on yes|no  VoiceOver already running at the first boot (default no). Both are offered
-#                          when the build branch's bootstrap has them, on 3.1.3 and 4.2.1
+#                          when the build branch's bootstrap has them, on 3.1.3 and 4.2.1. The device
+#                          applies them itself at its first start; after a restore, setup also waits
+#                          up to five minutes for it to answer over SSH and applies them once more
 #   --firmwarePath FILE    use this IPSW instead of downloading it; give it once per file. Each file
 #                          is recognised by its SHA-1, so any of the IPSWs the build needs can be given
 #   --install WHAT         after the build: on-top (keeps apps and data; backs up what it replaces),
 #                          jailbreak (Legacy iOS Kit's jailbreak, then on-top), restore (erases the
-#                          device; always asks, even with --yes), or none
+#                          device; always asks, even with --yes), ipsw (only builds the custom IPSW
+#                          with VOT2G in it, to restore this or other devices of the same model and
+#                          version from later; needs no device connected), or none
 #   --yes                  take the default answer to every question, except the erase question
 #   --dry-run              print every action instead of doing it
 #   --no-detect            do not look for a connected device
@@ -82,7 +86,7 @@ case "$BSI" in ""|yes|no) ;; *) die "--braille-screen-input takes yes or no" ;; 
 case "$PIEZO" in ""|yes|no) ;; *) die "--piezo-earcons takes yes or no" ;; esac
 case "$TRIPLE" in ""|yes|no) ;; *) die "--triple-click takes yes or no" ;; esac
 case "$VOON" in ""|yes|no) ;; *) die "--voiceover-on takes yes or no" ;; esac
-case "$INSTALL" in ""|on-top|jailbreak|restore|none) ;; *) die "--install takes on-top, jailbreak, restore or none" ;; esac
+case "$INSTALL" in ""|on-top|jailbreak|restore|ipsw|none) ;; *) die "--install takes on-top, jailbreak, restore, ipsw or none" ;; esac
 [[ $PORT =~ ^[0-9]+$ ]] || die "--port takes a number"
 if [[ -n $DEVICE && -n $OS ]] && ! dev_supports_os "$DEVICE" "$OS"; then
     die "the $(dev_name "$DEVICE") runs iPhone OS 3.1.3 at most, so --os 4.2.1 does not apply to it"
@@ -333,6 +337,10 @@ elif [[ $VOON == yes ]]; then die "branch $BRANCH cannot turn VoiceOver on at th
 [[ -z $BSI ]] && BSI=no
 [[ -z $TRIPLE ]] && TRIPLE=no
 [[ -z $VOON ]] && VOON=no
+# What the device's first-boot job does, for the check after a restore (empty: nothing to check).
+FB_ARGS=()
+(( CAP_TRIPLE )) && [[ $TRIPLE == yes ]] && FB_ARGS+=(--triple-click)
+(( CAP_VOON )) && [[ $VOON == yes ]] && FB_ARGS+=(--voiceover-on)
 
 # ---------------------------------------------------------------- 4. firmware
 # Which IPSWs this build needs, by role (see SETUP_FIRMWARE in setup/lib.sh).
@@ -388,7 +396,8 @@ fi
 (( CAP_TRIPLE )) && SUMMARY+=", Triple-click Home for VoiceOver $TRIPLE"
 (( CAP_VOON )) && SUMMARY+=", VoiceOver on at the first boot $VOON"
 SUMMARY+=", $FW_SENTENCE"
-[[ -n $INSTALL ]] && SUMMARY+=", then install: $INSTALL"
+if [[ $INSTALL == ipsw ]]; then SUMMARY+=", then build a custom IPSW with VOT2G in it, without installing"
+elif [[ -n $INSTALL ]]; then SUMMARY+=", then install: $INSTALL"; fi
 ask_yn "$SUMMARY. Continue?" yes || { say "Stopped. Nothing was changed."; exit 0; }
 
 # ---------------------------------------------------------------- 6. the branch's worktree
@@ -451,8 +460,11 @@ else say "The build is done. The VOT2G payload for the $(dev_name "$DEVICE") on 
 # ---------------------------------------------------------------- 8. install
 # What is possible depends on the device's state now: normal mode with SSH (install on top), normal
 # mode without SSH (jailbreak then install on top, or a clean restore), recovery or DFU mode (restore).
+# --install ipsw needs no device (Legacy iOS Kit makes the IPSW with --no-device), so it skips this.
 STATE=none
-if [[ -n ${VOT2G_FAKE_DEVICE:-} || -f $SETUP_LIK_DIR/restore.sh ]] && [[ $INSTALL != none ]]; then
+if [[ $INSTALL == ipsw ]]; then
+    say "Building the custom IPSW does not need the device, so setup does not look for one."
+elif [[ -n ${VOT2G_FAKE_DEVICE:-} || -f $SETUP_LIK_DIR/restore.sh ]] && [[ $INSTALL != none ]]; then
     detect_device
     case "$DET_MODE" in
         Normal)
@@ -489,24 +501,26 @@ fi
 install_later() {
     say "To install it later, connect the device and run ./setup.sh --device $DEVICE --os $OS --install on-top, jailbreak or restore; the build is reused."
 }
-offer() { # <allowed choices...> -> INSTALL
-    local labels=() c
-    for c in "$@"; do
+offer() { # <allowed choices...> -> INSTALL. "Do not install now" is the default; ipsw, always possible, comes after it.
+    local labels=() c n=0 def=""
+    for c in "$@" ipsw; do
+        n=$((n + 1))
         case "$c" in
             on-top) labels+=("install on top, keeping your apps and data; every file it replaces is backed up first") ;;
             jailbreak) labels+=("jailbreak it with Legacy iOS Kit, which keeps your apps and data, then install on top") ;;
             restore) labels+=("clean restore with a custom IPSW that contains VOT2G; this erases the device") ;;
-            none) labels+=("do not install now") ;;
+            none) labels+=("do not install now"); def=$n ;;
+            ipsw) labels+=("only build that custom IPSW, to restore this or another $(dev_name "$DEVICE") from later; nothing is installed or erased now") ;;
         esac
     done
     if [[ -n $INSTALL ]]; then
-        case " $* " in *" $INSTALL "*) return 0 ;; esac
-        die "--install $INSTALL is not possible with the device as it is now; possible: $*"
+        case " $* ipsw " in *" $INSTALL "*) return 0 ;; esac
+        die "--install $INSTALL is not possible with the device as it is now; possible: $* ipsw"
     fi
-    ask_choice "How should VOT2G be installed?" "$#" "${labels[@]}"
-    INSTALL="$(echo "$*" | cut -d' ' -f"$CHOICE")"
+    ask_choice "How should VOT2G be installed?" "$def" "${labels[@]}"
+    INSTALL="$(echo "$* ipsw" | cut -d' ' -f"$CHOICE")"
 }
-case "$STATE" in
+[[ $INSTALL == ipsw ]] || case "$STATE" in
     ssh) offer on-top restore none ;;
     nossh)
         # Legacy iOS Kit's Jailbreak Device (ramdisk method) refuses S5L8900 devices on 4.2.1
@@ -529,14 +543,6 @@ hand_off_tar() { # the payload and what it is for, where Legacy iOS Kit's restor
     run cp -f "$TAR" "$SETUP_LIK_DIR/build/ipsw/vot2g.tar"
     if [[ $SETUP_DRY_RUN == 1 ]]; then note "[dry-run] write \"$DEVICE $OS\" to $SETUP_LIK_DIR/build/ipsw/vot2g.target"
     else echo "$DEVICE $OS" > "$SETUP_LIK_DIR/build/ipsw/vot2g.target"; fi
-}
-ssh_password() {
-    [[ -n ${VOT2G_SSH_PASSWORD:-} ]] && return 0
-    if [[ -t 0 && $SETUP_ASSUME_YES != 1 ]]; then
-        printf 'Type the root password of the device for SSH, or press Return for alpine, the default: '
-        IFS= read -r -s VOT2G_SSH_PASSWORD; echo
-    fi
-    [[ -n ${VOT2G_SSH_PASSWORD:-} ]] || VOT2G_SSH_PASSWORD=alpine
 }
 check_after_install() { # the device must come back; if it does not, stop and point to the restore
     [[ $SETUP_DRY_RUN == 1 ]] && { note "[dry-run] would wait for the device to answer over SSH again"; return 0; }
@@ -568,8 +574,38 @@ install_on_top() {
     check_after_install
     say "VOT2G is installed on top. Turn VoiceOver on in Settings, General, Accessibility, or set Triple-click Home to VoiceOver."
 }
+# --install ipsw: Legacy iOS Kit's Misc Utilities, Create Custom IPSW (its mode custom-ipsw, which only
+# its menus reach), started with --no-device and the jailbreak option on, builds the same custom IPSW
+# a restore would, with the VOT2G hook adding the payload, and stops there. A later restore with the
+# same payload and answers finds it by name and does not build it again.
+build_ipsw() {
+    if [[ $SETUP_DRY_RUN != 1 && ! -t 0 ]]; then die "the custom IPSW is made in Legacy iOS Kit's own menus, so it needs you at the keyboard"; fi
+    local item="$OS" found
+    # The menu lists a device's last version as "Latest iOS (<version>)", the others by number.
+    [[ $OS == "$(dev_oses "$DEVICE" | awk '{print $NF}')" ]] && item="Latest iOS ($OS)"
+    hand_off_tar
+    say "Legacy iOS Kit opens next, with numbered menus. It is started without a device, so none needs to be connected, and with its jailbreak option already on, which VOT2G needs."
+    say "Choose Misc Utilities, then Create Custom IPSW, then $item, then Create IPSW."
+    [[ $DEVICE == iPod2,1 ]] && say "First it asks for the device's ECID, even without a device: type the ECID if you know it, or any number such as 0, because making the IPSW does not use it."
+    say "It finds the firmware setup downloaded; if it says to select the target IPSW first, choose Download Target IPSW. If it asks yes or no questions, such as Hacktivate, press Return to take its default. When the IPSW is made, Legacy iOS Kit closes and setup continues."
+    run bash "$WT/scripts/vot2g/run_restore.sh" --lik "$SETUP_LIK_DIR" --old-menu --jailbreak --no-device "--device=$DEVICE" \
+        || die "Legacy iOS Kit stopped with an error (see above), so the custom IPSW was not made"
+    if [[ $SETUP_DRY_RUN == 1 ]]; then
+        note "[dry-run] look for the custom IPSW: $SETUP_LIK_DIR/$(custom_ipsw_glob "$DEVICE" "$OS" "<first 8 hex of the payload's SHA-1>")"
+    else
+        found="$(find_custom_ipsw "$SETUP_LIK_DIR" "$DEVICE" "$OS" "$TAR")"
+        if [[ -z $found ]]; then
+            say "Setup found no custom IPSW for this payload in $SETUP_LIK_DIR (it looked for $(custom_ipsw_glob "$DEVICE" "$OS" "$(sha1_of "$TAR" | cut -c 1-8)")). If Legacy iOS Kit closed before Create IPSW, run setup again with --install ipsw."
+            return 0
+        fi
+        describe_custom_ipsw "$found" "$DEVICE" "$OS"
+    fi
+    (( ${#FB_ARGS[@]} )) && say "Every device restored from it sets up what you chose for the first boot by itself, at its first start."
+    say "To restore $(article "$(dev_name "$DEVICE")") $(dev_name "$DEVICE") from it, connect the device and run ./setup.sh --device $DEVICE --os $OS --install restore: when the payload and your answers to Legacy iOS Kit are the same, Legacy iOS Kit says Found existing Custom IPSW, Skipping IPSW creation, and restores from this one."
+}
 case "$INSTALL" in
     none) say "VOT2G was not installed."; install_later ;;
+    ipsw) build_ipsw ;;
     on-top) install_on_top ;;
     jailbreak)
         [[ -n $UNTESTED ]] && say "$UNTESTED"
@@ -591,6 +627,9 @@ case "$INSTALL" in
             say "Legacy iOS Kit opens next, with numbered menus and its jailbreak option on. Choose Restore/Downgrade, then iOS $OS$([[ $OS == 4.2.1 ]] && echo ', listed as the latest iOS'), and answer yes when it asks about the jailbreak. It builds the custom IPSW with VOT2G in it and restores the device."
             run bash "$WT/scripts/vot2g/run_restore.sh" --lik "$SETUP_LIK_DIR" --old-menu --jailbreak \
                 || die "Legacy iOS Kit's restore stopped with an error (see above)"
+            # An install on top (and so the jailbreak route) runs the first-boot job itself
+            # (live_install.sh); after a restore, setup checks it.
+            (( ${#FB_ARGS[@]} )) && firstboot_after_restore "$DEVICE" "$PORT" "${FB_ARGS[@]}"
         fi ;;
 esac
 

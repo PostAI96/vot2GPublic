@@ -302,3 +302,127 @@ ssh_reachable() { # <port>
     [[ $banner == SSH-* ]]
 }
 stop_iproxy() { [[ -n $SETUP_IPROXY_PID ]] && kill "$SETUP_IPROXY_PID" 2>/dev/null; SETUP_IPROXY_PID=""; return 0; }
+
+# ---------------------------------------------------------------- the custom IPSW (--install ipsw)
+# Legacy iOS Kit (restore.sh, ipsw_custom_set) names a custom IPSW
+# <device>_<version>_<build>_Custom<letters>, in its own folder: A when activation records are
+# stitched in, B a dumped baseband, D dead baseband, G gas gauge patch, H hacktivation, J the jailbreak,
+# L custom logos, O old-bootrom iPod touch 2G, P powdersn0w, T tethered, V verbose boot; then
+# "-<ECID>" when activation records or a dumped baseband are in it. The VOT2G hook
+# (vot2g_hook_custom_name) adds "-VOT2G-<first 8 hex of the payload tar's SHA-1>" before that ECID.
+
+# custom_ipsw_glob <device> <version> <sha8>: the names Legacy iOS Kit gives this payload's IPSW.
+custom_ipsw_glob() { echo "${1}_${2}_$(os_build "$2")_Custom*-VOT2G-${3}*.ipsw"; }
+
+# find_custom_ipsw <Legacy iOS Kit dir> <device> <version> <payload tar>: the newest such IPSW, or nothing.
+find_custom_ipsw() {
+    local sha8 f newest=""
+    sha8="$(sha1_of "$4" | cut -c 1-8)"
+    for f in "$1"/$(custom_ipsw_glob "$2" "$3" "$sha8"); do
+        [[ -f $f ]] || continue
+        if [[ -z $newest || $f -nt $newest ]]; then newest="$f"; fi
+    done
+    [[ -n $newest ]] && echo "$newest"
+    return 0
+}
+
+# describe_custom_ipsw <file> <device> <version>: what the IPSW is for, from its name, in plain sentences.
+describe_custom_ipsw() {
+    local f="$1" name letters ecid mib
+    name="$(basename "$f" .ipsw)"; letters="${name#*_Custom}"; letters="${letters%%-VOT2G-*}"
+    ecid="${name#*-VOT2G-}"; ecid="${ecid#????????}"; ecid="${ecid#-}"
+    mib=$(( ($(wc -c < "$f" | tr -d ' ') + 1048575) / 1048576 ))
+    say "The custom IPSW is ready: $f ($mib MiB)."
+    say "It is for the $(dev_name "$2") on iOS $3 only: any $(dev_name "$2") can be restored from it, but not another model or iOS version."
+    case "$letters" in
+        *A*) say "It contains the activation records of one device${ecid:+ (ECID $ecid)}, so use it for that device only." ;;
+        *B*) say "It contains the baseband of one device${ecid:+ (ECID $ecid)}, so use it for that device only." ;;
+        *) say "It contains no activation records or baseband of any one device, so it is not tied to one device." ;;
+    esac
+    case "$letters" in *H*) say "It hacktivates the device when it is restored, because the Hacktivate option was on." ;; esac
+    return 0
+}
+
+# ---------------------------------------------------------------- the first-boot settings, after a restore
+# The phone's own first-boot job (VOT2G's launch daemon, built in when --triple-click or --voiceover-on
+# is yes) applies them at its first start. After a restore, setup checks that once more over SSH with
+# "vot2g-firstboot --now": it sets only what is not set yet (never --force), prints what it did, and
+# exits 0 when done, 1 on a failure, 2 for a bad argument. A restore gives the device a new SSH host
+# key, so the key is neither checked nor kept.
+SETUP_FIRSTBOOT=/System/Library/VOT2G/vot2g-firstboot
+SETUP_SSH_OPTS=(-o HostKeyAlgorithms=+ssh-rsa -o PubkeyAcceptedAlgorithms=+ssh-rsa
+    -o KexAlgorithms=+diffie-hellman-group14-sha1,diffie-hellman-group1-sha1
+    -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR -o ConnectTimeout=15)
+
+# firstboot_after_restore <device> <port> <first-boot options...>: wait up to five minutes (30 checks,
+# VOT2G_RECHECK_SLEEP seconds apart, default 10) for the device in normal mode with SSH answering, then
+# run the first-boot job at once as root and print its report. Never stops setup: when the device does
+# not answer, or the job is missing or fails, it prints the command to run by hand.
+firstboot_after_restore() {
+    local dev="$1" port="$2"; shift 2
+    local name cmd manual bin sp i reached=0 out rc what="" a
+    name="$(dev_name "$dev")"; cmd="$SETUP_FIRSTBOOT --now $*"; bin="$(lik_bin_dir "$SETUP_LIK_DIR")"
+    manual="ssh -p $port ${SETUP_SSH_OPTS[*]} root@127.0.0.1 $cmd"
+    for a in "$@"; do
+        case "$a" in
+            --triple-click) what+="${what:+ and }Triple-click Home set to VoiceOver" ;;
+            --voiceover-on) what+="${what:+ and }VoiceOver on" ;;
+        esac
+    done
+    say "After the restore, setup waits up to five minutes for the $name to start and answer over SSH, then makes sure of $what with VOT2G's first-boot job, which changes only what is not set yet."
+    if [[ $SETUP_DRY_RUN == 1 ]]; then
+        note "[dry-run] wait up to five minutes for the $name to answer over SSH, then: $bin/sshpass -e $manual"
+        return 0
+    fi
+    for ((i = 1; i <= 30; i++)); do
+        sleep "${VOT2G_RECHECK_SLEEP:-10}"
+        detect_device
+        if [[ $DET_MODE == Normal && $DET_TYPE == "$dev" ]] && ssh_reachable "$port"; then reached=1; break; fi
+        stop_iproxy
+        if (( i % 6 == 0 && i < 30 )); then say "Still waiting for the $name, $((i / 6)) of five minutes."; fi
+    done
+    if (( ! reached )); then
+        say "The $name did not answer over SSH within five minutes, so setup could not check the first-boot settings. The $name's own first-boot job applies them when it starts."
+        firstboot_by_hand "$bin" "$port" "$manual"
+        return 0
+    fi
+    sp="$bin/sshpass"; [[ -x $sp ]] || sp="$(command -v sshpass || true)"
+    if [[ -z $sp ]]; then
+        say "Legacy iOS Kit's sshpass was not found, so setup cannot log in to the $name."
+        firstboot_by_hand "$bin" "$port" "$manual"
+        return 0
+    fi
+    ssh_password
+    say "The $name answers over SSH. Running the first-boot job on it."
+    out="$(SSHPASS="$VOT2G_SSH_PASSWORD" "$sp" -e ssh "${SETUP_SSH_OPTS[@]}" -p "$port" root@127.0.0.1 "$cmd" 2>&1)"; rc=$?
+    stop_iproxy
+    [[ -n $out ]] && printf '%s\n' "$out" | sed 's/^/    /'
+    case "$rc" in
+        0) say "The first-boot settings are applied; what the job did is printed above." ;;
+        1) say "The first-boot job reported a failure (exit status 1); the $name's own job tries again at its next start."
+           firstboot_by_hand "$bin" "$port" "$manual" ;;
+        2) say "The first-boot job did not accept its options (exit status 2)."
+           firstboot_by_hand "$bin" "$port" "$manual" ;;
+        126|127) say "The $name has no $SETUP_FIRSTBOOT, so VOT2G's first-boot job is not on it; check that the restore added VOT2G."
+           firstboot_by_hand "$bin" "$port" "$manual" ;;
+        255) say "Setup could not log in to the $name over SSH (exit status 255); its root password may not be alpine."
+           firstboot_by_hand "$bin" "$port" "$manual" ;;
+        *) say "The first-boot job ended with exit status $rc."
+           firstboot_by_hand "$bin" "$port" "$manual" ;;
+    esac
+    return 0
+}
+# ssh_password: the device's root password for SSH, into VOT2G_SSH_PASSWORD: that variable if set, else
+# asked (hidden) at a terminal without --yes, else alpine, the default.
+ssh_password() {
+    [[ -n ${VOT2G_SSH_PASSWORD:-} ]] && return 0
+    if [[ -t 0 && $SETUP_ASSUME_YES != 1 ]]; then
+        printf 'Type the root password of the device for SSH, or press Return for alpine, the default: '
+        IFS= read -r -s VOT2G_SSH_PASSWORD; echo
+    fi
+    [[ -n ${VOT2G_SSH_PASSWORD:-} ]] || VOT2G_SSH_PASSWORD=alpine
+}
+firstboot_by_hand() { # <Legacy iOS Kit bin dir> <port> <ssh command>
+    say "To apply the first-boot settings by hand, with the device started and connected, run $1/iproxy $2 22 in one terminal, then in another: $3"
+    say "The root password is alpine unless you changed it. Setup goes on; nothing else depends on this."
+}

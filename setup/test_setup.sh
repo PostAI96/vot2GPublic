@@ -8,7 +8,9 @@
 # build branches whose bootstrap, live_install.sh and run_restore.sh are stubs that only record how
 # they were called (313, 421, BSI-Legacy and vot2g-piezo as they are meant to be, 313old and 421old as the public
 # branches were before setup existed, BSIold a Braille Screen Input branch without --device, 313fb and 421fb
-# 313 and 421 with the first-boot options --triple-click and --voiceover-on). Legacy iOS Kit is a stub too. Device detection always comes from
+# 313 and 421 with the first-boot options --triple-click and --voiceover-on). Legacy iOS Kit is a stub too, with
+# an sshpass stub that records how it was called and answers with TEST_FB_OUT and exit status TEST_FB_RC
+# (it never runs ssh). Device detection always comes from
 # setup/fixtures (VOT2G_FAKE_DEVICE) and the SSH check from VOT2G_FAKE_SSH; VOT2G_TEST_NO_HARDWARE=1
 # makes setup refuse to touch real tools if either is ever missing. Nothing outside the temporary
 # folder is changed.
@@ -128,6 +130,17 @@ make_origin() {
     # Legacy iOS Kit stub: restore.sh records its arguments; no device tools at all.
     mkdir -p "$T/lik/bin/macos" "$T/lik/bin/linux"
     printf '#!/usr/bin/env bash\necho "LIK $*" >> "$TEST_CALLS"\n' > "$T/lik/restore.sh"; chmod +x "$T/lik/restore.sh"
+    local b
+    for b in macos linux/x86_64 linux/arm64 linux/armhf linux/i686; do
+        mkdir -p "$T/lik/bin/$b"
+        cat > "$T/lik/bin/$b/sshpass" <<'EOF'
+#!/usr/bin/env bash
+echo "SSHPASS PASS=${SSHPASS:+set} $*" >> "$TEST_CALLS"
+[[ -n ${TEST_FB_OUT:-} ]] && printf '%s\n' "$TEST_FB_OUT"
+exit "${TEST_FB_RC:-0}"
+EOF
+        chmod +x "$T/lik/bin/$b/sshpass"
+    done
 }
 make_origin
 CLONE="$T/clone"
@@ -590,6 +603,117 @@ for bad in "--triple-click maybe" "--voiceover-on 1"; do
     end
 done
 
+# ---------------------------------------------------------------- --install ipsw (dry runs)
+case "$(uname -s)" in Darwin) LIKBIN="$T/lik/bin/macos" ;; *) LIKBIN="$T/lik/bin/linux/$(uname -m | sed 's/^aarch64$/arm64/')" ;; esac
+SSHOPTS="-o HostKeyAlgorithms=+ssh-rsa -o PubkeyAcceptedAlgorithms=+ssh-rsa -o KexAlgorithms=+diffie-hellman-group14-sha1,diffie-hellman-group1-sha1 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR -o ConnectTimeout=15"
+begin "--install ipsw with no device: Legacy iOS Kit's Create Custom IPSW, without a device"
+setup_run none no '' --dry-run --yes --device iPhone1,1 --install ipsw
+rc 0; has "iPhone 2G, iOS 3.1.3, branch 313, VoiceOver as in 3.1.3, Direct Touch Typing no, Braille Screen Input no, firmware downloaded automatically, then build a custom IPSW with VOT2G in it, without installing. Continue?"
+has "Building the custom IPSW does not need the device, so setup does not look for one."
+hasnt "No device is connected over USB."; hasnt "How should VOT2G be installed?"; hasnt "erases"
+has "[dry-run] cp -f $CLONE/worktrees/313/build/ipsw/vot2g.tar $T/lik/build/ipsw/vot2g.tar"
+has "[dry-run] write \"iPhone1,1 3.1.3\" to $T/lik/build/ipsw/vot2g.target"
+has "It is started without a device, so none needs to be connected, and with its jailbreak option already on"
+has "Choose Misc Utilities, then Create Custom IPSW, then Latest iOS (3.1.3), then Create IPSW."
+hasnt "ECID"
+has "run_restore.sh --lik $T/lik --old-menu --jailbreak --no-device --device=iPhone1,1"
+has "[dry-run] look for the custom IPSW: $T/lik/iPhone1,1_3.1.3_7E18_Custom*-VOT2G-<first 8 hex of the payload's SHA-1>*.ipsw"
+has "To restore an iPhone 2G from it, connect the device and run ./setup.sh --device iPhone1,1 --os 3.1.3 --install restore"
+hasnt "first boot by itself"; has "Setup finished: iPhone 2G, iOS 3.1.3"
+end
+
+begin "--install ipsw: iPhone 3G on 3.1.3 is not its latest version in the menu"
+setup_run none no '' --dry-run --yes --device iPhone1,2 --os 3.1.3 --install ipsw
+rc 0; has "then Create Custom IPSW, then 3.1.3, then Create IPSW."; hasnt "Latest iOS"
+has "--no-device --device=iPhone1,2"; has "$T/lik/iPhone1,2_3.1.3_7E18_Custom*-VOT2G-"
+end
+
+begin "--install ipsw: iPod touch 2G on 4.2.1, with the ECID question"
+setup_run none no '' --dry-run --yes --device iPod2,1 --os 4.2.1 --install ipsw
+rc 0; has "then Create Custom IPSW, then Latest iOS (4.2.1), then Create IPSW."
+has "First it asks for the device's ECID, even without a device"
+has "--no-device --device=iPod2,1"; has "$T/lik/iPod2,1_4.2.1_8C148_Custom*-VOT2G-"
+end
+
+begin "--install ipsw with another device connected and --no-detect"
+setup_run normal-iPhone2,1-6.1.3 no '' --dry-run --yes --no-detect --device iPhone1,1 --install ipsw
+rc 0; hasnt "Found an iPhone 3GS"; hasnt "Looking for a device"; hasnt "not the iPhone 2G this build is for"; has "--no-device --device=iPhone1,1"
+end
+
+begin "install question: the IPSW is offered after not now, which stays the default"
+setup_run normal-iPhone1,1-3.1.3 yes 'yes\n\n\n\n\n\n' --dry-run
+rc 0; has "How should VOT2G be installed? 1, install on top, keeping your apps and data; every file it replaces is backed up first. 2, clean restore with a custom IPSW that contains VOT2G; this erases the device. 3, do not install now. 4, only build that custom IPSW, to restore this or another iPhone 2G from later; nothing is installed or erased now."
+has "Type a number, or press Return for 3: "; has "You chose 3, do not install now."; has "VOT2G was not installed."; hasnt "run_restore.sh"
+setup_run normal-iPhone1,2-4.2.1 no 'yes\n\n\n' --dry-run
+rc 0; has "1, clean restore with a custom IPSW that contains VOT2G; this erases the device. 2, do not install now. 3, only build that custom IPSW"
+has "You chose 2, do not install now."
+end
+
+begin "install question: choosing the IPSW"
+setup_run normal-iPhone1,1-3.1.3 yes 'yes\n\n\n\n\n4\n' --dry-run
+rc 0; has "You chose 4, only build that custom IPSW"; has "Choose Misc Utilities, then Create Custom IPSW"
+has "run_restore.sh --lik $T/lik --old-menu --jailbreak --no-device --device=iPhone1,1"; hasnt "live_install.sh"
+end
+
+begin "--install on-top refused: ipsw is listed as possible"
+setup_run normal-iPhone1,2-3.1.3 no '' --dry-run --yes --device iPhone1,2 --os 3.1.3 --install on-top
+rc 1; has "possible: jailbreak restore none ipsw"
+end
+
+# ---------------------------------------------------------------- the first-boot settings after a restore (dry runs)
+# fbx_run <fixture> <ssh> <313 branch> <421 branch> <stdin> <setup args...>
+fbx_run() {
+    local fx="$1" ssh="$2" b313="$3" b421="$4" input="$5"; shift 5
+    OUT="$(VOT2G_BRANCH_313="$b313" VOT2G_BRANCH_421="$b421" VOT2G_BRANCH_BSI=nosuchbranch
+           export VOT2G_BRANCH_313 VOT2G_BRANCH_421 VOT2G_BRANCH_BSI
+           setup_run "$fx" "$ssh" "$input" "$@"; echo "$OUT"; echo "RC=$RC")"
+    RC="$(sed -n 's/^RC=//p' <<< "$OUT" | tail -1)"
+}
+begin "restore with --triple-click yes: setup checks the first-boot job afterwards"
+fbx_run recovery-s5l8900 no 313fb 421fb 'yes\n' --dry-run --yes --device iPhone1,1 --install restore --triple-click yes
+rc 0; has "run_restore.sh --lik $T/lik --old-menu --jailbreak"
+has "After the restore, setup waits up to five minutes for the iPhone 2G to start and answer over SSH, then makes sure of Triple-click Home set to VoiceOver with VOT2G's first-boot job, which changes only what is not set yet."
+has "[dry-run] wait up to five minutes for the iPhone 2G to answer over SSH, then: $LIKBIN/sshpass -e ssh -p 2222 $SSHOPTS root@127.0.0.1 /System/Library/VOT2G/vot2g-firstboot --now --triple-click"
+hasnt "vot2g-firstboot --now --triple-click --voiceover-on"
+end
+
+begin "restore on 4.2.1 with both first-boot options"
+fbx_run dfu-iPod2,1 no 313fb 421fb 'yes\n' --dry-run --yes --device iPod2,1 --os 4.2.1 --install restore --triple-click yes --voiceover-on yes
+rc 0; has "makes sure of Triple-click Home set to VoiceOver and VoiceOver on with"
+has "root@127.0.0.1 /System/Library/VOT2G/vot2g-firstboot --now --triple-click --voiceover-on"
+end
+
+begin "restore with --voiceover-on yes only"
+fbx_run recovery-s5l8900 no 313fb 421fb 'yes\n' --dry-run --yes --device iPhone1,1 --install restore --voiceover-on yes
+rc 0; has "makes sure of VoiceOver on with"; has "vot2g-firstboot --now --voiceover-on"; hasnt "--now --triple-click"
+end
+
+begin "restore with both first-boot options no: no check"
+fbx_run recovery-s5l8900 no 313fb 421fb 'yes\n' --dry-run --yes --device iPhone1,1 --install restore
+rc 0; has "run_restore.sh"; hasnt "After the restore, setup waits"; hasnt "vot2g-firstboot"
+end
+
+begin "restore declined: no check"
+fbx_run recovery-s5l8900 no 313fb 421fb 'no\n' --dry-run --yes --device iPhone1,1 --install restore --triple-click yes
+rc 0; has "Not restored."; hasnt "After the restore, setup waits"
+end
+
+begin "install on top with --triple-click yes: live_install.sh runs the job, setup does not check again"
+fbx_run normal-iPhone1,1-3.1.3 yes 313fb 421fb '' --dry-run --yes --device iPhone1,1 --install on-top --triple-click yes
+rc 0; has "live_install.sh --tar"; hasnt "After the restore, setup waits"; hasnt "vot2g-firstboot"
+end
+
+begin "--install ipsw with the first-boot options: no check, the IPSW carries the job"
+fbx_run none no 313fb 421fb '' --dry-run --yes --device iPhone1,1 --install ipsw --triple-click yes --voiceover-on yes
+rc 0; has "Every device restored from it sets up what you chose for the first boot by itself, at its first start."
+hasnt "After the restore, setup waits"; hasnt "vot2g-firstboot"
+end
+
+begin "restore on a branch without the first-boot options: no check"
+setup_run recovery-s5l8900 no 'yes\n' --dry-run --yes --device iPhone1,1 --install restore
+rc 0; has "run_restore.sh"; hasnt "After the restore, setup waits"
+end
+
 # ---------------------------------------------------------------- --firmwarePath by name (dry run)
 mkdir -p "$T/fw"
 for n in iPod1,1_3.1.3_7E18_Restore.ipsw iPod2,1_3.1.3_7E18_Restore.ipsw iPhone2,1_3.1.3_7E18_Restore.ipsw iPhone2,1_4.2.1_8C148a_Restore.ipsw nothing.ipsw; do : > "$T/fw/$n"; done
@@ -710,6 +834,84 @@ fb_run 313fb 421fb '' --yes --device iPod2,1 --os 4.2.1 --voiceover-on yes
 rc 0; [[ -f $CLONE/worktrees/421fb/.git ]] || fail "no worktree at worktrees/421fb"
 called "$CLONE/worktrees/421fb/scripts/armv6_421/bootstrap_421.sh"
 called "ARGS --lik-dir $T/lik --device iPod2,1 --triple-click no --voiceover-on yes --ipsw-dir $CLONE/firmware --yes"
+end
+
+begin "real run: --install ipsw needs the keyboard"
+setup_run none no '' --yes --device iPhone1,1 --install ipsw
+rc 1; has "the custom IPSW is made in Legacy iOS Kit's own menus, so it needs you at the keyboard"; notcalled "RESTORE"
+end
+
+# ---------------------------------------------------------------- setup/lib.sh helpers, run directly
+# A restore and the custom IPSW both run in Legacy iOS Kit's menus at a terminal, which these tests do
+# not have, so the helpers setup.sh calls after them are run on their own here, with the same fakes.
+# lib_run <fixture> <ssh yes|no> <bash code>
+lib_run() {
+    local fixt="$1" ssh="$2" code="$3"
+    local fdir="$T/fixture"; rm -rf "${fdir:?}"; mkdir -p "$fdir"; cp "$FIX/$fixt"/* "$fdir/" 2>/dev/null
+    OUT="$(env VOT2G_FAKE_DEVICE="$fdir" VOT2G_FAKE_SSH="$ssh" VOT2G_TEST_NO_HARDWARE=1 VOT2G_RECHECK_SLEEP=0 \
+        VOT2G_SSH_PASSWORD=alpine SETUP_LIK_DIR="$T/lik" "$BASH_BIN" -c 'source "$1"; eval "$2"' _ "$SRC/setup/lib.sh" "$code" 2>&1 < /dev/null)"
+    RC=$?
+}
+FBCALL="SSHPASS PASS=set -e ssh $SSHOPTS -p 2222 root@127.0.0.1 /System/Library/VOT2G/vot2g-firstboot --now"
+MANUAL="ssh -p 2222 $SSHOPTS root@127.0.0.1 /System/Library/VOT2G/vot2g-firstboot --now"
+
+begin "first-boot check: the device answers, the job runs and its report is printed"
+TEST_FB_OUT="VOT2G first-boot job, run by hand: done." lib_run normal-iPhone1,1-3.1.3 yes 'firstboot_after_restore iPhone1,1 2222 --triple-click --voiceover-on'
+rc 0; called "$FBCALL --triple-click --voiceover-on"
+has "    VOT2G first-boot job, run by hand: done."; has "The first-boot settings are applied; what the job did is printed above."
+hasnt "Still waiting"; hasnt "by hand, with the device"
+end
+
+for case_rc in "1:The first-boot job reported a failure (exit status 1)" "2:The first-boot job did not accept its options (exit status 2)." \
+               "127:The iPhone 2G has no /System/Library/VOT2G/vot2g-firstboot" "255:Setup could not log in to the iPhone 2G over SSH (exit status 255)" \
+               "5:The first-boot job ended with exit status 5."; do
+    begin "first-boot check: exit status ${case_rc%%:*} is reported and setup goes on"
+    TEST_FB_RC="${case_rc%%:*}" lib_run normal-iPhone1,1-3.1.3 yes 'firstboot_after_restore iPhone1,1 2222 --triple-click; echo "AFTER rc=$?"'
+    rc 0; has "${case_rc#*:}"; has "AFTER rc=0"; called "$FBCALL --triple-click"
+    has "To apply the first-boot settings by hand, with the device started and connected, run $LIKBIN/iproxy 2222 22 in one terminal, then in another: $MANUAL --triple-click"
+    has "The root password is alpine unless you changed it."
+    end
+done
+
+begin "first-boot check: the device never answers over SSH"
+lib_run normal-iPhone1,1-3.1.3 no 'firstboot_after_restore iPhone1,1 2222 --voiceover-on; echo "AFTER rc=$?"'
+rc 0; has "AFTER rc=0"; notcalled "SSHPASS"
+has "Still waiting for the iPhone 2G, 1 of five minutes."; has "Still waiting for the iPhone 2G, 4 of five minutes."; hasnt "5 of five minutes"
+has "The iPhone 2G did not answer over SSH within five minutes, so setup could not check the first-boot settings."
+has "then in another: $MANUAL --voiceover-on"
+end
+
+begin "first-boot check: another device, or none, is never logged in to"
+lib_run normal-iPhone2,1-6.1.3 yes 'firstboot_after_restore iPhone1,1 2222 --triple-click'
+rc 0; notcalled "SSHPASS"; has "did not answer over SSH within five minutes"
+lib_run none yes 'firstboot_after_restore iPhone1,1 2222 --triple-click'
+rc 0; notcalled "SSHPASS"; has "did not answer over SSH within five minutes"
+end
+
+begin "custom IPSW: found by the payload's SHA-1 and described"
+CI="$T/ci"; mkdir -p "$CI"; printf 'payload\n' > "$CI/vot2g.tar"
+S8="$(shasum -a 1 "$CI/vot2g.tar" 2>/dev/null | cut -c 1-8)"; [[ -n $S8 ]] || S8="$(sha1sum "$CI/vot2g.tar" | cut -c 1-8)"
+head -c 3000000 /dev/zero > "$CI/iPhone1,1_3.1.3_7E18_CustomJ-VOT2G-$S8.ipsw"
+: > "$CI/iPhone1,1_3.1.3_7E18_CustomJ-VOT2G-00000000.ipsw"; : > "$CI/iPhone1,2_3.1.3_7E18_CustomJ-VOT2G-$S8.ipsw"
+lib_run none no "f=\"\$(find_custom_ipsw '$CI' iPhone1,1 3.1.3 '$CI/vot2g.tar')\"; echo \"FOUND \$f\"; describe_custom_ipsw \"\$f\" iPhone1,1 3.1.3"
+rc 0; has "FOUND $CI/iPhone1,1_3.1.3_7E18_CustomJ-VOT2G-$S8.ipsw"
+has "The custom IPSW is ready: $CI/iPhone1,1_3.1.3_7E18_CustomJ-VOT2G-$S8.ipsw (3 MiB)."
+has "It is for the iPhone 2G on iOS 3.1.3 only: any iPhone 2G can be restored from it, but not another model or iOS version."
+has "It contains no activation records or baseband of any one device, so it is not tied to one device."; hasnt "hacktivates"
+end
+
+begin "custom IPSW: the newest wins; activation records, baseband and hacktivation are told"
+touch -t 202001010000 "$CI/iPhone1,1_3.1.3_7E18_CustomJ-VOT2G-$S8.ipsw"
+: > "$CI/iPhone1,1_3.1.3_7E18_CustomAHJ-VOT2G-$S8-1234567.ipsw"
+lib_run none no "f=\"\$(find_custom_ipsw '$CI' iPhone1,1 3.1.3 '$CI/vot2g.tar')\"; echo \"FOUND \$f\"; describe_custom_ipsw \"\$f\" iPhone1,1 3.1.3"
+rc 0; has "FOUND $CI/iPhone1,1_3.1.3_7E18_CustomAHJ-VOT2G-$S8-1234567.ipsw"
+has "It contains the activation records of one device (ECID 1234567), so use it for that device only."
+has "It hacktivates the device when it is restored, because the Hacktivate option was on."
+: > "$CI/iPod2,1_4.2.1_8C148_CustomBJ-VOT2G-$S8-99.ipsw"
+lib_run none no "describe_custom_ipsw '$CI/iPod2,1_4.2.1_8C148_CustomBJ-VOT2G-$S8-99.ipsw' iPod2,1 4.2.1"
+has "It contains the baseband of one device (ECID 99), so use it for that device only."
+lib_run none no "f=\"\$(find_custom_ipsw '$CI' iPod2,1 3.1.3 '$CI/vot2g.tar')\"; echo \"FOUND [\$f]\""
+has "FOUND []"
 end
 
 # ---------------------------------------------------------------- real IPSWs (SHA-1)

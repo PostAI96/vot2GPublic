@@ -27,6 +27,10 @@ without anyone finding the Accessibility settings first. It reads everything bac
 Apple's firmware, builds, and offers to
 install: on top of a jailbroken device (keeping your apps and data), after jailbreaking it with Legacy
 iOS Kit, or by a clean restore, which erases the device and is never done without you typing yes.
+After a restore, if you chose Triple-click Home or VoiceOver on at the first boot, setup waits for the
+device to start and makes sure of them over SSH. With `--install ipsw` (also offered in the install
+question) setup only builds the custom IPSW with VOT2G in it, with no device connected, so you can
+restore several devices of the same model and iOS version from it later.
 
 Every question also has an option, so setup can run unattended; `./setup.sh --help` lists them, and
 `--dry-run` shows every step without doing it. docs/setup.md describes the whole flow.

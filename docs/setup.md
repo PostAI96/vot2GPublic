@@ -82,6 +82,11 @@ has run against a device: everything was tested with `--dry-run`, a fake device 
    - recovery or DFU mode: 1, clean restore; 2, not now;
    - another device, or no device: nothing is installed, and setup says how to install later.
 
+   Every list that is asked also ends with "only build that custom IPSW" (`--install ipsw`, below),
+   placed after "not now" so the earlier numbers and the default stay as they were. `--install ipsw` also
+   works with no device or another device connected, and with `--no-detect`: setup does not look for a
+   device for it at all.
+
    Install on top runs the branch's `scripts/vot2g/live_install.sh --tar <payload> --device <model> --os
    <version> --port 2222 --respring`, with Legacy iOS Kit's `sshpass -e` and the root password (asked
    hidden, Return for alpine, or `VOT2G_SSH_PASSWORD`). Then setup waits up to two minutes for the device
@@ -92,6 +97,56 @@ has run against a device: everything was tested with `--dry-run`, a fake device 
    not a terminal. It then copies the payload and `vot2g.target` (device and version) to Legacy iOS Kit's
    `build/ipsw/` and runs `scripts/vot2g/run_restore.sh --lik <dir> --old-menu --jailbreak`; the user
    chooses Restore/Downgrade and the version in Legacy iOS Kit's menus.
+
+   After a restore, when Triple-click Home or VoiceOver on at the first boot was answered yes (and the
+   branch has them), setup checks them once more. The device's own first-boot job already applies them
+   at its first start; setup then waits up to five minutes (30 checks, 10 seconds apart, a line each
+   minute) for the target device in normal mode with SSH answering, using the same detection and SSH
+   check as before the install, and runs, as root over SSH with Legacy iOS Kit's `sshpass` and the
+   password above, `/System/Library/VOT2G/vot2g-firstboot --now [--triple-click] [--voiceover-on]` with
+   `-o HostKeyAlgorithms=+ssh-rsa -o PubkeyAcceptedAlgorithms=+ssh-rsa -o
+   KexAlgorithms=+diffie-hellman-group14-sha1,diffie-hellman-group1-sha1 -o StrictHostKeyChecking=no -o
+   UserKnownHostsFile=/dev/null -o LogLevel=ERROR -o ConnectTimeout=15` (the host key changes with every
+   restore, so it is not checked or kept). Without `--force` the job never changes a setting that is
+   already set, so running it after the boot job is safe; its report is printed. Exit 0 is done; 1 (a
+   failure), 2 (a bad option), a missing program, a failed login, or a device that never answers never
+   stops setup: it says what happened and prints the exact iproxy and ssh commands to run by hand later.
+   An install on top (and so the jailbreak route, which ends with one) does not get this step, because
+   `live_install.sh` runs the job itself.
+
+   Build a custom IPSW only (`--install ipsw`): for restoring several devices of one model from the
+   same firmware, with VOT2G in it from the restore. Setup copies the payload and `vot2g.target` to Legacy
+   iOS Kit as for a restore, then runs `scripts/vot2g/run_restore.sh --lik <dir> --old-menu --jailbreak
+   --no-device --device=<model>` and says which menu items to choose: Misc Utilities, Create Custom IPSW,
+   the version ("Latest iOS (3.1.3)" for the iPhone 2G and iPod touch 1st generation, "Latest iOS
+   (4.2.1)" or "3.1.3" for the iPhone 3G and iPod touch 2nd generation), then Create IPSW. Legacy iOS Kit
+   has no option that reaches this without its menus (its `custom-ipsw` mode is set only by the "Create
+   IPSW" menu item), so it needs someone at the keyboard, like the jailbreak; setup stops with a plain
+   sentence when its input is not a terminal. With `--no-device` no device needs to be connected; for the
+   iPod touch 2nd generation Legacy iOS Kit still asks for an ECID, which this path does not use (any
+   number works). Then setup finds the IPSW in the Legacy iOS Kit folder by its name and prints its full
+   path and size, that it is for that model and iOS version only, and whether it carries activation
+   records or a baseband of one device (from the letters in its name; see below). Nothing is installed or
+   erased.
+
+   Restoring from it: run setup for the next device of the same model with `--install restore` (or
+   `scripts/vot2g/run_restore.sh --lik <dir> --old-menu --jailbreak` from the branch's worktree) on the
+   same computer and Legacy iOS Kit folder. Legacy iOS Kit computes the same name and, finding the file,
+   says "Found existing Custom IPSW. Skipping IPSW creation." and restores from it, as long as the payload
+   is byte-identical (its SHA-1 is in the name) and the answers that change the name are the same (for
+   example Hacktivate). To use it on another computer, copy the IPSW into that computer's Legacy iOS Kit
+   folder (next to `restore.sh`) together with `build/ipsw/vot2g.tar` and `vot2g.target`, then restore the
+   same way. Do not use Legacy iOS Kit's "Other (Custom IPSW)" restore for it: Legacy iOS Kit itself warns
+   not to use that option for jailbreak IPSWs it made.
+
+   What the name says, from Legacy iOS Kit's `restore.sh` (`ipsw_custom_set`) and the VOT2G hook
+   (`vot2g_hook_custom_name`): `<model>_<version>_<build>_Custom<letters>-VOT2G-<first 8 hex of the payload
+   tar's SHA-1>[-<ECID>]`. J is the jailbreak, H hacktivation, A activation records of one device, B a
+   dumped baseband of one device (both add that device's ECID), and so on. Without a device Legacy iOS
+   Kit stitches no activation records (it looks for `saved/<model>/activation-<ECID>.tar` of the connected
+   device, or needs `--activation-records`), and `--disable-bbupdate` baseband stitching does not apply
+   to these four devices (Legacy iOS Kit says the flag is not supported for them), so the IPSW setup
+   makes is not tied to one device.
 9. A one-sentence summary: device, version, branch and worktree.
 
 ## Every prompt, in order (only the ones that apply are asked)
@@ -120,6 +175,8 @@ has run against a device: everything was tested with `--dry-run`, a fake device 
   (Return is yes)
 - "Type the root password of the device for SSH, or press Return for alpine, the default:" (hidden)
 - The erase question above (only the word yes continues)
+- After a restore with a first-boot setting answered yes, once the device answers over SSH: the root
+  password question above (hidden; Return is alpine; not asked with `--yes` or `VOT2G_SSH_PASSWORD`)
 
 Every answer is read back ("You chose 2, iPhone 3G.", "You answered no."). A wrong answer is asked again
 up to five times. When input ends, a question with a default takes it and one without stops setup.
@@ -134,7 +191,8 @@ up to five times. When input ends, a question with a default takes it and one wi
 - `--triple-click yes|no`, `--voiceover-on yes|no` (3.1.3 and 4.2.1, when the branch's bootstrap has
   them; default no; a yes on a branch without them stops setup, a no is accepted and not passed)
 - `--firmwarePath FILE` (repeatable; `--firmware-path` also works)
-- `--install on-top|jailbreak|restore|none` (refused if the device's state does not allow it)
+- `--install on-top|jailbreak|restore|ipsw|none` (refused if the device's state does not allow it;
+  `ipsw` is always allowed and needs no device)
 - `--yes` (defaults for every question except the erase question), `--dry-run` (prints every action:
   git, the bootstrap command, the install commands; it does read the device and the branch)
 - `--no-detect`, `--worktrees DIR`, `--lik-dir DIR`, `--port N`, `-h`/`--help`
@@ -232,6 +290,18 @@ Each is made from a branch of the private repository by `scripts/vot2g/make_publ
 - 2026-12-11, the first-boot settings: 90 cases pass with macOS's bash 3.2 (78 before; 11 of the 12 new
   cases fail with the previous setup.sh, the twelfth checks that a branch without the options is
   unaffected). No other bash and no shellcheck on the test Mac.
+- 2026-12-11, `--install ipsw` and the first-boot check after a restore: 116 cases pass with macOS's
+  bash 3.2 (90 before). 22 of the 26 new cases fail with the previous setup.sh; the other four check that
+  the after-restore step is not taken where it must not be (both settings no, restore declined, install
+  on top, a branch without the settings). A restore and the IPSW both need a terminal for Legacy iOS
+  Kit's menus, so their after-steps (`firstboot_after_restore`, `find_custom_ipsw`,
+  `describe_custom_ipsw` in `setup/lib.sh`) are also run directly, with the fake device, the fake SSH
+  check and an `sshpass` stub: the job's report, exit statuses 1, 2, 127, 255 and others, a device that
+  never answers, another device or none, and IPSW names with and without activation records, baseband
+  and hacktivation. The previous and the new setup.sh, in 29 situations without the new features
+  (dry runs and real runs against the stubs, `--help` and a bad option included), print the same and
+  call the same commands, except that the install question has one more choice at its end, the messages
+  listing the possible `--install` values name `ipsw`, and `--help` describes the two additions.
 - `scripts/vot2g/test_restore_hooks.sh`: all earlier cases plus the new target checks pass.
 - Dry runs of `bootstrap.sh --device iPod2,1` and `bootstrap_421.sh --device iPhone1,2` and `iPod2,1`.
 - With real firmware (the IPSWs already on the test Mac, Legacy iOS Kit's universal dmg and hfsplus,
@@ -247,7 +317,13 @@ Each is made from a branch of the private repository by `scripts/vot2g/make_publ
 ## What is not tested
 
 - Anything on a device: detection with real `ideviceinfo`/`irecovery`, the SSH check through `iproxy`,
-  the live install, Legacy iOS Kit's jailbreak and every restore. Only the iPhone 2G and first generation
+  the live install, Legacy iOS Kit's jailbreak and every restore, and the first-boot check over SSH after
+  a restore. Legacy iOS Kit's Create Custom IPSW with `--no-device --vot2g` has not been run at all (its
+  code was read: `main` mode `custom-ipsw`, `menu_restore ipsw`, `menu_ipsw`, `ipsw_preference_set`,
+  `ipsw_custom_set`, `restore_deviceprepare`, which returns before touching a device in that mode), nor
+  has a restore that reuses an IPSW made that way. For the iPod touch 2nd generation on 3.1.3, Legacy iOS
+  Kit without a device makes the new-bootrom kind of IPSW (no O in the name); an old-bootrom iPod restored
+  with a device connected gets an O IPSW of its own, so it would not reuse it. Only the iPhone 2G and first generation
   iPod touch (including Piezo Earcons) on 3.1.3 have been installed on hardware; the other six device
   and version combinations have never been installed.
 - Linux (detection there may need Legacy iOS Kit's own usbmuxd), and bash 4 or 5.
