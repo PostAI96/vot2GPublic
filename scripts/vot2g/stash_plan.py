@@ -2,9 +2,10 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """EXPERIMENTAL: the plan behind live_install.sh --stash (runs on the computer, not on the phone).
 
-A live install over a full system partition can move the payload's bulky NEW folders to the data
-partition, as Cydia's old stash did: each such folder is unpacked under the stash folder
-(/var/stash/vot2g by default, mirroring its path on /) and a symlink at its place on / points there.
+A live install over a full system partition can move the payload's bulky NEW folders and NEW files
+to the data partition, as Cydia's old stash did: each such folder or file is unpacked under the stash
+folder (/var/stash/vot2g by default, mirroring its path on /) and a symlink at its place on / points
+there (a folder link or a file link).
 
   stash_plan.py list <payload.tar>
       every path the tar holds, with the folders it implies, parents first, one per line: the list
@@ -15,17 +16,22 @@ partition, as Cydia's old stash did: each such folder is unpacked under the stas
       symlink, - absent.
   stash_plan.py plan --tar T --status F --out DIR --backup B [--root R] [--stash-dir S] [--min-kb N]
       decides, writes DIR/root.tar (unpacked over /), DIR/stash.tar (unpacked in S), DIR/links.sh
-      (makes the symlinks), DIR/undo.sh (takes the install away again, over SSH alone),
+      (makes the folder and file links), DIR/undo.sh (takes the install away again, over SSH alone),
       DIR/plan.txt (what goes where), and prints KEY=VALUE lines for live_install.sh.
 
-What is stashed: only whole folders the phone does not have (status -), at the coarsest level, that is
-each absent folder whose parent the phone has; and a folder that is already our own stash symlink
-(status l). Never anything the phone already has, so none of Apple's files or folders is moved or
-linked. A folder that holds a launchd plist (.../LaunchDaemons/*.plist) or SpringBoard's device plist
-(SpringBoard.app/*AP.plist) is not stashed itself (those files stay real files on /), only its
-absent subfolders. A folder smaller than --min-kb (default 16 KB, four 4 KiB blocks; its symlink
-takes one) stays on /, since stashing it saves nothing worthwhile. A path the phone did not answer
-about counts as existing, so it is never stashed and never deleted by the undo.
+What is stashed: only folders and files the phone does not have (status -), and those that are already
+our own stash symlink (status l):
+  - folder links: whole absent folders at the coarsest level, that is each absent folder whose parent
+    the phone has. A folder that holds a launchd plist (.../LaunchDaemons/*.plist) or SpringBoard's
+    device plist (SpringBoard.app/*AP.plist) is not stashed itself (those files stay real files on /),
+    only its absent subfolders.
+  - file links: each absent regular file put straight into a folder the phone has (VoiceOverTouch.app/vot
+    in practice), except those launchd and device plists, which always stay real files on /.
+Never anything the phone already has: a file that replaces one of the phone's stays a real file on /
+(and is backed up), so none of Apple's files or folders is moved or linked. A folder or file smaller
+than --min-kb (default 16 KB, four 4 KiB blocks; its symlink takes one) stays on /, since stashing it
+saves nothing worthwhile; an earlier stash link is stashed again whatever its size. A path the phone
+did not answer about counts as existing, so it is never stashed and never deleted by the undo.
 
 Sizes are estimates of what the files take on an HFS+ volume with 4 KiB allocation blocks: each
 regular file rounded up to whole blocks, plus one block per symlink on /. Owners, groups, modes and
@@ -124,7 +130,8 @@ def cmd_status_script(a):
 
 
 def plan(members, status, min_kb):
-    """-> (roots, kept_files): the folders to stash, and paths a status could not be found for."""
+    """-> (roots, file_roots, dirs, files): the folders to stash (folder links), the files to stash
+    (file links), the payload's folders, and its other members by path."""
     kids = {}
     dirs = set()
     files = {}
@@ -152,6 +159,7 @@ def plan(members, status, min_kb):
         return any(is_keep(p) for p in under(d))
 
     roots = []
+    file_roots = []
 
     def consider(d):  # d is absent on the phone, its parent is (or will be) a real folder on /
         if has_keep(d):
@@ -161,9 +169,24 @@ def plan(members, status, min_kb):
         elif est(d) >= min_kb:
             roots.append(d)
 
+    def consider_file(c):  # c is a file of the payload put straight into a real folder of the phone
+        m = files[c]
+        code = status.get(c, "f")   # unknown: treat as existing, never stash it
+        if code == "l":
+            if is_keep(c) or not m.isreg():
+                sys.exit("stash_plan: /%s is an earlier stash link but must now stay a real file on /; "
+                         "undo the earlier --stash install first" % c)
+            file_roots.append(c)
+        elif code == "-" and m.isreg() and not is_keep(c) and blocks_kb(m.size) >= min_kb:
+            file_roots.append(c)
+        # f, d or L (the phone has something there: replaced as without --stash, never stashed), or a
+        # small, kept or non-regular new file: a real file on /
+
     def walk(d):  # d is a real folder on the phone
         for c in kids.get(d, []):
             if c not in dirs:
+                if c in files:
+                    consider_file(c)
                 continue
             code = status.get(c, "d")   # unknown: treat as existing, never stash it
             if code == "d":
@@ -178,7 +201,7 @@ def plan(members, status, min_kb):
             # f or L: something else is there; leave it to the ordinary install (as without --stash)
 
     walk("")
-    return roots, dirs, files
+    return roots, file_roots, dirs, files
 
 
 def write_tar(path, items, src):
@@ -274,7 +297,8 @@ def cmd_plan(a):
             line = line.rstrip("\n")
             if len(line) >= 3 and line[1] == " ":
                 status[line[2:]] = line[0]
-    roots, dirs, files = plan(members, status, a.min_kb)
+    dir_roots, file_roots, dirs, files = plan(members, status, a.min_kb)
+    roots = dir_roots + file_roots   # every symlink on /: folder links, then file links
     roots_set = set(roots)
 
     def stashed(p):
@@ -317,7 +341,8 @@ def cmd_plan(a):
     root_files = [norm(m.name) for m in root_items if not m.isdir()]
     root_kb = sum(blocks_kb(m.size) for m in root_items if m.isreg()) + len(roots) * (BLOCK // 1024)
     stash_kb = sum(blocks_kb(m.size) for m in stash_items if m.isreg())
-    sizes = {r: sum(blocks_kb(files[p].size) for p in files if p.startswith(r + "/") and files[p].isreg()) for r in roots}
+    sizes = {r: sum(blocks_kb(files[p].size) for p in files if p.startswith(r + "/") and files[p].isreg()) for r in dir_roots}
+    sizes.update({r: blocks_kb(files[r].size) for r in file_roots})
 
     # For the undo: what this install adds on / and what it replaces there. An earlier --stash
     # install's undo (--previous-undo) is merged in, so the one undo script always goes back to the
@@ -346,7 +371,8 @@ def cmd_plan(a):
 
     q = sh_quote
     with open(os.path.join(a.out, "links.sh"), "w") as fh:
-        fh.write("#!/bin/sh\n# VOT2G live install, EXPERIMENTAL --stash: a symlink on / for each stashed folder.\n")
+        fh.write("#!/bin/sh\n# VOT2G live install, EXPERIMENTAL --stash: a symlink on / for each stashed folder (link)\n"
+                 "# and each stashed file (flink).\n")
         fh.write("R=%s\nS=%s\n" % (q(a.root), q(a.root + a.stash_dir)))
         fh.write('link() {\n'
                  '    if [ -L "$R/$1" ]; then\n'
@@ -356,22 +382,36 @@ def cmd_plan(a):
                  '    [ -e "$R/$1" ] && { echo "STOPPED: /$1 already exists"; return 1; }\n'
                  '    [ -d "$S/$1" ] || { echo "STOPPED: $S/$1 is missing"; return 1; }\n'
                  '    ln -s "$S/$1" "$R/$1"\n'
+                 '}\n'
+                 'flink() {\n'
+                 '    if [ -L "$R/$1" ]; then\n'
+                 '        [ "$(readlink "$R/$1")" = "$S/$1" ] && return 0\n'
+                 '        echo "STOPPED: /$1 is a symlink to somewhere else"; return 1\n'
+                 '    fi\n'
+                 '    [ -e "$R/$1" ] && { echo "STOPPED: /$1 already exists"; return 1; }\n'
+                 '    [ -f "$S/$1" ] || { echo "STOPPED: $S/$1 is missing"; return 1; }\n'
+                 '    ln -s "$S/$1" "$R/$1"\n'
                  '}\n')
-        for r in roots:
+        for r in dir_roots:
             fh.write("link %s || exit 1\n" % q(r))
-        fh.write('echo "linked %d stashed folders"\n' % len(roots))
+        for r in file_roots:
+            fh.write("flink %s || exit 1\n" % q(r))
+        fh.write('echo "linked %d stashed folders and %d stashed files"\n' % (len(dir_roots), len(file_roots)))
 
     with open(os.path.join(a.out, "plan.txt"), "w") as fh:
         fh.write("stash folder: %s\n" % a.stash_dir)
-        for r in roots:
+        for r in dir_roots:
             fh.write("stash %6d KB  /%s\n" % (sizes[r], r))
+        for r in file_roots:
+            fh.write("stash %6d KB  /%s  (a file)\n" % (sizes[r], r))
         fh.write("stays on /: %d files, %d KB with the symlinks\n" % (len(root_files), root_kb))
         for p in root_files:
             fh.write("keep  %s%s\n" % (p, "  (replaces the phone's)" if p in replaced_files else ""))
         for p in unknown:
             fh.write("unknown status (treated as existing): %s\n" % p)
 
-    for k, v in (("ROOTS", len(roots)), ("ROOT_KB", root_kb), ("STASH_KB", stash_kb),
+    for k, v in (("ROOTS", len(roots)), ("DIR_ROOTS", len(dir_roots)), ("FILE_ROOTS", len(file_roots)),
+                 ("ROOT_KB", root_kb), ("STASH_KB", stash_kb),
                  ("ROOT_TAR_KB", os.path.getsize(os.path.join(a.out, "root.tar")) // 1024),
                  ("STASH_TAR_KB", os.path.getsize(os.path.join(a.out, "stash.tar")) // 1024),
                  ("BACKUP_KB", sum(blocks_kb(files[p].size) for p in files if files[p].isreg() and status.get(p) == "f")),

@@ -39,14 +39,16 @@
 # --stash (EXPERIMENTAL, off by default, never tried on a device): for a system partition too full
 # for the payload when restoring is not wanted. Like Cydia's old stash, the payload's bulky NEW
 # folders (each folder the phone does not have whose parent it has: VoiceServices.framework, the
-# .axbundles, VoiceOverTouch.app's Sounds, ...) are unpacked into /var/stash/vot2g on the data
-# partition, under their own path, and a symlink at their place on / points there. Real files on /
-# stay real: the launchd plists, SpringBoard's device plist, every file that replaces one the phone
-# has, files put straight into a folder the phone already has (VoiceOverTouch.app/vot), and new
-# folders under 16 KB. Nothing the phone already has is moved or linked, and --stash itself touches
-# nothing under /var/mobile (step 6 does, for a payload built with a first-boot option). Step 2 asks the phone what it has of each payload path (scripts/vot2g/stash_plan.py
-# makes the plan on this computer and splits the tar in two), then needs room on / for only what
-# stays there plus 20 MiB, and on /var for the stash, the larger upload and the backup plus 100 MiB.
+# .axbundles, VoiceOverTouch.app's Sounds, ...) and NEW files put straight into a folder the phone
+# already has (VoiceOverTouch.app/vot) are unpacked into /var/stash/vot2g on the data partition,
+# under their own path, and a symlink at their place on / points there (a folder link or a file
+# link). Real files on / stay real: the launchd plists, SpringBoard's device plist, every file that
+# replaces one the phone has, and new folders and files under 16 KB. Nothing the phone already has
+# is moved or linked, and --stash itself touches nothing under /var/mobile (step 6 does, for a
+# payload built with a first-boot option). Step 2 asks the phone what it has of each payload path
+# (scripts/vot2g/stash_plan.py makes the plan on this computer and splits the tar in two), then
+# needs room on / for only what stays there plus 256 KB (not the usual 20 MiB: --stash is for a
+# full system partition), and on /var for the stash, the larger upload and the backup plus 100 MiB.
 # Backup and respring are as above. It keeps an undo script on the phone, /var/root/vot2g-undo.sh
 # (copies in backups/phone/), that works over SSH alone, without SpringBoard: it unloads the launchd
 # jobs VOT2G added, removes VOT2G's symlinks, the files and folders it added on /, puts back the files
@@ -146,9 +148,9 @@ if (( STASH )); then
         while IFS='=' read -r k v; do printf -v "S_$k" '%s' "$v"; done < "$SPLIT/plan.env"
         [[ $VOT2G_DRY_RUN == 1 || $S_UNKNOWN == 0 ]] || die "the phone did not answer about $S_UNKNOWN payload paths; nothing was changed"
         S_UPLOAD_KB=$(( S_ROOT_TAR_KB > S_STASH_TAR_KB ? S_ROOT_TAR_KB : S_STASH_TAR_KB ))
-        NEED_KB=$(( S_ROOT_KB + 20480 ))                          # what stays on /, plus the usual 20 MiB
+        NEED_KB=$(( S_ROOT_KB + 256 ))                            # what stays on /, plus 256 KB (not 20 MiB)
         NEED_VAR_KB=$(( S_STASH_KB + S_UPLOAD_KB + S_BACKUP_KB + 102400 ))   # the stash, the larger upload, the backup, 100 MiB kept free
-        info "EXPERIMENTAL --stash: $S_ROOTS new folders, $S_STASH_KB KB, go to $STASH_DIR on the data partition, each linked from its place on /; $S_ROOT_FILES files, $S_ROOT_KB KB with the links, stay on /:"
+        info "EXPERIMENTAL --stash: $S_DIR_ROOTS new folders and $S_FILE_ROOTS new files, $S_STASH_KB KB, go to $STASH_DIR on the data partition, each linked from its place on / (a folder link or a file link); $S_ROOT_FILES files, $S_ROOT_KB KB with the links, stay on /:"
         sed -n 's/^stash \{1,\}\([0-9]*\) KB  /      \1 KB  /p' "$SPLIT/plan.txt"
         info "(the whole plan: $SPLIT/plan.txt)"
     else
@@ -156,7 +158,7 @@ if (( STASH )); then
     fi
     if [[ $VOT2G_DRY_RUN != 1 ]]; then
         FREE_KB="$(df_free /)"; FREE_VAR_KB="$(df_free /private/var)"
-        [[ ${FREE_KB:-0} -gt $NEED_KB ]] || die "only ${FREE_KB:-?} KB free on /, need $NEED_KB KB even with --stash ($S_ROOT_KB KB stays on /, plus 20 MiB). Nothing was changed."
+        [[ ${FREE_KB:-0} -gt $NEED_KB ]] || die "only ${FREE_KB:-?} KB free on /, need $NEED_KB KB even with --stash ($S_ROOT_KB KB stays on /, plus 256 KB). Nothing was changed."
         [[ ${FREE_VAR_KB:-0} -gt $NEED_VAR_KB ]] || die "only ${FREE_VAR_KB:-?} KB free on /var, --stash needs $NEED_VAR_KB KB there (the stash $S_STASH_KB KB, the upload $S_UPLOAD_KB KB, the backup $S_BACKUP_KB KB, and 100 MiB kept free). Nothing was changed."
         ok "$FREE_KB KB free on /, need $NEED_KB KB; $FREE_VAR_KB KB free on /var, need $NEED_VAR_KB KB"
     else
@@ -231,7 +233,7 @@ else
     info "Reboot or respring the phone (killall SpringBoard over SSH) to show Settings > General > Accessibility."
 fi
 if (( STASH )); then
-    echo "EXPERIMENTAL --stash: ${S_ROOTS:-the} new folders are in $STASH_DIR on the data partition, linked from their places on /. To undo over SSH (no SpringBoard needed): sh $UNDO"
+    echo "EXPERIMENTAL --stash: ${S_DIR_ROOTS:-the} new folders and ${S_FILE_ROOTS:-the} new files are in $STASH_DIR on the data partition, linked from their places on /. To undo over SSH (no SpringBoard needed): sh $UNDO"
 fi
 echo
 echo "LIVE INSTALL DONE. Turn VoiceOver on in Settings > General > Accessibility, or set Triple-click Home to VoiceOver."

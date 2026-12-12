@@ -2,6 +2,10 @@
 
 This changelog summarizes what happened and what changed across the public VOT2G branches.
 
+## 2026-12-12
+
+Changed the experimental `--stash` option of `scripts/vot2g/live_install.sh` on `421` so that it fits a nearly full system partition. With `--stash`, the room needed on `/` is what stays there plus 256 KB instead of plus 20 MiB (the 100 MiB kept free on `/var` is unchanged, and without `--stash` the margin on `/` is still 20 MiB). It now also stashes the payload's new files that go straight into a folder the phone already has, in practice `vot` and `VOTEmojiCharacters.plist` in VoiceOverTouch.app, as file links into `/var/stash/vot2g`, if they are 16 KB or more and are not a launchd plist or the device plist; a file that replaces one the phone has is never stashed. The undo script removes the file links and their stashed copies too, and a later `--stash` install merges them into the same undo. For the second generation iPod touch on 4.2.1 about 436 KB now stays on `/` (most of it the 98 symlinks), so `/` needs about 692 KB instead of about 21,600 KB. `scripts/vot2g/test_live_install_stash.sh` tests it without a device (109 checks). Not yet tested on a device.
+
 ## 2026-12-11
 
 Added an experimental, off-by-default `--stash` option to `scripts/vot2g/live_install.sh` on `421`, for a jailbroken phone whose system partition is too full for a live install and that should not be restored: it puts the payload's new folders (VoiceServices.framework, the accessibility bundles and the like) in `/var/stash/vot2g` on the data partition with a symlink at each one's place on `/`, keeps the launchd plists, the device plist and every replaced file as real files on `/`, checks the room on `/` for what stays there plus 20 MiB and on `/var` for the stash plus 100 MiB, and keeps `/var/root/vot2g-undo.sh` on the phone, which undoes the install over SSH alone; `scripts/vot2g/stash_plan.py` plans it, `scripts/vot2g/test_live_install_stash.sh` tests it without a device, and `docs/armv6-421.md` explains it and what only a device can confirm. Without `--stash` nothing changes. Not yet tested on a device.
