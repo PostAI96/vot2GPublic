@@ -1,0 +1,40 @@
+--- !tapi-tbd
+tbd-version:     4
+targets:         [ armv6-ios ]
+install-name:    '/usr/lib/libSystem.B.dylib'
+current-version: 1.0.0
+compatibility-version: 1.0.0
+exports:
+  - targets: [ armv6-ios ]
+    symbols:
+      - '__exit'
+      - '_chown'
+      - '_close'
+      - '_execv'
+      - '_exit'
+      - '_fork'
+      - '_geteuid'
+      - '_kill'
+      - '_launch_data_alloc'
+      - '_launch_data_dict_insert'
+      - '_launch_data_dict_lookup'
+      - '_launch_data_free'
+      - '_launch_data_get_integer'
+      - '_launch_data_get_type'
+      - '_launch_data_new_string'
+      - '_launch_msg'
+      - '_mkdir'
+      - '_notify_post'
+      - '_open'
+      - '_rename'
+      - '_setenv'
+      - '_setgid'
+      - '_setuid'
+      - '_sleep'
+      - '_stat'
+      - '_strcmp'
+      - '_unlink'
+      - '_waitpid'
+      - '_write'
+      - 'dyld_stub_binder'
+...
