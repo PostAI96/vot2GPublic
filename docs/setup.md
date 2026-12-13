@@ -170,6 +170,10 @@ iPod touch on 4.2.1 when run by hand.
    not a terminal. It then copies the payload and `vot2g.target` (device and version) to Legacy iOS Kit's
    `build/ipsw/` and runs `scripts/vot2g/run_restore.sh --lik <dir> --old-menu --jailbreak`; the user
    chooses Restore/Downgrade and the version in Legacy iOS Kit's menus.
+   If Legacy iOS Kit asks for the target IPSW, that is always Apple's stock IPSW (for example
+   `iPhone1,2_4.2.1_8C148_Restore.ipsw`), never a `..._Custom...` one: Legacy iOS Kit finds the VOT2G custom
+   IPSW by its name. The VOT2G hooks stop a restore given a custom IPSW as the target, and one started
+   without `--vot2g` while a VOT2G payload for the device waits, before anything is built or erased.
 
    After a restore, when Triple-click Home or VoiceOver on at the first boot was answered yes (and the
    branch has them), setup checks them once more. The device's own first-boot job already applies them
