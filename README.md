@@ -237,7 +237,7 @@ This is the cleanest way. Legacy iOS Kit builds its usual jailbroken custom IPSW
 
 1. Put the iPhone in DFU or recovery mode as Legacy iOS Kit asks, and connect it.
 2. Run `scripts/vot2g/run_restore.sh`. It checks that the VOT2G hooks are still in place, and puts them back if Legacy iOS Kit has updated itself. Then it starts Legacy iOS Kit's `restore.sh --vot2g`.
-3. In Legacy iOS Kit, choose Restore/Downgrade, then iOS 3.1.3, and answer Y to the jailbreak option.
+3. In Legacy iOS Kit, choose Restore/Downgrade, then iOS 3.1.3, and answer Y to the jailbreak option. The target IPSW is always Apple's stock IPSW (for example `iPhone1,1_3.1.3_7E18_Restore.ipsw`), never a `..._Custom...` one: Legacy iOS Kit finds the VOT2G custom IPSW by its name. VOT2G stops a restore that is given a custom IPSW as the target, or that was started without `--vot2g` while a VOT2G payload for the device is waiting, before anything is built or erased.
 4. Legacy iOS Kit builds a custom IPSW named `...CustomJ...-VOT2G-<hash>.ipsw` and restores it. The hash comes from the payload, so a rebuilt payload always gets a fresh IPSW.
 
 **The system partition keeps Legacy iOS Kit's normal size.** Legacy iOS Kit sizes it the way it always does: 420 MiB, plus each jailbreak tar rounded up to whole MiB, plus its usual expansion (500 MiB today). The VOT2G tar simply counts as one more tar. That leaves the room Legacy iOS Kit keeps for Cydia, Melder, OpenSSH and hacktivation. With every language the partition comes to about 1,000 MiB, and about 507 MiB of it stays free, measured with `scripts/vot2g/measure_partition.sh`.
