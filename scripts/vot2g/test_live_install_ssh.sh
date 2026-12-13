@@ -10,8 +10,8 @@
 # Checks: nothing answering on the port starts iproxy (with "<port> 22 -s 127.0.0.1"), waits for the
 # banner and stops it again when the script ends (also when the script is stopped with TERM); an SSH
 # server already answering there (the user's own iproxy, or setup.sh's) is used and left running;
-# Legacy iOS Kit's iproxy is found where setup.sh lays it out (worktrees/<branch> next to
-# Legacy-iOS-Kit); a phone that never answers, an iproxy that stops at once, and no iproxy at all each
+# Legacy iOS Kit's iproxy is found where setup.sh lays it out (Legacy-iOS-Kit next to worktrees/, the
+# branch in worktrees/421 or, in the private repository, worktrees/publish/421); a phone that never answers, an iproxy that stops at once, and no iproxy at all each
 # stop with their own message; --host elsewhere, VOT2G_NO_IPROXY=1 and --dry-run start nothing; a
 # failed SSH login (ssh 255, sshpass 5) is reported as an SSH failure, never as the wrong device; the
 # wrong model quotes what uname -a said; ssh is given StrictHostKeyChecking=no,
@@ -193,24 +193,34 @@ rc_is "TERM while waiting: exits 143" 143
 PID="$(started_pid)"
 check "TERM while waiting: the iproxy it started is stopped" gone "$PID"
 
-# ---- 8. which iproxy: Legacy iOS Kit's next to the worktrees, as setup.sh lays them out -------------
-case "$(uname -s)" in
-    Darwin) LB="$T/setup/Legacy-iOS-Kit/bin/macos" ;;
-    *) a="$(uname -m)"; [[ $a == aarch64 ]] && a=arm64; LB="$T/setup/Legacy-iOS-Kit/bin/linux/$a" ;;
-esac
-mkdir -p "$LB" && cp "$T/fake_iproxy" "$LB/iproxy"
-P="$(free_port)"; : > "$T/started.servers"
-# (not VOT2G_TEST_NO_HARDWARE: the lookup itself is tested; only the stand-in can be found first)
-: > "$STUB_LOG"
-PATH="$T/bin:$PATH" FAKE_LOG="$T/started.servers" VOT2G_LIK_DIR="$T/empty" \
-    bash "$LIVE" --check-space --tar "$T/payload.tar" --device iPhone1,2 --os 4.2.1 --port "$P" > "$T/out" 2>&1; RC=$?
-rc_is "Legacy iOS Kit's iproxy (../../Legacy-iOS-Kit): passes" 0
-has "Legacy iOS Kit's iproxy (../../Legacy-iOS-Kit): that one is started" "started $LB/iproxy $P 22"
-PID="$(started_pid)"; check "Legacy iOS Kit's iproxy: stopped again" gone "$PID"
-rm -f "${LB:?}/iproxy"
-# no iproxy anywhere (only checked where none is on the system PATH, so no real one can start)
+# ---- 8. which iproxy: Legacy iOS Kit's next to worktrees/, as setup.sh lays them out ---------------
+# (not VOT2G_TEST_NO_HARDWARE: the lookup itself is tested, so only with a PATH of the system folders,
+# and only where no iproxy is in them: a broken lookup then fails here instead of starting a real one)
 SYSPATH="$T/bin:/usr/bin:/bin"
-if PATH="$SYSPATH" command -v iproxy > /dev/null 2>&1; then
+NO_SYS_IPROXY=1; PATH="$SYSPATH" command -v iproxy > /dev/null 2>&1 && NO_SYS_IPROXY=0
+lik_bin() { # <Legacy iOS Kit dir>
+    case "$(uname -s)" in
+        Darwin) echo "$1/bin/macos" ;;
+        *) local a; a="$(uname -m)"; [[ $a == aarch64 ]] && a=arm64; echo "$1/bin/linux/$a" ;;
+    esac
+}
+W2="$T/setup2/worktrees/publish/421"   # the private repository's branch names: worktrees/publish/<n>
+mkdir -p "$W2/scripts/vot2g" && cp "$W/scripts/vot2g/"* "$W2/scripts/vot2g/"
+(( NO_SYS_IPROXY )) || pass "Legacy iOS Kit's iproxy lookup: skipped (an iproxy is in /usr/bin or /bin)"
+for layout in "$T/setup:$LIVE" "$T/setup2:$W2/scripts/vot2g/live_install.sh"; do
+    (( NO_SYS_IPROXY )) || break
+    CLONE="${layout%%:*}"; SCRIPT="${layout#*:}"; LB="$(lik_bin "$CLONE/Legacy-iOS-Kit")"; WHERE="${SCRIPT#"$CLONE/"}"
+    mkdir -p "$LB" && cp "$T/fake_iproxy" "$LB/iproxy"
+    P="$(free_port)"; : > "$T/started.servers"; : > "$STUB_LOG"
+    PATH="$SYSPATH" FAKE_LOG="$T/started.servers" VOT2G_LIK_DIR="$T/empty" \
+        bash "$SCRIPT" --check-space --tar "$T/payload.tar" --device iPhone1,2 --os 4.2.1 --port "$P" > "$T/out" 2>&1; RC=$?
+    rc_is "Legacy iOS Kit's iproxy next to worktrees/ ($WHERE): passes" 0
+    has "Legacy iOS Kit's iproxy next to worktrees/ ($WHERE): that one is started" "started $LB/iproxy $P 22"
+    PID="$(started_pid)"; check "Legacy iOS Kit's iproxy ($WHERE): stopped again" gone "$PID"
+    rm -f "${LB:?}/iproxy"
+done
+# no iproxy anywhere (only checked where none is on the system PATH, so no real one can start)
+if (( ! NO_SYS_IPROXY )); then
     pass "no iproxy anywhere: skipped (an iproxy is in /usr/bin or /bin)"
 else
     PATH="$SYSPATH" VOT2G_LIK_DIR="$T/empty" bash "$LIVE" --check-space --tar "$T/payload.tar" --device iPhone1,2 --os 4.2.1 --port "$(free_port)" > "$T/out" 2>&1; RC=$?

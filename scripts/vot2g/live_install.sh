@@ -17,8 +17,8 @@
 # Before: the phone connected by USB, booted and unlocked. iproxy (libimobiledevice) is started for
 # you: with the default --host (root@localhost; root@127.0.0.1 too), when nothing answers SSH on
 # --port, the script starts "iproxy <port> 22" itself (Legacy iOS Kit's, from its bin folder: the one
-# in VOT2G_LIK_DIR, ./Legacy-iOS-Kit here, or ../../Legacy-iOS-Kit as setup.sh lays out
-# worktrees/<branch>; else iproxy on the PATH; VOT2G_IPROXY names another), waits up to 10 seconds
+# in VOT2G_LIK_DIR, ./Legacy-iOS-Kit here, or the Legacy-iOS-Kit next to worktrees/ in a setup.sh
+# clone (worktrees/<branch>); else iproxy on the PATH; VOT2G_IPROXY names another), waits up to 10 seconds
 # (VOT2G_IPROXY_WAIT) for the phone's SSH to answer, and stops that iproxy when it ends. An iproxy
 # already running on the port (your own, or setup.sh's) is used and left running, so starting
 # "iproxy 2222 22" in another terminal by hand still works. VOT2G_NO_IPROXY=1: never start one. SSH
@@ -135,7 +135,7 @@ find_iproxy() {
     if [[ -n ${VOT2G_IPROXY:-} ]]; then echo "$VOT2G_IPROXY"; return 0; fi
     [[ ${VOT2G_TEST_NO_HARDWARE:-0} != 1 ]] || die "test run without VOT2G_IPROXY: refusing to start iproxy"
     detect_platform
-    for d in ${VOT2G_LIK_DIR:+"$VOT2G_LIK_DIR"} "$VOT2G_REPO/Legacy-iOS-Kit" "$VOT2G_REPO/../../Legacy-iOS-Kit"; do
+    for d in ${VOT2G_LIK_DIR:+"$VOT2G_LIK_DIR"} "$VOT2G_REPO/Legacy-iOS-Kit" "${VOT2G_REPO%/worktrees/*}/Legacy-iOS-Kit"; do
         b="$(lik_bin_dir "$d")"
         [[ -x $b/iproxy ]] && { (cd "$b" && echo "$PWD/iproxy"); return 0; }
     done
