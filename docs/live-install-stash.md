@@ -102,7 +102,8 @@ way back.
 
 ## Trying it
 
-With `iproxy 2222 22` running and the payload built (`setup.sh` on `main` does all of this for you):
+With the payload built and the phone connected by USB (the script starts `iproxy 2222 22` itself when
+nothing answers on port 2222; `setup.sh` on `main` does all of this for you):
 
 ```
 VOT2G_SSH_WRAP="<Legacy iOS Kit>/bin/macos/sshpass -e" SSHPASS=alpine \
