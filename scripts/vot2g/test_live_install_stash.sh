@@ -85,6 +85,8 @@ printf '#!/bin/sh\necho "killall $*" >> "$STUB_LOG"\nexit 0\n' > "$T/bin/killall
 printf '#!/bin/sh\nexit 0\n' > "$T/bin/chown"   # (the stub ssh drops "chown root:wheel"; this one only answers command -v)
 chmod +x "$T/bin/"*
 export PATH="$T/bin:$PATH" STUB_LOG FAKE FREE_ROOT FREE_VAR NO_COLOR=1
+# never look for or start iproxy here (scripts/vot2g/test_live_install_ssh.sh tests that)
+export VOT2G_NO_IPROXY=1 VOT2G_TEST_NO_HARDWARE=1
 
 # ---- a synthetic payload and phone -----------------------------------------------------------------
 # Payload folders (all root:wheel, folders 0755, files 0644, executables 0755):
