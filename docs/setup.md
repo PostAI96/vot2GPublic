@@ -185,9 +185,14 @@ iPod touch on 4.2.1 when run by hand.
    KexAlgorithms=+diffie-hellman-group14-sha1,diffie-hellman-group1-sha1 -o StrictHostKeyChecking=no -o
    UserKnownHostsFile=/dev/null -o LogLevel=ERROR -o ConnectTimeout=15` (the host key changes with every
    restore, so it is not checked or kept). Without `--force` the job never changes a setting that is
-   already set, so running it after the boot job is safe; its report is printed. Exit 0 is done; 1 (a
-   failure), 2 (a bad option), a missing program, a failed login, or a device that never answers never
-   stops setup: it says what happened and prints the exact iproxy and ssh commands to run by hand later.
+   already set, so running it after the boot job is safe; its report is printed. The remote command is
+   followed by `; echo VOT2G_FB_RC=$?`, so the job's own exit status comes back as a line of its own and
+   is never confused with `sshpass`'s (1 to 6 for its own reasons, 5 when the password is refused) or
+   ssh's (255); without that line, setup reports the login failure as such (the refused password plainly,
+   with `VOT2G_SSH_PASSWORD`). Exit 0 is done; 1 (a failure), 2 (a bad option), a missing program, a
+   failed login, or a device that never answers never stops setup: it says what happened and prints the
+   exact iproxy and ssh commands to run by hand later. The iproxy setup starts for its SSH checks is
+   stopped and waited for, so it never stays behind and bash prints no "Terminated" notice for it.
    An install on top (and so the jailbreak route, which ends with one) does not get this step, because
    `live_install.sh` runs the job itself.
 
@@ -398,6 +403,12 @@ Each is made from a branch of the private repository by `scripts/vot2g/make_publ
 
 ## What is tested
 
+- The first-boot check's status, and iproxy (2026-12-12; 166 cases, 159 before): the job's own exit
+  status from its `VOT2G_FB_RC=` line (0, 1, 2, 127 and another), never shown in the report; without that
+  line, `sshpass` and ssh exit statuses 0, 1, 3, 4, 5 (the refused password, said plainly), 6 and 255 are
+  reported as login problems, never as the job's; and `ssh_reachable` with a stand-in iproxy, started and
+  stopped three times: it answers, is gone after each stop, and bash prints no "Terminated" notice. 13 of
+  the cases fail with the previous `setup/lib.sh`.
 - Verified builds (in `setup/test_setup.sh`, on a stub branch `421v` whose bootstrap has `--quick` and
   `--reuse-build` and writes translated binaries, and on `313`; changes reach the clone through the
   origin and setup's git pull): the first full pass writes a record (valid JSON, the commit, device,

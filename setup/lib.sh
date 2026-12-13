@@ -301,7 +301,21 @@ ssh_reachable() { # <port>
     exec 3<&- 3>&-
     [[ $banner == SSH-* ]]
 }
-stop_iproxy() { [[ -n $SETUP_IPROXY_PID ]] && kill "$SETUP_IPROXY_PID" 2>/dev/null; SETUP_IPROXY_PID=""; return 0; }
+# stop_iproxy: stops the iproxy ssh_reachable started, and waits for it, so that it is gone and bash
+# reaps it here, with its notice ("<pid> Terminated: 15 ...") discarded, not printed at a later command.
+# One that ignores TERM for 3 seconds is killed.
+stop_iproxy() {
+    local pid="$SETUP_IPROXY_PID" i
+    SETUP_IPROXY_PID=""
+    [[ -n $pid ]] || return 0
+    {
+        kill "$pid"
+        for ((i = 0; i < 30; i++)); do kill -0 "$pid" || break; sleep 0.1; done
+        kill -9 "$pid"
+        wait "$pid"
+    } 2>/dev/null
+    return 0
+}
 
 # ---------------------------------------------------------------- the verified builds (step 7)
 # When a branch's bootstrap has passed with every check, setup keeps a record of it in that branch's
@@ -454,8 +468,11 @@ describe_custom_ipsw() {
 # The phone's own first-boot job (VOT2G's launch daemon, built in when --triple-click or --voiceover-on
 # is yes) applies them at its first start. After a restore, setup checks that once more over SSH with
 # "vot2g-firstboot --now": it sets only what is not set yet (never --force), prints what it did, and
-# exits 0 when done, 1 on a failure, 2 for a bad argument. A restore gives the device a new SSH host
-# key, so the key is neither checked nor kept.
+# exits 0 when done, 1 on a failure, 2 for a bad argument (127: the shell found no such file). A restore
+# gives the device a new SSH host key, so the key is neither checked nor kept.
+# The job's status comes back as a last line "VOT2G_FB_RC=<status>" that the device's shell prints after
+# it, because the status of the login itself would not tell them apart: sshpass exits 1 to 6 for its own
+# reasons (5: the password was refused) and ssh 255.
 SETUP_FIRSTBOOT=/System/Library/VOT2G/vot2g-firstboot
 SETUP_SSH_OPTS=(-o HostKeyAlgorithms=+ssh-rsa -o PubkeyAcceptedAlgorithms=+ssh-rsa
     -o KexAlgorithms=+diffie-hellman-group14-sha1,diffie-hellman-group1-sha1
@@ -467,7 +484,7 @@ SETUP_SSH_OPTS=(-o HostKeyAlgorithms=+ssh-rsa -o PubkeyAcceptedAlgorithms=+ssh-r
 # not answer, or the job is missing or fails, it prints the command to run by hand.
 firstboot_after_restore() {
     local dev="$1" port="$2"; shift 2
-    local name cmd manual bin sp i reached=0 out rc what="" a
+    local name cmd manual bin sp i reached=0 out rc jobrc what="" a
     name="$(dev_name "$dev")"; cmd="$SETUP_FIRSTBOOT --now $*"; bin="$(lik_bin_dir "$SETUP_LIK_DIR")"
     manual="ssh -p $port ${SETUP_SSH_OPTS[*]} root@127.0.0.1 $cmd"
     for a in "$@"; do
@@ -501,22 +518,33 @@ firstboot_after_restore() {
     fi
     ssh_password
     say "The $name answers over SSH. Running the first-boot job on it."
-    out="$(SSHPASS="$VOT2G_SSH_PASSWORD" "$sp" -e ssh "${SETUP_SSH_OPTS[@]}" -p "$port" root@127.0.0.1 "$cmd" 2>&1)"; rc=$?
+    out="$(SSHPASS="$VOT2G_SSH_PASSWORD" "$sp" -e ssh "${SETUP_SSH_OPTS[@]}" -p "$port" root@127.0.0.1 "$cmd; echo VOT2G_FB_RC=\$?" 2>&1)"; rc=$?
     stop_iproxy
+    jobrc="$(sed -n 's/^VOT2G_FB_RC=\([0-9][0-9]*\)[[:space:]]*$/\1/p' <<< "$out" | tail -1)"
+    out="$(grep -v '^VOT2G_FB_RC=' <<< "$out")"
     [[ -n $out ]] && printf '%s\n' "$out" | sed 's/^/    /'
+    if [[ -n $jobrc ]]; then
+        case "$jobrc" in
+            0) say "The first-boot settings are applied; what the job did is printed above." ;;
+            1) say "The first-boot job reported a failure (exit status 1); the $name's own job tries again at its next start." ;;
+            2) say "The first-boot job did not accept its options (exit status 2)." ;;
+            126|127) say "The $name has no $SETUP_FIRSTBOOT, so VOT2G's first-boot job is not on it; check that the restore added VOT2G." ;;
+            *) say "The first-boot job ended with exit status $jobrc." ;;
+        esac
+        [[ $jobrc == 0 ]] || firstboot_by_hand "$bin" "$port" "$manual"
+        return 0
+    fi
+    # No status line: the job did not run, or did not finish, and rc is sshpass's or ssh's.
     case "$rc" in
-        0) say "The first-boot settings are applied; what the job did is printed above." ;;
-        1) say "The first-boot job reported a failure (exit status 1); the $name's own job tries again at its next start."
-           firstboot_by_hand "$bin" "$port" "$manual" ;;
-        2) say "The first-boot job did not accept its options (exit status 2)."
-           firstboot_by_hand "$bin" "$port" "$manual" ;;
-        126|127) say "The $name has no $SETUP_FIRSTBOOT, so VOT2G's first-boot job is not on it; check that the restore added VOT2G."
-           firstboot_by_hand "$bin" "$port" "$manual" ;;
-        255) say "Setup could not log in to the $name over SSH (exit status 255); its root password may not be alpine."
-           firstboot_by_hand "$bin" "$port" "$manual" ;;
-        *) say "The first-boot job ended with exit status $rc."
-           firstboot_by_hand "$bin" "$port" "$manual" ;;
+        5) say "The $name refused the root password, so setup could not log in to run the first-boot job (sshpass exit status 5). The password is alpine unless it was changed on the $name; run setup with VOT2G_SSH_PASSWORD=<the password>, or type it when asked." ;;
+        255) say "ssh could not connect to the $name or log in (exit status 255); its message, if any, is above." ;;
+        6) say "ssh did not accept the $name's SSH host key, so setup could not log in (sshpass exit status 6)." ;;
+        4) say "ssh answered in a way sshpass did not recognise, so setup could not log in to the $name (sshpass exit status 4)." ;;
+        3) say "sshpass, which types the password for ssh, failed while logging in to the $name (sshpass exit status 3)." ;;
+        1|2) say "sshpass, which types the password for ssh, did not accept how setup called it (sshpass exit status $rc), so it did not log in to the $name." ;;
+        *) say "The SSH session with the $name ended (exit status $rc) before the first-boot job reported how it went." ;;
     esac
+    firstboot_by_hand "$bin" "$port" "$manual"
     return 0
 }
 # ssh_password: the device's root password for SSH, into VOT2G_SSH_PASSWORD: that variable if set, else

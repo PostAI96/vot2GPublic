@@ -12,7 +12,8 @@
 # TEST_STASH_ROOM_RC with --stash: 0 room, 3 no room, 1 failed), 313fb and 421fb
 # 313 and 421 with the first-boot options --triple-click and --voiceover-on). Legacy iOS Kit is a stub too, with
 # an sshpass stub that records how it was called and answers with TEST_FB_OUT and exit status TEST_FB_RC
-# (it never runs ssh). Device detection always comes from
+# (it never runs ssh); with TEST_FB_JOB_RC it answers as the device's shell does after running the
+# first-boot job, with the status line "VOT2G_FB_RC=<TEST_FB_JOB_RC>". Device detection always comes from
 # setup/fixtures (VOT2G_FAKE_DEVICE) and the SSH check from VOT2G_FAKE_SSH; VOT2G_TEST_NO_HARDWARE=1
 # makes setup refuse to touch real tools if either is ever missing. Nothing outside the temporary
 # folder is changed.
@@ -153,6 +154,7 @@ make_origin() {
 #!/usr/bin/env bash
 echo "SSHPASS PASS=${SSHPASS:+set} $*" >> "$TEST_CALLS"
 [[ -n ${TEST_FB_OUT:-} ]] && printf '%s\n' "$TEST_FB_OUT"
+[[ -n ${TEST_FB_JOB_RC:-} ]] && echo "VOT2G_FB_RC=$TEST_FB_JOB_RC"
 exit "${TEST_FB_RC:-0}"
 EOF
         chmod +x "$T/lik/bin/$b/sshpass"
@@ -1027,25 +1029,69 @@ lib_run() {
     RC=$?
 }
 FBCALL="SSHPASS PASS=set -e ssh $SSHOPTS -p 2222 root@127.0.0.1 /System/Library/VOT2G/vot2g-firstboot --now"
+FBMARK='; echo VOT2G_FB_RC=$?'
 MANUAL="ssh -p 2222 $SSHOPTS root@127.0.0.1 /System/Library/VOT2G/vot2g-firstboot --now"
 
 begin "first-boot check: the device answers, the job runs and its report is printed"
-TEST_FB_OUT="VOT2G first-boot job, run by hand: done." lib_run normal-iPhone1,1-3.1.3 yes 'firstboot_after_restore iPhone1,1 2222 --triple-click --voiceover-on'
-rc 0; called "$FBCALL --triple-click --voiceover-on"
+TEST_FB_OUT="VOT2G first-boot job, run by hand: done." TEST_FB_JOB_RC=0 lib_run normal-iPhone1,1-3.1.3 yes 'firstboot_after_restore iPhone1,1 2222 --triple-click --voiceover-on'
+rc 0; called "$FBCALL --triple-click --voiceover-on$FBMARK"
 has "    VOT2G first-boot job, run by hand: done."; has "The first-boot settings are applied; what the job did is printed above."
-hasnt "Still waiting"; hasnt "by hand, with the device"
+hasnt "VOT2G_FB_RC"; hasnt "Still waiting"; hasnt "by hand, with the device"
 end
 
+# The job's own status, from the line the device's shell prints after it (ssh itself exits 0 then).
 for case_rc in "1:The first-boot job reported a failure (exit status 1)" "2:The first-boot job did not accept its options (exit status 2)." \
-               "127:The iPhone 2G has no /System/Library/VOT2G/vot2g-firstboot" "255:Setup could not log in to the iPhone 2G over SSH (exit status 255)" \
-               "5:The first-boot job ended with exit status 5."; do
-    begin "first-boot check: exit status ${case_rc%%:*} is reported and setup goes on"
-    TEST_FB_RC="${case_rc%%:*}" lib_run normal-iPhone1,1-3.1.3 yes 'firstboot_after_restore iPhone1,1 2222 --triple-click; echo "AFTER rc=$?"'
-    rc 0; has "${case_rc#*:}"; has "AFTER rc=0"; called "$FBCALL --triple-click"
+               "127:The iPhone 2G has no /System/Library/VOT2G/vot2g-firstboot" "9:The first-boot job ended with exit status 9."; do
+    begin "first-boot check: the job's own exit status ${case_rc%%:*} is reported and setup goes on"
+    TEST_FB_OUT="a line from the job" TEST_FB_JOB_RC="${case_rc%%:*}" lib_run normal-iPhone1,1-3.1.3 yes 'firstboot_after_restore iPhone1,1 2222 --triple-click; echo "AFTER rc=$?"'
+    rc 0; has "${case_rc#*:}"; has "AFTER rc=0"; called "$FBCALL --triple-click$FBMARK"
+    has "    a line from the job"; hasnt "VOT2G_FB_RC"; hasnt "sshpass exit status"; hasnt "could not log in"
     has "To apply the first-boot settings by hand, with the device started and connected, run $LIKBIN/iproxy 2222 22 in one terminal, then in another: $MANUAL --triple-click"
     has "The root password is alpine unless you changed it."
     end
 done
+
+# No status line: the job never ran, and the exit status is sshpass's (1 to 6) or ssh's (255).
+for case_rc in "5:The iPhone 2G refused the root password, so setup could not log in to run the first-boot job (sshpass exit status 5). The password is alpine unless it was changed on the iPhone 2G; run setup with VOT2G_SSH_PASSWORD=<the password>, or type it when asked." \
+               "6:ssh did not accept the iPhone 2G's SSH host key, so setup could not log in (sshpass exit status 6)." \
+               "255:ssh could not connect to the iPhone 2G or log in (exit status 255)" \
+               "3:sshpass, which types the password for ssh, failed while logging in to the iPhone 2G (sshpass exit status 3)." \
+               "4:ssh answered in a way sshpass did not recognise, so setup could not log in to the iPhone 2G (sshpass exit status 4)." \
+               "1:sshpass, which types the password for ssh, did not accept how setup called it (sshpass exit status 1)" \
+               "0:The SSH session with the iPhone 2G ended (exit status 0) before the first-boot job reported how it went."; do
+    begin "first-boot check: no status line, sshpass or ssh exit status ${case_rc%%:*} is reported as such"
+    TEST_FB_RC="${case_rc%%:*}" lib_run normal-iPhone1,1-3.1.3 yes 'firstboot_after_restore iPhone1,1 2222 --triple-click; echo "AFTER rc=$?"'
+    rc 0; has "${case_rc#*:}"; has "AFTER rc=0"; called "$FBCALL --triple-click$FBMARK"
+    hasnt "The first-boot job ended with exit status"; hasnt "The first-boot job reported a failure"; hasnt "did not accept its options"
+    has "To apply the first-boot settings by hand, with the device started and connected, run $LIKBIN/iproxy 2222 22 in one terminal, then in another: $MANUAL --triple-click"
+    has "The root password is alpine unless you changed it."
+    end
+done
+
+begin "iproxy: started for the SSH check, stopped without bash's \"Terminated\" notice, and gone"
+# A stand-in iproxy (greets like an SSH server on its port) in a Legacy iOS Kit bin folder of its own.
+IPL="$T/likip"
+IPB="$("$BASH_BIN" -c 'source "$1"; lik_bin_dir "$2"' _ "$SRC/setup/lib.sh" "$IPL")"
+mkdir -p "$IPB"
+cat > "$T/fake_iproxy.py" <<'EOF'
+import socket, sys
+s = socket.socket(); s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+s.bind(("127.0.0.1", int(sys.argv[1]))); s.listen(5)
+while True:
+    c, _ = s.accept(); c.sendall(b"SSH-2.0-OpenSSH_stand-in\r\n"); c.close()
+EOF
+printf '#!/bin/sh\nexec python3 -I "%s" "$@"\n' "$T/fake_iproxy.py" > "$IPB/iproxy"; chmod +x "$IPB/iproxy"
+IPPORT="$(python3 -I -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')"
+OUT="$(env -u VOT2G_FAKE_SSH VOT2G_TEST_NO_HARDWARE=0 SETUP_LIK_DIR="$IPL" "$BASH_BIN" -c '
+    source "$1"
+    for i in 1 2 3; do
+        ssh_reachable "$2" && echo "REACHED $i"
+        p="$SETUP_IPROXY_PID"; stop_iproxy
+        sleep 0.3; true; kill -0 "$p" 2>/dev/null && echo "ALIVE $p"
+    done
+    echo END' _ "$SRC/setup/lib.sh" "$IPPORT" 2>&1 < /dev/null)"
+has "REACHED 1"; has "REACHED 3"; has "END"; hasnt "Terminated"; hasnt "ALIVE"
+end
 
 begin "first-boot check: the device never answers over SSH"
 lib_run normal-iPhone1,1-3.1.3 no 'firstboot_after_restore iPhone1,1 2222 --voiceover-on; echo "AFTER rc=$?"'
