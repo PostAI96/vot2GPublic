@@ -2,14 +2,15 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Builds VOT2G's first-boot job (src/firstboot/vot2g_firstboot.c), the small armv6 program that applies
 # --triple-click yes and --voiceover-on yes once at boot (payload.py adds it, with its launchd plist,
-# only when one of them is yes). The same binary serves iPhone OS 3.1.3 and iOS 4.2.1.
+# only when one of them is yes; the 4.2.1 bootstrap always adds it, for the language rotor). The same
+# binary serves iPhone OS 3.1.3 and iOS 4.2.1.
 #
 #   scripts/vot2g/build_firstboot.sh [--out FILE] [--dry-run]     (default build/firstboot/vot2g-firstboot)
 #
 # Same compiler flags and crt1 as scripts/build_local.sh, but it links against sdk/tbd_firstboot:
-# two stubs that list only the libSystem and CoreFoundation functions the job calls (36), so it needs
+# two stubs that list only the libSystem and CoreFoundation names the job imports (54), so it needs
 # no firmware (the 4.2.1 bootstrap has no 2G link stubs), plus VOT2G's own libAccessibility stub
-# (sdk/tbd_vo2g) for the four setters it calls. Every one of the 40 names was checked against the armv6
+# (sdk/tbd_vo2g) for the four setters it calls. Every one of the 58 names was checked against the armv6
 # shared caches of 3.1.3 (iPhone 2G, iPhone 3G, iPod touch 1G; libAccessibility there is VOT2G's, in
 # the payload) and 4.2.1 (iPhone 3G, iPod touch 2G; Apple's libAccessibility is in their cache), with
 # the same compatibility versions. When the 2G link stubs (sdk/tbd) are here, every import is checked

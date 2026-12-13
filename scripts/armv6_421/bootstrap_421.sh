@@ -19,7 +19,8 @@
 #   6. verify          scripts/armv6_421/verify_421.py: the static checks and, unless --quick, the
 #                      differential emulation test; any failure stops here
 #   7. payload         build/ipsw/vot2g.tar from build/armv6_421/rootfs/<device> (owner root, group wheel),
-#                      plus the first-boot job when --triple-click or --voiceover-on is yes
+#                      plus the first-boot job, always (it fills VoiceOver's empty Language Rotor list;
+#                      --triple-click and --voiceover-on add their choices to it)
 #   8. hand-off        the tar and vot2g.target to <Legacy iOS Kit>/build/ipsw/, the device's IPSW next
 #                      to Legacy iOS Kit's restore.sh
 #
@@ -38,8 +39,10 @@
 #   --force-firmware   decrypt and extract again
 #   --triple-click yes|no  Triple-click Home set to toggle VoiceOver from the first boot (default no)
 #   --voiceover-on yes|no  VoiceOver already running at the first boot after the restore or install (default no)
-#                      Either one adds the first-boot job (scripts/vot2g/build_firstboot.sh) to the payload;
-#                      it runs once and only sets what is not set yet. With both no the payload is unchanged.
+#                      Either one is a choice of the first-boot job (scripts/vot2g/build_firstboot.sh), which
+#                      runs once and only sets what is not set yet. The payload always has the job, for the
+#                      language rotor: on the iPhone 3G and iPod touch 2G, 4.2.1 leaves VoiceOver's Language
+#                      Rotor list empty, and the job fills it (every language off) at every boot it is empty.
 #   --skip-deps        do not install anything
 #   --yes              take the default answer to every question
 #   --dry-run          print what would run; change nothing
@@ -184,17 +187,17 @@ step "7/8 Payload tar"
 TAR="$HERE/build/ipsw/vot2g.tar"; TREE="$B421/rootfs/$DEVICE"
 [[ $VOT2G_DRY_RUN == 1 || -d $TREE/System ]] || die "no install tree at $TREE"
 run mkdir -p "$HERE/build/ipsw"
-FB=()   # the first-boot job, only when chosen, so a payload without it is packed exactly as before
-if [[ $TRIPLE_CLICK == yes || $VOICEOVER_ON == yes ]]; then
-    logged build_firstboot bash "$HERE/scripts/vot2g/build_firstboot.sh" \
-        || die "the first-boot job (--triple-click, --voiceover-on) did not build (see above)"
-    FB=("$HERE/build/firstboot/vot2g-firstboot" "$TRIPLE_CLICK" "$VOICEOVER_ON")
-fi
+# The first-boot job, always on 4.2.1: its language-rotor step (on by default) fills VoiceOver's
+# Language Rotor list, which 4.2.1 leaves empty on these devices; --triple-click and --voiceover-on
+# stay choices.
+logged build_firstboot bash "$HERE/scripts/vot2g/build_firstboot.sh" \
+    || die "the first-boot job (language rotor, --triple-click, --voiceover-on) did not build (see above)"
+FB=("$HERE/build/firstboot/vot2g-firstboot" "$TRIPLE_CLICK" "$VOICEOVER_ON")
 # Pack in GNU format with GNU LongLink at >= 100 bytes (xpwn's hfs_untar ignores ustar/pax
 # headers and reads an unterminated 100-byte name field straight into the mode digits).
 if [[ $VOT2G_DRY_RUN == 1 ]]; then
     printf '    [dry-run] pack %s/System -> %s (GNU tar, root:wheel, LongLink at >= 100 bytes)%s\n' "$TREE" "$TAR" \
-        "$([[ ${#FB[@]} -gt 0 ]] && echo ", plus the first-boot job (triple-click $TRIPLE_CLICK, voiceover-on $VOICEOVER_ON)")"
+        ", plus the first-boot job (language rotor, triple-click $TRIPLE_CLICK, voiceover-on $VOICEOVER_ON)"
 else
     py - "$HERE/scripts/vot2g/payload.py" "$TREE" "$TAR" ${FB[@]+"${FB[@]}"} <<'PY' || die "packing $TAR failed"
 import importlib.util, io, os, stat, sys, tarfile
@@ -224,7 +227,8 @@ if len(sys.argv) > 4:   # the first-boot job: VOT2G's own program (built) and it
     if not os.path.isfile(sys.argv[4]):
         raise SystemExit("no first-boot job at %s" % sys.argv[4])
     for rel, src, mode in ((mod.FB_EXE, sys.argv[4], 0o755),
-                           (mod.FB_PLIST, mod.firstboot_plist(sys.argv[5] == "yes", sys.argv[6] == "yes"), 0o644)):
+                           (mod.FB_PLIST, mod.firstboot_plist(sys.argv[5] == "yes", sys.argv[6] == "yes",
+                                                              language_rotor=True), 0o644)):
         files.append((rel, src, mode))
         d = os.path.dirname(rel)
         while d:

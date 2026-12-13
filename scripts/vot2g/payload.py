@@ -126,14 +126,18 @@ def firstboot_exe(root):
     return os.path.join(root, "build", "firstboot", "vot2g-firstboot")
 
 
-def firstboot_plist(triple_click, voiceover_on):
+def firstboot_plist(triple_click, voiceover_on, language_rotor=False):
     """The job's launchd plist: run once at every boot (RunAtLoad, no KeepAlive), as root (no UserName;
-    the job itself becomes mobile for the preferences), with the choices as arguments. XML, sorted."""
+    the job itself becomes mobile for the preferences), with the choices as arguments. XML, sorted.
+    language_rotor: iOS 4.2.1 only (scripts/armv6_421/bootstrap_421.sh always sets it); fills VoiceOver's
+    empty Language Rotor list, checked again at every boot."""
     args = ["/" + FB_EXE]
     if triple_click:
         args.append("--triple-click")
     if voiceover_on:
         args.append("--voiceover-on")
+    if language_rotor:
+        args.append("--language-rotor")
     return plistlib.dumps({"Label": FB_LABEL, "ProgramArguments": args, "RunAtLoad": True},
                           fmt=plistlib.FMT_XML, sort_keys=True)
 

@@ -12,7 +12,12 @@
 # existing values (false, 0, anything) and unrelated keys are left alone; VoiceOver is switched on
 # (with its trigger file) only when it was never set; the marker stops every later run; without the
 # marker a second run changes nothing; SpringBoard is restarted only when something was set; the plist
-# passes plutil -lint and carries exactly the choices.
+# passes plutil -lint and carries exactly the choices. The language rotor (--language-rotor): built from
+# a Checkpoint.xml's AccessibilityLanguages plus zh-HK, zh-CN, zh-TW, all off, through the setter; the
+# built-in codes when the file is missing, not a property list, or holds no array of strings; an
+# existing list with items never changed (not even with --force); an empty one filled; checked again at
+# a later boot despite an older done marker, and nothing else then; nothing on a libAccessibility
+# without the setter (3.1.3).
 set -uo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO="$(cd "$HERE/../.." && pwd)"
@@ -40,7 +45,7 @@ N=0
 newcase() { # a fresh preferences path, trigger, marker and log for each case
     N=$((N + 1)); C="$T/case$N"; mkdir -p "$C"
     export VOT2G_FB_DOMAIN="$C/com.apple.Accessibility" VOT2G_FB_TRIGGER="$C/trigger" VOT2G_FB_MARKER="$C/done" \
-           VOT2G_FB_LOG="$C/log" VOT2G_FB_SPRINGBOARD_PID=""
+           VOT2G_FB_LOG="$C/log" VOT2G_FB_SPRINGBOARD_PID="" VOT2G_FB_CHECKPOINT="$T/Checkpoint.xml" VOT2G_FB_NO_ROTOR=""
     P="$C/com.apple.Accessibility.plist"
 }
 pl() { # <python expression over d, the preferences>: prints it; nothing when the file is missing
@@ -181,6 +186,94 @@ check "--force sets AccessibilityEnabled over false" test "$(val AccessibilityEn
 check "--force calls the setters in the proven order" test "$(grep -v '^become' "$C/log" | grep -v '^sigterm' | tr '\n' '|')" = \
     "notify com.apple.accessibility.status|setter _AXSApplicationAccessibilitySetEnabled 1|setter _AXSVoiceOverTouchSetEnabled 1|setter _AXSVoiceOverTouchSetUsageConfirmed 1|setter _AXSSetTripleClickOption 1|"
 
+# 6d. The language rotor. A Checkpoint.xml like 4.2.1's: a top-level dict, AccessibilityLanguages among
+#     other keys, and other arrays (of strings and dicts) before it.
+python3 -I -c 'import plistlib, sys
+plistlib.dump({"AlbumArt": ["3005", {"AlignRowBytes": True}], "SupportsAccessibility": True,
+               "AccessibilityLanguages": ["fr-CA", "en-US", "zh-Hans", "de"], "iTunesUSupported": True},
+              open(sys.argv[1], "wb"), fmt=plistlib.FMT_XML)' "$T/Checkpoint.xml"
+rotor() { pl "' '.join(i['RotorItem'] for i in d['VoiceOverTouchLanguageRotor']) if 'VoiceOverTouchLanguageRotor' in d else None"; }
+rotor_shape() { pl "all(sorted(i) == ['Enabled', 'RotorItem'] and i['Enabled'] is False for i in d['VoiceOverTouchLanguageRotor'])"; }
+BUILTIN="fr-CA nl-BE en-US en-GB en-UK en-AU pt-BR es-MX zh-Hans zh-Hant pt-PT nb ms zh cs da nl en fi fr de el hi hu id it ja ko no pl pt ro ru sk es sv th tr"
+
+newcase; export VOT2G_FB_SPRINGBOARD_PID=123
+"$JOB" --language-rotor; rc=$?
+check "rotor on fresh preferences exits 0" test "$rc" = 0
+check "rotor: Checkpoint.xml's AccessibilityLanguages in order, then zh-HK, zh-CN, zh-TW" test "$(rotor)" = "fr-CA en-US zh-Hans de zh-HK zh-CN zh-TW"
+check "rotor: every item is exactly {RotorItem, Enabled = false}" test "$(rotor_shape)" = true
+check "rotor: VoiceOverTouchLanguageRotor is the only key written" test "$(keys)" = "VoiceOverTouchLanguageRotor"
+check "rotor: set through libAccessibility's _AXSVoiceOverTouchSetLanguageRotorItems" logged "setter _AXSVoiceOverTouchSetLanguageRotorItems"
+check "rotor: the setter's notification for vot" logged "notify com.apple.voiceovertouch.langrotor (posted by the setter)"
+check "rotor: SpringBoard is not restarted for it" sh -c "! grep -q sigterm '$C/log'"
+check "rotor: the marker lists it as set" grep -qx "Set: VoiceOverTouchLanguageRotor" "$C/done"
+check "rotor: the marker says the languages came from Checkpoint.xml" grep -q "^Language rotor: every language from Checkpoint.xml" "$C/done"
+
+newcase; export VOT2G_FB_CHECKPOINT="$C/missing.xml"
+"$JOB" --language-rotor; rc=$?
+check "rotor, no Checkpoint.xml: exits 0" test "$rc" = 0
+check "rotor, no Checkpoint.xml: the built-in 38 codes, then zh-HK, zh-CN, zh-TW" test "$(rotor)" = "$BUILTIN zh-HK zh-CN zh-TW"
+check "rotor, no Checkpoint.xml: every item off" test "$(rotor_shape)" = true
+check "rotor, no Checkpoint.xml: the marker says the built-in list was used" grep -q "^Language rotor: every language from the built-in list" "$C/done"
+for bad in "not a property list <<<" '<?xml version="1.0"?><plist version="1.0"><dict><key>AccessibilityLanguages</key><array><string>de</string><integer>3</integer></array></dict></plist>' \
+           '<?xml version="1.0"?><plist version="1.0"><dict><key>SupportsAccessibility</key><true/></dict></plist>' \
+           '<?xml version="1.0"?><plist version="1.0"><array><string>de</string></array></plist>' ""; do
+    newcase; printf '%s' "$bad" > "$C/Checkpoint.xml"; export VOT2G_FB_CHECKPOINT="$C/Checkpoint.xml"
+    "$JOB" --language-rotor; rc=$?
+    check "rotor, an unusable Checkpoint.xml (${bad:0:40}...): the built-in list, exit 0" test "$rc:$(rotor)" = "0:$BUILTIN zh-HK zh-CN zh-TW"
+done
+if [[ -f ${VOT2G_TEST_CHECKPOINT:-} ]]; then   # a real 4.2.1 Checkpoint.xml: the same 38 codes as the built-in list
+    newcase; export VOT2G_FB_CHECKPOINT="$VOT2G_TEST_CHECKPOINT"
+    "$JOB" --language-rotor > /dev/null
+    check "rotor, the real Checkpoint.xml ($VOT2G_TEST_CHECKPOINT): the same codes as the built-in list" test "$(rotor)" = "$BUILTIN zh-HK zh-CN zh-TW"
+    check "rotor, the real Checkpoint.xml: read from the file, not the fallback" grep -q "from Checkpoint.xml" "$C/done"
+fi
+
+newcase
+python3 -I -c 'import plistlib, sys; plistlib.dump({"VoiceOverTouchLanguageRotor": [{"RotorItem": "de", "Enabled": True}]},
+    open(sys.argv[1], "wb"), fmt=plistlib.FMT_BINARY)' "$P"
+"$JOB" --now --force --language-rotor > /dev/null; rc=$?
+check "rotor, a list with items: exits 0" test "$rc" = 0
+check "rotor, a list with items: never changed, not even with --now --force" test "$(rotor):$(pl "d['VoiceOverTouchLanguageRotor'][0]['Enabled']")" = "de:true"
+check "rotor, a list with items: the setter is not called" sh -c "! grep -q LanguageRotorItems '$C/log'"
+check "rotor, a list with items: the marker says it was left alone" grep -qx "Left as they were: VoiceOverTouchLanguageRotor" "$C/done"
+
+newcase
+python3 -I -c 'import plistlib, sys; plistlib.dump({"VoiceOverTouchLanguageRotor": [], "TripleClickChoice": 1},
+    open(sys.argv[1], "wb"), fmt=plistlib.FMT_BINARY)' "$P"
+"$JOB" --language-rotor; rc=$?
+check "rotor, an empty list (what 4.2.1 leaves on the 3G): filled" test "$rc:$(rotor)" = "0:fr-CA en-US zh-Hans de zh-HK zh-CN zh-TW"
+check "rotor, an empty list: other keys untouched" test "$(val TripleClickChoice)" = 1
+
+# 6e. A phone done by an older job (its marker there, no rotor): a later boot sets only the rotor, and
+#     adds a line to the marker; the boot after that does nothing at all.
+newcase; export VOT2G_FB_SPRINGBOARD_PID=123
+printf 'VOT2G first-boot job: done.\nSet: AccessibilityEnabled TripleClickChoice\n' > "$C/done"
+python3 -I -c 'import plistlib, sys; plistlib.dump({"AccessibilityEnabled": True, "TripleClickChoice": 1},
+    open(sys.argv[1], "wb"), fmt=plistlib.FMT_BINARY)' "$P"
+"$JOB" --triple-click --voiceover-on --language-rotor; rc=$?
+check "older marker: the boot run exits 0" test "$rc" = 0
+check "older marker: the language rotor is set" test "$(rotor)" = "fr-CA en-US zh-Hans de zh-HK zh-CN zh-TW"
+check "older marker: nothing else is set (VoiceOver stays unset)" test "$(keys)" = "AccessibilityEnabled TripleClickChoice VoiceOverTouchLanguageRotor"
+check "older marker: no other setter, no launchctl, no SpringBoard restart" test "$(grep -v '^become' "$C/log" | grep -c -v 'LanguageRotorItems\|langrotor')" = 0
+check "older marker: the old record is kept" test "$(head -2 "$C/done")" = "$(printf 'VOT2G first-boot job: done.\nSet: AccessibilityEnabled TripleClickChoice')"
+check "older marker: a line is added for the rotor" test "$(tail -1 "$C/done")" = "Language rotor set at a later boot (languages from Checkpoint.xml)."
+before="$(cat "$C/done")"; cp "$P" "$C/first.plist"; : > "$C/log"
+"$JOB" --triple-click --voiceover-on --language-rotor; rc=$?
+check "older marker, rotor there: the next boot exits 0" test "$rc" = 0
+check "older marker, rotor there: the next boot changes nothing" test "$(pl 'sorted(d.items())')" = "$(P="$C/first.plist" pl 'sorted(d.items())')"
+check "older marker, rotor there: the next boot calls no setter and leaves the marker" sh -c "! grep -q '^setter' '$C/log' && test \"\$(cat '$C/done')\" = \"\$1\"" _ "$before"
+
+# 6f. A libAccessibility without the setter (iPhone OS 3.1.3).
+newcase; export VOT2G_FB_NO_ROTOR=1
+out="$("$JOB" --now --triple-click --language-rotor)"; rc=$?
+check "no rotor setter: exits 0" test "$rc" = 0
+check "no rotor setter: says this iOS has no language rotor" sh -c "printf '%s\n' \"\$1\" | grep -q '^This iOS has no VoiceOver language rotor'" _ "$out"
+check "no rotor setter: the key is not written, the other choices are" test "$(keys)" = "AccessibilityEnabled TripleClickChoice"
+: > "$C/log"
+"$JOB" --triple-click --language-rotor; rc=$?
+check "no rotor setter, marker there: a boot does nothing" sh -c "test $rc = 0 && test ! -s '$C/log'"
+unset VOT2G_FB_NO_ROTOR
+
 # 7. Arguments.
 newcase
 "$JOB"; rc=$?
@@ -188,19 +281,24 @@ check "no choice exits 0 and writes nothing" sh -c "test $rc = 0 && test ! -e '$
 "$JOB" --bogus 2> /dev/null; rc=$?
 check "an unknown argument exits 2" test "$rc" = 2
 
-# 8. The launchd plist payload.py writes.
-for choice in "yes no" "no yes" "yes yes"; do
+# 8. The launchd plist payload.py writes (the 4.2.1 payloads add the language rotor; 3.1.3's never do).
+for choice in "yes no no" "no yes no" "yes yes no" "no no yes" "yes yes yes"; do
     set -- $choice
-    python3 -I -B - "$REPO/scripts/vot2g/payload.py" "$1" "$2" "$T/plist" <<'PY'
+    python3 -I -B - "$REPO/scripts/vot2g/payload.py" "$1" "$2" "$3" "$T/plist" <<'PY'
 import importlib.util, sys
 spec = importlib.util.spec_from_file_location("payload", sys.argv[1]); m = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(m)
-open(sys.argv[4], "wb").write(m.firstboot_plist(sys.argv[2] == "yes", sys.argv[3] == "yes"))
+if sys.argv[4] == "yes":
+    data = m.firstboot_plist(sys.argv[2] == "yes", sys.argv[3] == "yes", language_rotor=True)
+else:
+    data = m.firstboot_plist(sys.argv[2] == "yes", sys.argv[3] == "yes")
+open(sys.argv[5], "wb").write(data)
 PY
-    check "the plist for triple-click $1, voiceover-on $2 passes plutil -lint" plutil -lint "$T/plist"
+    check "the plist for triple-click $1, voiceover-on $2, language rotor $3 passes plutil -lint" plutil -lint "$T/plist"
     want="/System/Library/VOT2G/vot2g-firstboot"; [[ $1 == yes ]] && want="$want --triple-click"; [[ $2 == yes ]] && want="$want --voiceover-on"
+    [[ $3 == yes ]] && want="$want --language-rotor"
     got="$(plutil -convert json -o - "$T/plist" | python3 -I -c 'import json,sys; d=json.load(sys.stdin); print(" ".join(d["ProgramArguments"]), d["Label"], d["RunAtLoad"], "KeepAlive" in d, "UserName" in d)')"
-    check "the plist for triple-click $1, voiceover-on $2 runs the job with exactly those choices, once per boot, as root" \
+    check "the plist for triple-click $1, voiceover-on $2, language rotor $3 runs the job with exactly those choices, once per boot, as root" \
         test "$got" = "$want com.vot2g.firstboot True False False"
 done
 

@@ -7,10 +7,27 @@ compatibility-version: 150.0.0
 exports:
   - targets: [ armv6-ios ]
     symbols:
+      - '_CFArrayAppendValue'
+      - '_CFArrayCreateMutable'
+      - '_CFArrayGetCount'
+      - '_CFArrayGetTypeID'
+      - '_CFArrayGetValueAtIndex'
+      - '_CFDataCreate'
+      - '_CFDictionaryCreate'
+      - '_CFDictionaryGetTypeID'
+      - '_CFDictionaryGetValue'
+      - '_CFGetTypeID'
       - '_CFPreferencesAppSynchronize'
       - '_CFPreferencesCopyAppValue'
       - '_CFPreferencesSetAppValue'
+      - '_CFPropertyListCreateFromXMLData'
       - '_CFRelease'
+      - '_CFStringCreateWithCString'
+      - '_CFStringGetTypeID'
       - '___CFConstantStringClassReference'
+      - '_kCFBooleanFalse'
       - '_kCFBooleanTrue'
+      - '_kCFTypeArrayCallBacks'
+      - '_kCFTypeDictionaryKeyCallBacks'
+      - '_kCFTypeDictionaryValueCallBacks'
 ...

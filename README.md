@@ -94,7 +94,7 @@ Every step writes a log to `build/bootstrap/`.
 
 ## Triple-click Home and VoiceOver at the first boot
 
-Two build options let a phone talk from its first boot, so nobody has to find the Accessibility settings without speech. Both default to no, and with both no the payload is exactly what it was before.
+Two build options let a phone talk from its first boot, so nobody has to find the Accessibility settings without speech. Both default to no. With both no, a 3.1.3 payload is exactly what it was before; a 4.2.1 payload always has the first-boot job, for the Language Rotor (see "Languages and voices").
 
 - `--triple-click yes` sets Triple-click Home to toggle VoiceOver.
 - `--voiceover-on yes` has VoiceOver already running at the first boot after the restore or the live install. It also marks VoiceOver's use as confirmed, because otherwise VoiceOver turns itself off again after 30 seconds.
@@ -107,11 +107,13 @@ The same program applies the settings by hand, as root over SSH, for example aft
 /System/Library/VOT2G/vot2g-firstboot --now --triple-click --voiceover-on
 ```
 
-Leave out the choice you do not want. `--now` ignores the record of an earlier run and prints what it did. It still never changes a setting that is already on the phone, unless you add `--force`. The program is on the phone only when the payload was built with one of the two options.
+Leave out the choice you do not want. `--now` ignores the record of an earlier run and prints what it did. It still never changes a setting that is already on the phone, unless you add `--force`. On 4.2.1, `--language-rotor` fills an empty Language Rotor list; `--force` never applies to that list. The program is on the phone when the payload was built with one of the two options, and always with a 4.2.1 payload.
 
 ## Languages and voices
 
 By default the payload carries every language VoiceOver had on the 3GS. All of it comes from your own firmware.
+
+**The Language Rotor on iOS 4.2.1.** On the iPhone 3G and the iPod touch 2G, Apple's 4.2.1 leaves VoiceOver's Language Rotor list empty: its lockdownd removes the list of accessibility languages for these models, and libAccessibility builds the rotor list from it. So Settings > General > Accessibility > VoiceOver > Language Rotor has no languages to turn on, and VoiceOver's rotor none to switch between. The 4.2.1 payloads always carry the first-boot job, and at every boot it checks that list. When the list is missing or empty, it builds it exactly as libAccessibility would have: the languages in the phone's own `/System/Library/Lockdown/Checkpoint.xml` (38 codes), then zh-HK, zh-CN and zh-TW, every one switched off. It uses a built-in copy of the 38 codes if that file cannot be read. It sets the list through libAccessibility's own call, which tells VoiceOver at once. Turn on the languages you want in Settings > General > Accessibility > VoiceOver > Language Rotor; the rotor then switches between them. A list that already has languages is never changed. iPhone OS 3.1.3 has no Language Rotor at all, neither in VOT2G nor in Apple's 3.1.3 for the 3GS, so there is nothing to fill there.
 
 - **All languages:** a 48 MiB tar (1,874 files). The voices are 36.5 MiB of that, the localizations 1.4 MiB, and VOT2G's own binaries about 7 MiB.
 - **English only (`--english-only`):** a 9 MiB tar.
