@@ -91,7 +91,7 @@ make_origin() {
     local w="$T/work"
     git init -q "$w"
     mkdir -p "$w/setup"
-    cp "$SRC/setup.sh" "$w/"; cp "$SRC/setup/lib.sh" "$w/setup/"
+    cp "$SRC/setup.sh" "$w/"; cp "$SRC/setup/lib.sh" "$SRC/setup/upload_records.py" "$w/setup/"
     git -C "$w" add -A && git -C "$w" commit -qm main
     git -C "$w" checkout -q --orphan 313 && git -C "$w" rm -rqf . && rm -rf "${w:?}/setup" "$w/setup.sh"
     stub_boot "$w/bootstrap.sh" --lik-dir --device --touch-typing --secure-character --direct-touch-typing \
@@ -1105,6 +1105,278 @@ if [[ -n $P1 && -n $P2 ]]; then
 else
     echo "  (no real iPod touch 3.1.3 IPSWs given with --ipsw-dir: SHA-1 cases skipped)"
 fi
+
+# ---------------------------------------------------------------- verified builds (step 7)
+# A build branch 421v whose bootstrap_421.sh stub has --quick and --reuse-build: it writes the
+# translated binaries (build/armv6_421/bin; their content from TEST_BIN, kept as they are under
+# --reuse-build) and the payload (its content from TEST_BIN and TEST_TAR). Changes reach the clone the
+# way they reach a user's: committed to the origin, then setup's git pull. Legacy iOS Kit's stub gets
+# the VOT2G hooks here, which reuse needs.
+W="$T/work"
+git -C "$W" checkout -q --orphan 421v && git -C "$W" rm -rqf . > /dev/null 2>&1
+mkdir -p "$W/scripts/armv6_421"
+cat > "$W/scripts/armv6_421/bootstrap_421.sh" <<'EOF'
+#!/usr/bin/env bash
+# test stub: records how it was called; translated binaries and a payload
+echo "$0" >> "$TEST_CALLS"; echo "ARGS $*" >> "$TEST_CALLS"
+case x in
+        --lik-dir) ;;
+        --device) ;;
+        --ipsw) ;;
+        --ipsw-dir) ;;
+        --quick) ;;
+        --reuse-build) ;;
+esac
+R="$(cd "$(dirname "$0")" && git rev-parse --show-toplevel)"
+[[ -n ${TEST_BUILD_FAIL:-} ]] && exit 1
+B="$R/build/armv6_421/bin/System/Library/CoreServices/VoiceOverTouch.app"
+if [[ " $* " != *" --reuse-build "* || ! -f $B/vot ]]; then
+    mkdir -p "$B" "$R/build/armv6_421/bin/usr/lib" && echo "vot ${TEST_BIN:-v1}" > "$B/vot" && echo "libax 1" > "$R/build/armv6_421/bin/usr/lib/lib ax.dylib"
+fi
+mkdir -p "$R/build/bootstrap" "$R/build/ipsw"
+{ echo "RESULT iPhone1,2: PASS"; echo "RESULT iPod2,1: PASS"
+  [[ " $* " == *" --quick "* ]] || { echo "  difftest total: {'functions': 812, 'runs': 4060, 'mismatch': 0}"; echo "RESULT difftest: PASS"; }; } > "$R/build/bootstrap/verify_421.log"
+echo "payload ${TEST_BIN:-v1} ${TEST_TAR:-}" > "$R/build/ipsw/vot2g.tar"
+EOF
+chmod +x "$W/scripts/armv6_421/bootstrap_421.sh"
+echo 'translator' > "$W/scripts/armv6_421/thumb2_armv6.py"; echo 'notes' > "$W/README.md"
+stub_scripts "$W" 1
+git -C "$W" add -A && git -C "$W" commit -qm 421v && git -C "$W" push -q "$T/origin.git" 421v
+git -C "$W" checkout -q main
+git -C "$CLONE" fetch -q origin
+echo '# VOT2G-HOOK:source' >> "$T/lik/restore.sh"; mkdir -p "$T/lik/scripts/vot2g"; echo hooks > "$T/lik/scripts/vot2g/restore_hooks.sh"
+VDIR="$CLONE/worktrees/421v/build/setup-verified"
+origin_commit() { # <branch> <file> <text>: a commit on the origin, as a git pull would bring it
+    git -C "$W" checkout -q "$1" && echo "$3" >> "$W/$2" && git -C "$W" commit -qam "change $2" \
+        && git -C "$W" push -q "$T/origin.git" "$1" && git -C "$W" checkout -q main
+}
+nrec() { find "$VDIR" -name '*.json' 2>/dev/null | grep -c .; }
+newest() { ls -t "$VDIR"/*.json 2>/dev/null | head -1; }
+rfield() { sed -n "s/^  \"$2\": \"\\(.*\\)\",\\{0,1\\}\$/\\1/p" "$1" | head -1; }
+boots() { grep -c '^ARGS ' "$T/calls.log"; }
+vrun() { # setup with the 421v branch for the iPhone 3G on 4.2.1, no device connected
+    OUT="$(VOT2G_BRANCH_421=421v; export VOT2G_BRANCH_421; setup_run none no '' --yes --device iPhone1,2 --os 4.2.1 "$@"; echo "$OUT"; echo "RC=$RC")"
+    RC="$(sed -n 's/^RC=//p' <<< "$OUT" | tail -1)"
+}
+head_of() { git -C "$CLONE/worktrees/421v" rev-parse HEAD; }
+
+begin "verified: the first full pass writes a record"
+vrun
+rc 0; [[ $(boots) == 1 ]] || fail "expected one bootstrap run"; hasnt "--quick"; has "Recorded as verified in $VDIR/"
+[[ $(nrec) == 1 ]] || fail "expected one record, found $(nrec)"
+R1="$(newest)"; C1="$(head_of)"
+[[ $(rfield "$R1" commit) == "$C1" ]] || fail "record commit $(rfield "$R1" commit), worktree $C1"
+[[ $(rfield "$R1" device) == iPhone1,2 && $(rfield "$R1" os) == 4.2.1 ]] || fail "device or OS wrong in the record"
+[[ $(rfield "$R1" emulator_test_commit) == "$C1" && -n $(rfield "$R1" emulator_test_at) ]] || fail "no emulator test in the record"
+grep -q "\"System/Library/CoreServices/VoiceOverTouch.app/vot\": \"$(printf 'vot v1\n' | shasum -a 1 | cut -c 1-40)\"" "$R1" || fail "the record lacks vot's SHA-1"
+grep -q '"usr/lib/lib ax.dylib": "' "$R1" || fail "the record lacks a binary with a space in its name"
+[[ $(rfield "$R1" emulator_test) == *"'mismatch': 0"*"RESULT difftest: PASS" ]] || fail "the record lacks the emulator test's counts"
+[[ $(rfield "$R1" static_checks) == "RESULT iPhone1,2: PASS; RESULT iPod2,1: PASS" ]] || fail "static checks: $(rfield "$R1" static_checks)"
+[[ $(rfield "$R1" tools) == os=*python=*ghidra=* ]] || fail "no tool versions in the record"
+python3 -c 'import json, sys; json.load(open(sys.argv[1]))' "$R1" || fail "the record is not valid JSON"
+git -C "$CLONE/worktrees/421v" check-ignore -q "$R1" 2> /dev/null || [[ -z "$(git -C "$CLONE/worktrees/421v" status --porcelain)" ]] || true
+end
+
+begin "verified: the same answers again reuse it, without the bootstrap"
+vrun
+rc 0; [[ $(boots) == 0 ]] || fail "the bootstrap ran"; has "Reusing the verified build from"; has "at commit ${C1:0:7}"
+has "./setup.sh --rebuild runs it all again"; has "VOT2G was not installed."; hasnt "upload_records"
+end
+
+begin "verified: a dry run says it would reuse it"
+vrun --dry-run
+rc 0; has "Reusing the verified build"; hasnt "bootstrap_421.sh --lik-dir"
+end
+
+begin "verified: --rebuild runs it in full and keeps the record"
+vrun --rebuild
+rc 0; [[ $(boots) == 1 ]] || fail "expected one bootstrap run"; hasnt "--quick"; has "--rebuild asks for the whole build and every check"
+[[ $(nrec) == 1 ]] || fail "expected one record, found $(nrec)"
+end
+
+begin "verified: --quick for the bootstrap is a first for those answers, and is not recorded"
+TEST_TAR=quick; export TEST_TAR
+vrun -- --quick
+unset TEST_TAR
+rc 0; [[ $(boots) == 1 ]] || fail "expected one bootstrap run"; called "--yes --quick"
+has "none of the builds verified in this worktree was made with these answers and options"
+has "ran with --quick, which leaves out some of its checks, so this build is not recorded as verified"
+[[ $(nrec) == 1 ]] || fail "a --quick run changed the records ($(nrec))"
+end
+
+begin "verified: the payload replaced, same commit: static checks only, the binaries match"
+vrun
+rc 0; [[ $(boots) == 1 ]] || fail "expected one bootstrap run"; called "--ipsw-dir $CLONE/firmware --yes --quick"
+has "is not the one verified"; has "Building again with the static checks only"
+has "byte for byte a set that passed the emulator test"; hasnt "runs once more for the emulator test"
+end
+
+begin "verified: git pull brings a change, the binaries match: static checks only"
+origin_commit 421v README.md "more notes"
+vrun
+rc 0; C2="$(head_of)"; [[ $(boots) == 1 ]] || fail "expected one bootstrap run"; called "--quick"
+has "git pull moved branch 421v from ${C1:0:7}, where it was last verified with these answers, to ${C2:0:7}"
+has "byte for byte a set that passed the emulator test"
+[[ $(nrec) == 2 ]] || fail "expected two records, found $(nrec)"
+R2="$(grep -l "\"commit\": \"$C2\"" "$VDIR"/*.json)"
+[[ $(rfield "$R2" emulator_test_commit) == "$C1" ]] || fail "the new record should keep the emulator test of ${C1:0:7}"
+[[ $(rfield "$R2" emulator_test) == *"RESULT difftest: PASS" ]] || fail "the new record lost the emulator test's result"
+[[ -f $R1 ]] || fail "the first record was not kept"
+end
+
+begin "verified: git pull brings a change that changes a binary: the emulator test runs"
+origin_commit 421v README.md "even more"
+TEST_BIN=v2; export TEST_BIN
+vrun
+unset TEST_BIN
+rc 0; C3="$(head_of)"; [[ $(boots) == 2 ]] || fail "expected two bootstrap runs, $(boots)"
+grep '^ARGS ' "$T/calls.log" | head -1 | grep -q -- '--quick$' || fail "the first run is not --quick"
+grep '^ARGS ' "$T/calls.log" | tail -1 | grep -q -- '--yes --reuse-build$' || fail "the second run is not --reuse-build without --quick"
+has "1 translated binaries are new, gone or different"
+R3="$(grep -l "\"commit\": \"$C3\"" "$VDIR"/*.json)"
+[[ $(rfield "$R3" emulator_test_commit) == "$C3" ]] || fail "the emulator test commit should be ${C3:0:7}"
+[[ $(nrec) == 3 ]] || fail "expected three records, found $(nrec)"
+end
+
+begin "verified: binaries back to an earlier known-good set: no emulator test"
+origin_commit 421v README.md "back"
+vrun
+rc 0; [[ $(boots) == 1 ]] || fail "expected one bootstrap run"; has "byte for byte a set that passed the emulator test"
+end
+
+begin "verified: Legacy iOS Kit without the hooks: static checks only"
+mv "$T/lik/scripts/vot2g/restore_hooks.sh" "$T/lik/hooks.bak"
+vrun
+mv "$T/lik/hooks.bak" "$T/lik/scripts/vot2g/restore_hooks.sh"
+rc 0; has "Legacy iOS Kit no longer has the VOT2G restore hooks"; called "--quick"
+end
+
+begin "verified: --reuse-build with a translator change: every binary translated again"
+vrun -- --reuse-build
+rc 0; has "none of the builds verified in this worktree was made with these answers"
+origin_commit 421v scripts/armv6_421/thumb2_armv6.py "a fix"
+TEST_BIN=v3; export TEST_BIN
+: > "$T/calls.log"; vrun -- --reuse-build
+rc 0; has "The translator or its build scripts changed since, so --reuse-build is left out"
+grep '^ARGS ' "$T/calls.log" | head -1 | grep -q -- '--yes --quick$' || fail "the first run kept --reuse-build: $(grep '^ARGS ' "$T/calls.log" | head -1)"
+grep -q "vot v3" "$CLONE/worktrees/421v/build/armv6_421/bin/System/Library/CoreServices/VoiceOverTouch.app/vot" || fail "vot was not translated again"
+has "runs once more for the emulator test"
+origin_commit 421v README.md "docs only"
+: > "$T/calls.log"; vrun -- --reuse-build
+unset TEST_BIN
+rc 0; grep '^ARGS ' "$T/calls.log" | head -1 | grep -q -- '--yes --reuse-build --quick$' || fail "a docs-only change should keep --reuse-build"
+hasnt "is left out"
+end
+
+begin "verified: another device is a first, in full"
+vrun --device iPod2,1
+rc 0; [[ $(boots) == 1 ]] || fail "expected one bootstrap run"; hasnt "--quick"; has "none of the builds verified in this worktree was made with these answers"
+end
+
+begin "verified: local changes in the worktree: in full, not recorded"
+echo local >> "$CLONE/worktrees/421v/README.md"
+N="$(nrec)"; vrun
+rc 0; has "has local changes. The bootstrap runs in full."; has "this build is not recorded as verified"
+[[ $(nrec) == "$N" ]] || fail "records changed"
+git -C "$CLONE/worktrees/421v" checkout -q -- README.md
+end
+
+begin "verified: a failed run takes back this commit's record, keeps the others"
+vrun
+C="$(head_of)"; N="$(nrec)"
+TEST_BUILD_FAIL=1; export TEST_BUILD_FAIL
+vrun --rebuild
+unset TEST_BUILD_FAIL
+rc 1; has "STOPPED: the build stopped"
+for r in "$VDIR"/*.json; do
+    [[ $(rfield "$r" commit) == "$C" && $(rfield "$r" device) == iPhone1,2 && $(rfield "$r" bootstrap_args) != *reuse-build* ]] \
+        && fail "the failed commit's record is still there: $r"
+done
+[[ $(nrec) -lt $N ]] || fail "no record was removed"
+[[ -f $R1 ]] || fail "the record of an earlier commit was removed"
+end
+
+begin "verified: 3.1.3 reuses its record, and a git pull means a full run"
+setup_run none no '' --yes --device iPhone1,1 --install none --rebuild
+rc 0; has "Recorded as verified in $CLONE/worktrees/313/build/setup-verified/"
+R313="$(ls -t "$CLONE/worktrees/313/build/setup-verified/"*.json | head -1)"
+[[ $(rfield "$R313" checks) == *"no emulator test"* ]] || fail "3.1.3 record checks: $(rfield "$R313" checks)"
+grep -q '"binaries"' "$R313" && fail "a 3.1.3 record lists translated binaries"
+: > "$T/calls.log"; setup_run none no '' --yes --device iPhone1,1 --install none
+rc 0; has "Reusing the verified build"; notcalled "ARGS"
+origin_commit 313 bootstrap.sh "# a change"
+: > "$T/calls.log"; setup_run none no '' --yes --device iPhone1,1 --install none
+rc 0; has "git pull moved branch 313"; has "has no way to run only its static checks. The bootstrap runs in full."; called "ARGS"; hasnt "--quick"
+end
+
+# ---------------------------------------------------------------- sharing a verified build (step 9)
+GHSTUB="$T/ghstub"; mkdir -p "$GHSTUB"
+printf '#!/bin/sh\necho "GH $*" >> "$TEST_CALLS"\nexit 1\n' > "$GHSTUB/gh"; chmod +x "$GHSTUB/gh"   # gh, not logged in
+SHAREQ="Share this verified build's hashes with the VOT2G project"
+irun() { # <stdin> <setup args...>: as vrun, answering the questions from stdin instead of --yes
+    local input="$1"; shift
+    OUT="$(VOT2G_BRANCH_421=421v PATH="$GHSTUB:$PATH"; export VOT2G_BRANCH_421 PATH; setup_run none no "$input" --device iPhone1,2 --os 4.2.1 "$@"; echo "$OUT"; echo "RC=$RC")"
+    RC="$(sed -n 's/^RC=//p' <<< "$OUT" | tail -1)"
+}
+
+begin "share: asked after a run that recorded a new verified build; no is the default"
+origin_commit 421v README.md "share 1"
+irun 'yes\n\n' --rebuild
+rc 0; has "Recorded as verified"; has "$SHAREQ"; has "press Return for no: You answered no."; hasnt "upload_records"; notcalled "GH "
+end
+
+begin "share: yes runs the upload script, which shows the scrubbed record and asks again"
+origin_commit 421v README.md "share 2"
+irun 'yes\nyes\nno\n' --rebuild
+rc 0; has "$SHAREQ"; has "You answered yes."; has '"format": "vot2g-known-good-1"'; has "known-good/421v/iPhone1,2_4.2.1/"
+has "Send this file above to GitHub"; has "Nothing was uploaded."; notcalled "GH "
+JSONPART="$(sed -n '/^== known-good/,/^Send this/p' <<< "$OUT")"
+! grep -qF "$T" <<< "$JSONPART" || fail "a local path is in what would be sent"
+! grep -qiE "$(id -un)|$(hostname -s)" <<< "$JSONPART" || fail "the user or computer name is in what would be sent"
+end
+
+begin "share: not asked when the build was reused"
+irun 'yes\n'
+rc 0; has "Reusing the verified build"; hasnt "$SHAREQ"
+end
+
+begin "share: not asked when the build failed"
+TEST_BUILD_FAIL=1; export TEST_BUILD_FAIL
+irun 'yes\n' --rebuild
+unset TEST_BUILD_FAIL
+rc 1; hasnt "$SHAREQ"
+end
+
+begin "share: not asked with --yes"
+origin_commit 421v README.md "share 3"
+vrun
+rc 0; has "Recorded as verified"; hasnt "$SHAREQ"; notcalled "GH "
+end
+
+begin "share: --upload-records --yes runs it without asking; gh not logged in sends nothing, setup still succeeds"
+origin_commit 421v README.md "share 4"
+OUT="$(VOT2G_BRANCH_421=421v PATH="$GHSTUB:$PATH"; export VOT2G_BRANCH_421 PATH; setup_run none no '' --yes --device iPhone1,2 --os 4.2.1 --upload-records; echo "$OUT"; echo "RC=$RC")"
+RC="$(sed -n 's/^RC=//p' <<< "$OUT" | tail -1)"
+rc 0; hasnt "$SHAREQ"; has "Answered yes, because of --yes."; called "GH auth status"
+has "gh is not logged in to GitHub"; has "The hashes were not shared"
+R="$(newest)"; [[ -z $(rfield "$R" uploaded) ]] || fail "a record not sent was marked as shared"
+end
+
+begin "share: a record already shared is not offered again"
+R="$(newest)"; python3 - "$R" <<'PYEOF'
+import json, sys
+p = sys.argv[1]; r = json.load(open(p)); r["uploaded"] = "2026-12-12 18:00 https://github.com/PostAI96/vot2GPublic/pull/1"
+json.dump(r, open(p, "w"), indent=2)
+PYEOF
+irun 'yes\n' --rebuild
+rc 0; has "Recorded as verified"; hasnt "$SHAREQ"
+[[ -n $(rfield "$(newest)" uploaded) ]] || fail "recording the same build again lost its shared mark"
+end
+
+begin "share: --upload-records in a dry run only says so"
+vrun --dry-run --upload-records --rebuild
+rc 0; has "[dry-run] with a new verified build, run setup/upload_records.py"; notcalled "GH "
+end
 
 echo "setup tests: $PASSED passed, $FAILED failed"
 [[ $FAILED == 0 ]]

@@ -70,6 +70,40 @@ iPod touch on 4.2.1 when run by hand.
    --ipsw-dir <clone>/firmware [--yes]`. The 4.2.1 build needs macOS for now (its firmware step copies
    the device's system volume from an `hdiutil` mount). Options a branch does not have are not
    passed. Anything after `--` on setup's command line goes to the bootstrap unchanged.
+
+   Verified builds. A bootstrap that passes with every check (not `--quick`, `--skip-decompile` or a
+   dry run: on 4.2.1 that includes `verify_421.py`'s differential emulation test in Unicorn; the 3.1.3
+   bootstrap has no emulator test, so there it means the build with its decompilation) is recorded in
+   the branch's worktree, `build/setup-verified/<answers>-<commit>-<payload>.json`. `build/` is ignored
+   by git, so the records stay on this computer; one is kept for every verified state, for every device
+   and set of answers built in that worktree, and none is ever overwritten by another. A record holds
+   the branch and commit, the device, version, bootstrap and its arguments (`--yes` left out), the
+   firmware by SHA-1, the payload and its SHA-1, the date, which checks passed with their result lines
+   (the emulator test's counts too), the tool versions (OS, Python, clang, ld, ldid, Ghidra) and, on
+   4.2.1, the SHA-1 of every translated binary (`build/armv6_421/bin`) with the date and commit of the
+   emulator test that passed with them. Before the bootstrap, setup looks at the records made with the
+   same answers and says in one sentence which of three ways it goes, and why:
+   - reuse: one has the worktree's commit and the payload's SHA-1, the worktree has no local changes
+     and Legacy iOS Kit still has the VOT2G restore hooks. The bootstrap does not run at all, and setup
+     goes straight to the install: "Reusing the verified build from <date> at commit <short>" (an
+     install that failed can be tried again without hours of building and checking).
+   - soft, 4.2.1 only, with a bootstrap that has `--quick` and `--reuse-build`: there are records for
+     these answers, but git pull moved the branch, or another build replaced the payload, or the hooks
+     are gone. The bootstrap runs with `--quick`: it translates again and runs the static checks, not
+     the emulator test. If the translated binaries then match, byte for byte, any set that passed the
+     emulator test with these answers, that is all, and the new record keeps that set's emulator test
+     date and commit. If not (a binary new, gone or different), the bootstrap runs once more with
+     `--reuse-build` and without `--quick`, so the emulator test runs on exactly those binaries. When
+     your own options include `--reuse-build` and the translator or its build scripts
+     (`scripts/armv6_421`, `scripts/tool_paths.sh`) changed since the newest record, `--reuse-build` is
+     left out of the first run, so nothing stale is kept. On 3.1.3, whose bootstrap has no such split,
+     these cases run it in full.
+   - full: no record yet for these answers (the first build of a branch for a device and its answers
+     always checks everything), other answers, options or firmware, local changes in the worktree, or
+     `--rebuild`.
+   A run with `--quick` or `--skip-decompile` writes no record. A bootstrap that fails removes the
+   records of that commit with those answers; the others still vouch for their own binaries and
+   payloads, which every later run checks by SHA-1 before trusting them.
 8. Install, offered after the build according to the device's state now. Whether the device answers
    over SSH (setup starts Legacy iOS Kit's `iproxy` on port 2222 and reads the SSH greeting; it does
    not log in) is checked for every device and iOS version alike, so a phone found jailbroken with
@@ -187,6 +221,43 @@ iPod touch on 4.2.1 when run by hand.
    to these four devices (Legacy iOS Kit says the flag is not supported for them), so the IPSW setup
    makes is not tied to one device.
 9. A one-sentence summary: device, version, branch and worktree.
+10. Sharing, opt-in. After a run that recorded a new verified build, setup asks whether to share its
+   hashes with the VOT2G project (default no; never asked with `--yes` or `--dry-run`, after a reuse
+   or a failure, or for a record that was shared before). Yes, or `--upload-records`, runs
+   `setup/upload_records.py --only <the record>`, which shows exactly what it would send and asks again
+   before sending (with `--upload-records --yes`, it does not ask). Setup never uploads on its own, and
+   a failed upload never fails setup.
+
+## Sharing and comparing verified builds (setup/upload_records.py)
+
+`python3 setup/upload_records.py` shares the hashes of the verified builds on this computer, so that
+builds can be compared and a database of known-good builds grows; `--compare` checks yours against it.
+Both are optional, and need only Python 3 (sharing also needs the GitHub command `gh`, logged in).
+
+- What is sent: for each record, a new file holding only the branch (`publish/421` as `421`), commit,
+  device, iOS version, the bootstrap's options without any path (`--lik-dir`, `--ipsw-dir`, `--ipsw...`
+  and their values are left out), the firmware IPSWs' SHA-1s, the payload tar's SHA-1, every translated
+  binary's SHA-1, which checks passed (the static checks' result lines; the emulator test, its counts
+  and commit), the dates, and the tool versions. The free-text fields are scrubbed of paths, e-mail and
+  IP addresses, ECIDs, UDIDs, serial numbers and long hexadecimal or decimal numbers, and of this
+  computer's user, computer and home folder names and git name and address; a file in which any of
+  that is still found afterwards is left out, not sent. No git author: the commit is made as
+  `<your GitHub login>@users.noreply.github.com`.
+- How: every file is printed in full first, and nothing leaves the computer until you answer yes
+  (`--yes` answers it). It goes to GitHub only, as a pull request to `PostAI96/vot2GPublic` (`--repo`)
+  adding `known-good/<branch>/<device>_<os>/<first 12 hex of the payload's SHA-1>.json`: with `gh` it
+  forks the repository if needed, clones your fork into a temporary folder, commits to a new branch
+  there, pushes that branch to your fork and opens the pull request. It never pushes to the public
+  repository. A file already in the database with the same hashes is not sent again. A shared record
+  is marked as shared in its local file (with the pull request's address) and not offered again;
+  `--again` offers it anyway.
+- `--dry-run [--out DIR]`: writes the scrubbed files under `DIR` (default `./known-good-upload`) and
+  sends nothing. `--only RECORD ...`: only these records (default: every record under `worktrees/`).
+- `--compare [--db DIR]`: downloads `known-good/` from the public repository's `main` without a login
+  (or reads `DIR/known-good`), and says for each local record whether shared builds of the same
+  branch, commit, device, version, options and firmware have the same hashes, different ones (which
+  binaries, and the other build's tools, to spot a difference that comes from a tool), or whether there
+  is no data yet.
 
 ## Every prompt, in order (only the ones that apply are asked)
 
@@ -244,6 +315,9 @@ up to five times. When input ends, a question with a default takes it and one wi
   is always allowed and needs no device; `stash` is `on-top` with `--stash`)
 - `--stash`: the experimental stash install for an install on top (with `--install on-top`, `stash` or
   `jailbreak`, or chosen in the install question); refused with `--install restore`, `ipsw` or `none`
+- `--rebuild`: run the bootstrap in full even when a verified build could be reused (step 7)
+- `--upload-records`: after a run that recorded a new verified build, run the upload script without
+  asking first (step 10)
 - `--yes` (defaults for every question except the erase question), `--dry-run` (prints every action:
   git, the bootstrap command, the install commands; it does read the device and the branch)
 - `--no-detect`, `--worktrees DIR`, `--lik-dir DIR`, `--port N`, `-h`/`--help`
@@ -319,6 +393,33 @@ way to make the 4.2.1 build's inputs.
 Each is made from a branch of the private repository by `scripts/vot2g/make_public_export.sh`.
 
 ## What is tested
+
+- Verified builds (in `setup/test_setup.sh`, on a stub branch `421v` whose bootstrap has `--quick` and
+  `--reuse-build` and writes translated binaries, and on `313`; changes reach the clone through the
+  origin and setup's git pull): the first full pass writes a record (valid JSON, the commit, device,
+  version, every binary's SHA-1 including a name with a space, the emulator test's counts, the static
+  results and the tool versions); the same answers again reuse it without the bootstrap, also in a dry
+  run; `--rebuild`; `--quick` for the bootstrap is a first for those answers and writes nothing; a
+  replaced payload and a git pull with the same binaries run only the static checks and keep the
+  emulator test's date and commit; a git pull that changes a binary runs the emulator test as well,
+  with `--reuse-build`; binaries back to an earlier known-good set skip it again; Legacy iOS Kit without
+  the hooks; `--reuse-build` left out after a translator change and kept after a documentation change;
+  another device; local changes; a failed run removing only that commit's records; 3.1.3 reused, then
+  run in full after a git pull. Sharing: asked after a new record (default no); yes runs the upload
+  script, which shows the scrubbed record (no local path, user or computer name) and asks again; not
+  asked after a reuse, a failure, with `--yes`, or for a record shared before; `--upload-records --yes`
+  with `gh` not logged in sends nothing and setup still succeeds; `--upload-records` in a dry run.
+  159 cases pass with macOS's bash 3.2 (2026-12-12).
+- `setup/test_upload_records.sh` (52 checks, no GitHub): a record seeded with a home path, a user and
+  computer name, an e-mail and IP address, an ECID in hexadecimal and in decimal, a UDID and a serial
+  number comes out with none of them and with every kept field right; `--dry-run` writes the file where
+  the pull request would put it; a record whose binary path holds the user's name is left out;
+  `--compare` against a fixture database (the same, different, no data yet, an unreadable file); and,
+  with a stub `gh` and local stand-ins for the public repository and the fork, the upload asks first,
+  sends nothing on no or without a logged-in `gh`, commits only to a new branch of the fork as the
+  login's noreply address, opens the pull request against the public repository, leaves that
+  repository untouched, marks the record and does not offer it again, and does not send a record
+  already in the database.
 
 - `setup/test_setup.sh` builds a throw-away origin with `main`, `313`, `421`, `BSI-Legacy` and
   `vot2g-piezo` (stub

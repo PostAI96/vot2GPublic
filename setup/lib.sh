@@ -303,6 +303,113 @@ ssh_reachable() { # <port>
 }
 stop_iproxy() { [[ -n $SETUP_IPROXY_PID ]] && kill "$SETUP_IPROXY_PID" 2>/dev/null; SETUP_IPROXY_PID=""; return 0; }
 
+# ---------------------------------------------------------------- the verified builds (step 7)
+# When a branch's bootstrap has passed with every check, setup keeps a record of it in that branch's
+# worktree, in build/setup-verified/ (git ignores build/, so the records stay on this computer), so that
+# a later run (after an install that failed, say) need not build and check everything again. Every
+# check means not --quick, --skip-decompile or a dry run: the decompilation, and on 4.2.1 verify_421.py
+# with the differential emulation test (Unicorn); the 3.1.3 bootstrap has no emulator test. A record
+# holds the branch and its commit, the device, version, bootstrap and its arguments (--yes left out: it
+# only answers questions), the firmware by SHA-1, the payload and its SHA-1, when it was recorded, and
+# on 4.2.1 the SHA-1 of every translated binary (build/armv6_421/bin) and when and at which commit the
+# emulator test passed with them. One file per verified state, <answers>-<commit>-<payload>.json, where
+# <answers> is a hash of the device, version, bootstrap, its arguments and the firmware; every
+# known-good record is kept, for every device and set of answers built in that worktree. Values are
+# JSON strings, one per line, compared as written (escaped). setup.sh chooses from the records made
+# with the same answers:
+#   full   none yet (the first build with these answers checks everything), local changes in the
+#          worktree, or --rebuild: the bootstrap as it always ran;
+#   reuse  one has the worktree's commit and the payload's SHA-1, and Legacy iOS Kit still has the VOT2G
+#          hooks: the bootstrap does not run at all;
+#   soft   otherwise (git pull moved the branch, or another build replaced the payload), on 4.2.1 with a
+#          bootstrap that has --quick and --reuse-build: it runs with --quick (the build and the static
+#          checks); when the translated binaries then match no set that passed the emulator test with
+#          these answers, it runs again with --reuse-build and without --quick, so the emulator test runs
+#          on them. --reuse-build is left out of the first run when the translator or its build scripts
+#          (SETUP_421_INPUTS) changed since the newest record. Without that split (3.1.3), a full run.
+# A run without every check writes no record; a run that fails removes the records of this commit with
+# these answers (the others still vouch for their own binaries and payloads).
+SETUP_RECORDS=build/setup-verified
+SETUP_421_BIN=build/armv6_421/bin
+SETUP_421_INPUTS="scripts/armv6_421 scripts/tool_paths.sh"
+
+verify_results() { # <worktree> static|emulator: verify_421.py's result lines from the last bootstrap's log
+    local log="$1/build/bootstrap/verify_421.log"
+    [[ -f $log ]] || return 0
+    if [[ $2 == static ]]; then grep '^RESULT ' "$log" | grep -v '^RESULT difftest' | paste -sd ';' - | sed 's/;/; /g'
+    else grep -E '^ *difftest total:|^RESULT difftest' "$log" | sed 's/^ *//' | paste -sd ';' - | sed 's/;/; /g'; fi
+}
+tool_versions() { # <worktree>: the tools a build depends on, for spotting builds that differ by tool
+    local w="$1" os py cl ld gh
+    if [[ $(uname -s) == Darwin ]]; then os="macOS $(sw_vers -productVersion 2>/dev/null) ($(uname -m))"; else os="$(uname -sr) ($(uname -m))"; fi
+    py="$( { [[ -x $w/.venv-armv6/bin/python ]] && "$w/.venv-armv6/bin/python" --version || python3 --version; } 2>&1 | head -1)"
+    cl="$(clang --version 2>/dev/null | head -1)"
+    ld="$(ld -v 2>&1 | head -1)"
+    gh="$(sed -n 's/^GHIDRA_VERSION=//p' "$w/scripts/vot2g/deps.sh" 2>/dev/null | head -1)"
+    printf '%s' "os=$os; python=$py; clang=${cl:-none}; ld=${ld:-none}; ldid=$(command -v ldid > /dev/null && echo present || echo none); ghidra=${gh:-unknown} (pinned)"
+}
+sha1_str() { # <text>: its SHA-1
+    if have sha1sum; then printf '%s' "$1" | sha1sum | awk '{print $1}'; else printf '%s' "$1" | shasum -a 1 | awk '{print $1}'; fi
+}
+boot_partial_flag() { # <bootstrap args...>: prints the first option that leaves a check out
+    local a
+    for a in "$@"; do case "$a" in --quick|--skip-decompile|--dry-run) echo "$a"; return 0 ;; esac; done
+    return 1
+}
+boot_args_key() { # <bootstrap args...>: one line, --yes left out
+    local a out=""
+    for a in "$@"; do [[ $a == --yes || $a == -y ]] || out+="$(printf '%q' "$a") "; done
+    printf '%s' "${out% }"
+}
+json_esc() { local s="$1"; s="${s//\\/\\\\}"; s="${s//\"/\\\"}"; printf '%s' "$s"; }
+record_field() { # <record> <key>: its value as written (escaped)
+    sed -n "s/^  \"$2\": \"\\(.*\\)\",\\{0,1\\}\$/\\1/p" "$1" 2>/dev/null | head -1
+}
+record_binaries() { # <record>: "<sha1> <path>" for each translated binary it lists, sorted
+    sed -n '/^  "binaries": {/,/^  }/s/^    "\(.*\)": "\([0-9a-f]*\)",\{0,1\}$/\2 \1/p' "$1" 2>/dev/null | LC_ALL=C sort
+}
+binaries_list() { # <worktree>: "<sha1> <path>" for every file under build/armv6_421/bin, sorted
+    local d="$1/$SETUP_421_BIN" f
+    [[ -d $d ]] || return 0
+    (cd "$d" && find . -type f | sed 's|^\./||' | while IFS= read -r f; do printf '%s %s\n' "$(sha1_of "$f")" "$f"; done) | LC_ALL=C sort
+}
+binaries_changed() { # <list a> <list b>: how many paths are new, gone or different
+    comm -3 <(printf '%s\n' "$1" | grep . | LC_ALL=C sort) <(printf '%s\n' "$2" | grep . | LC_ALL=C sort) \
+        | sed -e 's/^[[:space:]]*//' | cut -d' ' -f2- | LC_ALL=C sort -u | grep -c .
+}
+lik_has_hooks() { grep -q 'VOT2G-HOOK' "$1/restore.sh" 2>/dev/null && [[ -s $1/scripts/vot2g/restore_hooks.sh ]]; }
+worktree_clean() { git -C "$1" rev-parse HEAD > /dev/null 2>&1 && [[ -z "$(git -C "$1" status --porcelain --untracked-files=no 2>/dev/null)" ]]; }
+# write_record <file> <with binaries 0|1> <binaries list> <key=value...>
+write_record() {
+    local f="$1" withbins="$2" bins="$3" kv sep="" sha p; shift 3
+    mkdir -p "$(dirname "$f")" || return 1
+    {
+        printf '{'
+        for kv in "$@"; do printf '%s\n  "%s": "%s"' "$sep" "${kv%%=*}" "$(json_esc "${kv#*=}")"; sep=","; done
+        if [[ $withbins == 1 ]]; then
+            printf '%s\n  "binaries": {' "$sep"; sep=""
+            while read -r sha p; do
+                [[ -n $sha ]] || continue
+                printf '%s\n    "%s": "%s"' "$sep" "$(json_esc "$p")" "$sha"; sep=","
+            done <<< "$bins"
+            printf '\n  }'
+        fi
+        printf '\n}\n'
+    } > "$f.tmp" && mv -f "$f.tmp" "$f"
+}
+# fw_key <device> <needed roles> <given "role=sha1" words>: the firmware this build uses, by SHA-1:
+# the files given for a role, else the ones the bootstrap downloads for it (SHA-1 checked there).
+fw_key() {
+    local dev="$1" need="$2" given="$3" r shas out=""
+    for r in $need; do
+        shas="$(tr ' ' '\n' <<< "$given" | sed -n "s/^$r=//p" | LC_ALL=C sort -u | paste -sd, -)"
+        [[ -n $shas ]] || shas="$(awk -v r="$r" -v d="$dev" 'NF && $3 == r && ((r != "target" && r != "target421") || $4 == d) {print $1}' \
+            <<< "$SETUP_FIRMWARE" | LC_ALL=C sort -u | paste -sd, -)"
+        out+="$r=$shas "
+    done
+    printf '%s' "${out% }"
+}
+
 # ---------------------------------------------------------------- the custom IPSW (--install ipsw)
 # Legacy iOS Kit (restore.sh, ipsw_custom_set) names a custom IPSW
 # <device>_<version>_<build>_Custom<letters>, in its own folder: A when activation records are

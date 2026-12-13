@@ -40,6 +40,20 @@
 #                          offers the stash install too: when the ordinary install fits, as a question
 #                          whose default is no; when only the stash install fits, in its place, and
 #                          then its default is yes. Tried so far on one iPod touch 2nd generation on 4.2.1
+#   --rebuild              run the branch's bootstrap in full, with every check, even when setup has
+#                          a verified build it could reuse. After a bootstrap passes with every check
+#                          (not --quick or --skip-decompile), setup records it in the branch's
+#                          worktree (build/setup-verified/, one record per verified state, all kept); a
+#                          later run with the same answers, on the same commit, with the payload
+#                          unchanged, skips the bootstrap and goes on to the install. On 4.2.1, when git
+#                          pull moved the branch, it builds again with the static checks only, and runs
+#                          the emulator test as well only when the translated binaries match no set
+#                          that passed it. docs/setup.md, step 7, has the details
+#   --upload-records       after a run that recorded a new verified build, run setup/upload_records.py
+#                          for it without asking first (it still shows what it would send and asks before
+#                          sending, unless --yes is given too). Without it, setup asks at the end of such
+#                          a run whether to share the build's hashes (default no), except with --yes or
+#                          --dry-run; a record that was shared is not offered again
 #   --yes                  take the default answer to every question, except the erase question
 #   --dry-run              print every action instead of doing it
 #   --no-detect            do not look for a connected device
@@ -61,7 +75,7 @@ SETUP_HOME="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=setup/lib.sh
 source "$SETUP_HOME/setup/lib.sh"
 
-DEVICE=""; OS=""; VOICEOVER=""; DTT=""; BSI=""; PIEZO=""; TRIPLE=""; VOON=""; INSTALL=""; NO_DETECT=0; PORT="${VOT2G_PHONE_PORT:-2222}"; STASH=0
+DEVICE=""; OS=""; VOICEOVER=""; DTT=""; BSI=""; PIEZO=""; TRIPLE=""; VOON=""; INSTALL=""; NO_DETECT=0; PORT="${VOT2G_PHONE_PORT:-2222}"; STASH=0; REBUILD=0; UPLOAD=0
 WORKTREES=""; SETUP_LIK_DIR=""; FW_PATHS=(); PASS=()
 while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -76,6 +90,8 @@ while [[ $# -gt 0 ]]; do
         --firmwarePath|--firmware-path) FW_PATHS+=("${2:-}"); shift 2 ;;
         --install) INSTALL="${2:-}"; shift 2 ;;
         --stash) STASH=1; shift ;;
+        --rebuild) REBUILD=1; shift ;;
+        --upload-records) UPLOAD=1; shift ;;
         --yes|-y) SETUP_ASSUME_YES=1; shift ;;
         --dry-run) SETUP_DRY_RUN=1; shift ;;
         --no-detect) NO_DETECT=1; shift ;;
@@ -364,7 +380,7 @@ if [[ $OS == 3.1.3 ]]; then
 else
     NEED="source421 target421"
 fi
-BOOT_FW=(); GIVEN_ROLES=""
+BOOT_FW=(); GIVEN_ROLES=""; GIVEN_FW=""
 for f in ${FW_PATHS[@]+"${FW_PATHS[@]}"}; do
     [[ $f == /* ]] || f="$PWD/$f"
     [[ -f $f ]] || die "the firmware file $f does not exist"
@@ -377,7 +393,7 @@ for f in ${FW_PATHS[@]+"${FW_PATHS[@]}"}; do
         die "$fname is the firmware of the $(dev_name "$fdev"), but the target is the $(dev_name "$DEVICE")"
     fi
     if [[ $SETUP_DRY_RUN == 1 ]]; then note "$fname recognised by its name; a real run checks its SHA-1."; else note "$fname is Apple's file ($_sha)."; fi
-    GIVEN_ROLES+=" $role"
+    GIVEN_ROLES+=" $role"; GIVEN_FW+=" $role=$_sha"
     case "$role" in
         3gs) BOOT_FW+=(--ipsw-3gs "$f") ;;
         2g) BOOT_FW+=(--ipsw-2g "$f") ;;
@@ -467,9 +483,133 @@ if (( CAP_IPSW_DIR )); then
 fi
 [[ $SETUP_ASSUME_YES == 1 ]] && BOOT_ARGS+=(--yes)
 BOOT_ARGS+=(${PASS[@]+"${PASS[@]}"})
-say "Running branch $BRANCH's own bootstrap, which installs the tools, gets the firmware and builds VOT2G. This takes a while; its progress is printed as it goes."
-run bash "$WT/$BOOT_PATH" "${BOOT_ARGS[@]}" || die "the build stopped (see the messages above). Run setup again with the same answers to continue where it stopped."
-TAR="$WT/build/ipsw/vot2g.tar"
+# Whether a verified build can spare the bootstrap, or part of it (see "the verified builds" in
+# setup/lib.sh): TIER reuse, soft or full, and WHY in words.
+TAR="$WT/build/ipsw/vot2g.tar"; RDIR="$WT/$SETUP_RECORDS"
+BOOT_KEY="$(boot_args_key "${BOOT_ARGS[@]}")"; FW_KEY="$(fw_key "$DEVICE" "$NEED" "$GIVEN_FW")"
+COMBO="$(sha1_str "$DEVICE|$OS|$BOOT_PATH|$BOOT_KEY|$FW_KEY" | cut -c 1-12)"   # these answers' records: $RDIR/$COMBO-*.json
+[[ -f $WT/$BOOT_PATH ]] && BOOT_TEXT="$(cat "$WT/$BOOT_PATH")"   # as git pull left it
+SOFT_OK=0   # the bootstrap can build with the static checks only, and check again without rebuilding
+[[ $OS == 4.2.1 ]] && has_flag "$BOOT_TEXT" --quick && has_flag "$BOOT_TEXT" --reuse-build && SOFT_OK=1
+HEAD_NOW="$(git -C "$WT" rev-parse HEAD 2>/dev/null)"; NOW="$(date '+%Y-%m-%d %H:%M')"
+record_is_ours() { # <record>: written for exactly these answers
+    [[ $(record_field "$1" format) == 1 && $(record_field "$1" device) == "$(json_esc "$DEVICE")" && $(record_field "$1" os) == "$(json_esc "$OS")" \
+        && $(record_field "$1" bootstrap) == "$(json_esc "$BOOT_PATH")" && $(record_field "$1" bootstrap_args) == "$(json_esc "$BOOT_KEY")" \
+        && $(record_field "$1" firmware) == "$(json_esc "$FW_KEY")" ]]
+}
+RECS=(); for r in "$RDIR/$COMBO"-*.json; do [[ -f $r ]] && record_is_ours "$r" && RECS+=("$r"); done
+NEWEST=""; (( ${#RECS[@]} )) && NEWEST="$(ls -t "${RECS[@]}" | head -1)"   # the last one written
+TIER=full; WHY=""; REC_AT=""; NEW_RECORD=""
+if (( REBUILD )); then
+    WHY="--rebuild asks for the whole build and every check"
+elif (( ${#RECS[@]} == 0 )); then
+    compgen -G "$RDIR/*.json" > /dev/null && WHY="none of the builds verified in this worktree was made with these answers and options, so this is the first for them"
+elif ! worktree_clean "$WT"; then
+    WHY="the worktree $WT has local changes"
+else
+    TAR_SHA=""; [[ -s $TAR ]] && TAR_SHA="$(sha1_of "$TAR")"
+    if lik_has_hooks "$SETUP_LIK_DIR"; then
+        for r in "${RECS[@]}"; do
+            if [[ $(record_field "$r" commit) == "$HEAD_NOW" && -n $TAR_SHA && $(record_field "$r" payload) == "$(json_esc "$TAR")" \
+                  && $(record_field "$r" payload_sha1) == "$TAR_SHA" ]]; then TIER=reuse; REC_AT="$(record_field "$r" verified_at)"; break; fi
+        done
+    fi
+    if [[ $TIER != reuse ]]; then
+        NC="$(record_field "$NEWEST" commit)"; AT_HEAD=0; TAR_OK=0
+        for r in "${RECS[@]}"; do
+            [[ $(record_field "$r" commit) == "$HEAD_NOW" ]] || continue
+            AT_HEAD=1; [[ -n $TAR_SHA && $(record_field "$r" payload_sha1) == "$TAR_SHA" ]] && TAR_OK=1
+        done
+        if (( ! AT_HEAD )); then WHY="git pull moved branch $BRANCH from ${NC:0:7}, where it was last verified with these answers, to ${HEAD_NOW:0:7}"
+        elif (( TAR_OK )); then WHY="Legacy iOS Kit no longer has the VOT2G restore hooks, which the bootstrap adds"
+        else WHY="the payload $TAR is not the one verified (another build in this worktree replaced it, or it is missing)"; fi
+        if (( SOFT_OK )); then TIER=soft
+        else WHY+=", and this branch's bootstrap has no way to run only its static checks"; fi
+    fi
+fi
+boot_failed() { # a failed run takes back what the records said about this commit with these answers
+    local r
+    if [[ $SETUP_DRY_RUN != 1 ]]; then
+        for r in ${RECS[@]+"${RECS[@]}"}; do [[ $(record_field "$r" commit) == "$HEAD_NOW" ]] && rm -f "${r:?}"; done
+    fi
+    die "the build stopped (see the messages above). Run setup again with the same answers to continue where it stopped."
+}
+# record_build <emulator test date> <its commit> <translated binaries> <checks> <emulator test result>:
+# after a pass with every check, a new record for this commit and payload; the records of earlier
+# verified builds are kept
+record_build() {
+    local emu_at="$1" emu_commit="$2" bins="$3" checks="$4" emu_result="$5" withbins=0 commit tsha f up
+    [[ $SETUP_DRY_RUN == 1 ]] && { note "[dry-run] record the build as verified in $RDIR"; return 0; }
+    if ! worktree_clean "$WT"; then
+        say "The worktree has local changes, so this build is not recorded as verified, and the next run builds and checks it again."
+        return 0
+    fi
+    [[ -s $TAR ]] || { warn "there is no payload at $TAR, so the build is not recorded as verified"; return 0; }
+    [[ $OS == 4.2.1 ]] && withbins=1
+    commit="$(git -C "$WT" rev-parse HEAD)"; tsha="$(sha1_of "$TAR")"
+    f="$RDIR/$COMBO-${commit:0:12}-${tsha:0:8}.json"
+    up=(); [[ -n $(record_field "$f" uploaded) ]] && up=(uploaded="$(record_field "$f" uploaded)")   # the same state recorded again: it stays shared
+    write_record "$f" "$withbins" "$bins" format=1 branch="$BRANCH" commit="$commit" clean=yes device="$DEVICE" os="$OS" \
+        bootstrap="$BOOT_PATH" bootstrap_args="$BOOT_KEY" firmware="$FW_KEY" payload="$TAR" payload_sha1="$tsha" \
+        verified_at="$NOW" emulator_test_at="$emu_at" emulator_test_commit="$emu_commit" checks="$checks" \
+        static_checks="$(verify_results "$WT" static)" emulator_test="$emu_result" tools="$(tool_versions "$WT")" \
+        ${up[@]+"${up[@]}"} \
+        || { warn "could not write $f, so the build is not recorded as verified"; return 0; }
+    note "Recorded as verified in $f: if the install fails, setup run again with the same answers goes straight to the install."
+    NEW_RECORD="$f"
+}
+case "$TIER" in
+    reuse)
+        say "Reusing the verified build from $REC_AT at commit ${HEAD_NOW:0:7}: the branch, your answers and the payload are the same as when it passed every check, so the bootstrap does not run again (./setup.sh --rebuild runs it all again)." ;;
+    soft)
+        say "Building again with the static checks only, because $WHY; the emulator test runs as well only if the translated binaries come out different from every set that already passed it with these answers."
+        SOFT_ARGS=(); DROPPED=0; HAS_REUSE=0; NC="$(record_field "$NEWEST" commit)"
+        for a in "${BOOT_ARGS[@]}"; do
+            if [[ $a == --reuse-build ]]; then
+                HAS_REUSE=1
+                # shellcheck disable=SC2086  # SETUP_421_INPUTS is a list of paths
+                git -C "$WT" diff --quiet "$NC" HEAD -- $SETUP_421_INPUTS 2> /dev/null || { DROPPED=1; continue; }
+            fi
+            SOFT_ARGS+=("$a")
+        done
+        (( DROPPED )) && say "The translator or its build scripts changed since, so --reuse-build is left out this time and every binary is translated again."
+        run bash "$WT/$BOOT_PATH" "${SOFT_ARGS[@]}" --quick || boot_failed
+        if [[ $SETUP_DRY_RUN == 1 ]]; then
+            note "[dry-run] compare the translated binaries with the sets that passed the emulator test; if none matches, run the bootstrap again with --reuse-build, without --quick"
+        else
+            NEW_BINS="$(binaries_list "$WT")"; MATCH=""; FEWEST=""
+            for r in "${RECS[@]}"; do
+                n="$(binaries_changed "$(record_binaries "$r")" "$NEW_BINS")"
+                [[ -z $FEWEST || $n -lt $FEWEST ]] && FEWEST="$n"
+                (( n == 0 )) && { MATCH="$r"; break; }
+            done
+            if [[ -n $MATCH ]]; then
+                say "The translated binaries are byte for byte a set that passed the emulator test on $(record_field "$MATCH" emulator_test_at), so it is not run again."
+                record_build "$(record_field "$MATCH" emulator_test_at)" "$(record_field "$MATCH" emulator_test_commit)" "$NEW_BINS" \
+                    "static checks; the emulator test passed with these same binaries at $(record_field "$MATCH" emulator_test_commit | cut -c 1-7)" \
+                    "$(record_field "$MATCH" emulator_test)"
+            else
+                say "$FEWEST translated binaries are new, gone or different even from the closest set that passed the emulator test, so the bootstrap runs once more for the emulator test, keeping the binaries just built (--reuse-build)."
+                REUSE_ARGS=("${BOOT_ARGS[@]}"); (( HAS_REUSE )) || REUSE_ARGS+=(--reuse-build)
+                run bash "$WT/$BOOT_PATH" "${REUSE_ARGS[@]}" || boot_failed
+                record_build "$NOW" "$(git -C "$WT" rev-parse HEAD)" "$(binaries_list "$WT")" "static checks and the emulator test" \
+                    "$(verify_results "$WT" emulator)"
+            fi
+        fi ;;
+    full)
+        [[ -n $WHY ]] && say "Not reusing a verified build: $WHY. The bootstrap runs in full."
+        say "Running branch $BRANCH's own bootstrap, which installs the tools, gets the firmware and builds VOT2G. This takes a while; its progress is printed as it goes."
+        run bash "$WT/$BOOT_PATH" "${BOOT_ARGS[@]}" || boot_failed
+        if partial="$(boot_partial_flag "${BOOT_ARGS[@]}")"; then
+            say "The bootstrap ran with $partial, which leaves out some of its checks, so this build is not recorded as verified."
+        elif [[ $OS == 4.2.1 ]]; then
+            record_build "$NOW" "$HEAD_NOW" "$( [[ $SETUP_DRY_RUN == 1 ]] || binaries_list "$WT")" "static checks and the emulator test" \
+                "$(verify_results "$WT" emulator)"
+        else
+            record_build "" "" "" "the build and the decompilation (the 3.1.3 bootstrap has no emulator test)" ""
+        fi
+        ;;
+esac
 if [[ $SETUP_DRY_RUN == 1 ]]; then say "In a real run the build would now be done, with the payload at $TAR."
 else say "The build is done. The VOT2G payload for the $(dev_name "$DEVICE") on iOS $OS is $TAR."; fi
 
@@ -793,3 +933,20 @@ case "$INSTALL" in
 esac
 
 say "Setup finished: $(dev_name "$DEVICE"), iOS $OS, built from branch $BRANCH in $WT."
+
+# ---------------------------------------------------------------- 9. sharing the verified build (opt-in)
+# Only after a run that recorded a new verified build, and only for a record not shared yet. Nothing
+# leaves this computer without the upload script showing it and asking first (or --upload-records --yes).
+if (( UPLOAD )) && [[ $SETUP_DRY_RUN == 1 ]]; then
+    note "[dry-run] with a new verified build, run setup/upload_records.py --only <its record>"
+elif [[ -n $NEW_RECORD && -z $(record_field "$NEW_RECORD" uploaded) ]]; then
+    UP_ARGS=(--only "$NEW_RECORD"); [[ $SETUP_ASSUME_YES == 1 ]] && UP_ARGS+=(--yes)
+    if (( UPLOAD )) || { [[ $SETUP_ASSUME_YES != 1 ]] && ask_yn "Share this verified build's hashes with the VOT2G project, so others can compare their builds with it? The upload script shows exactly what it would send, without any of your paths or names, and asks again before sending. It needs the GitHub command gh, logged in, and opens a pull request." no; }; then
+        if have python3; then
+            python3 -I "$SETUP_HOME/setup/upload_records.py" "${UP_ARGS[@]}" \
+                || say "The hashes were not shared (see above); setup itself is done. To try again later: python3 setup/upload_records.py --only $NEW_RECORD"
+        else
+            say "Sharing needs python3, which this computer does not have; setup itself is done."
+        fi
+    fi
+fi

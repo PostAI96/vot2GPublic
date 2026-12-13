@@ -67,8 +67,15 @@ Setup checks the branch it needs out into its own folder inside this clone (`wor
 `worktrees/421`, `worktrees/BSI-Legacy` or `worktrees/vot2g-piezo`), so you never switch branches yourself, and keeps the
 downloaded firmware once for all of them in `firmware/`. To set up a second device, run `./setup.sh`
 again from the same folder: each branch keeps its own build, and the firmware is not downloaded twice.
-To install a device later, run `./setup.sh` again for that device: it runs its branch's build again
-for that device, reusing what is already there, before installing.
+To install a device later, run `./setup.sh` again for that device. When that branch's build already
+passed every check for the same device and answers, at the same commit and with the payload unchanged,
+setup reuses it and goes straight to the install (each branch keeps its verified builds in its own
+worktree, on this computer only; `--rebuild` runs everything again). After a `git pull` on `421` it
+builds again with the static checks only, and runs the emulator test as well only if a translated
+binary changed; otherwise it runs the branch's build again. Sharing a verified build's hashes with the
+project, to compare builds, is optional: setup offers it (default no), and `python3
+setup/upload_records.py` shows exactly what it would send, without your paths or names, and asks
+before opening a pull request; `--compare` checks your builds against the shared ones.
 
 ## History: from Slide Rule to ARMv6
 
