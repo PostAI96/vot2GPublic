@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # shellcheck disable=SC2154  # device_type, ipsw_jailbreak, sha1sum, FirmwareBundle, ... are restore.sh's
 # VOT2G hooks for Legacy iOS Kit's restore.sh. Sourced by restore.sh near its top (the VOT2G patch,
-# scripts/vot2g/patch_restore.py, adds the source line, --vot2g and six one-line hook calls); not run directly.
+# scripts/vot2g/patch_restore.py, adds the source line, --vot2g and seven one-line hook calls); not run directly.
 #
 # What --vot2g does (a jailbroken restore of the device and version the payload was built for, as
 # written next to it in vot2g.target by setup.sh or bootstrap.sh, "<device> <version>": iPhone1,1,
@@ -16,7 +16,30 @@
 #     stays, and the VOT2G tar is counted on top like every other tar;
 #   * checks before building that the first grow of the root filesystem fits (see below);
 #   * names the custom IPSW ...-VOT2G-<first 8 hex of the tar's SHA-1>, so a rebuilt tar never
-#     reuses an older custom IPSW by mistake.
+#     reuses an older custom IPSW by mistake (on 4.2.1 also -LD1, for the lockdownd patch below);
+#   * on 4.2.1 (iPhone1,2 and iPod2,1) patches /usr/libexec/lockdownd in the custom IPSW, through
+#     the ipsw tool's FilesystemPatches as Legacy iOS Kit's hacktivation does, so that it keeps
+#     SupportsAccessibility and AccessibilityLanguages (VoiceOver's Language Rotor list is built
+#     from them), and after the build checks that the lockdownd in the custom IPSW is the patched one.
+#
+# The lockdownd patch (scripts/vot2g/lockdownd/, made and checked by lockdownd_patches.py there).
+# Apple's 4.2.1 lockdownd (the same file on both devices) removes those two keys from the
+# com.apple.mobile.iTunes domain for these models (_twiddle_checkpoint); one branch skips that.
+# restore.sh's ipsw_prepare_bundle writes the bundle's Info.plist with an empty FilesystemPatches
+# dictionary, or, with hacktivation (ipsw_hacktivate=1 and not hacktivate_dap), a "Hacktivation"
+# entry that patches usr/libexec/lockdownd with lockdownd.patch, which ipsw_prepare_jailbreak then
+# copies in from Legacy iOS Kit's Down_iPhone1,2_4.2.1_8C148.bundle. Just before the ipsw tool runs
+# (the "check" hook), with hacktivation that lockdownd.patch is checked to be the one VOT2G knows and
+# replaced by VOT2G's combined patch (VOT2G + hacktivation); without it, the empty dictionary becomes
+# a "VOT2G" entry with vot2g_lockdownd.patch. The ipsw tool applies these patches before it merges
+# the tars. When a patch fails it says "patch failed" and stops without an IPSW, but exits 0 (then
+# restore.sh's own check finds no temp.ipsw); a patch is not checked against the file it patches,
+# and a tar merged afterwards can replace the file. So right after the tool (the "verify" hook) the
+# lockdownd is taken out of the new IPSW's root filesystem (unencrypted; Legacy iOS Kit's dmg and
+# hfsplus) and its SHA-1 compared; a wrong one removes temp.ipsw and stops. Tried on 2026-12-12 with
+# Legacy iOS Kit's own ipsw, dmg and hfsplus and Apple's 4.2.1 IPSWs: the iPod touch 2G's patched
+# (c9f7097f...), the iPhone 3G's with hacktivation (6ab41fee...), and a tar carrying Apple's lockdownd
+# caught (247ed5cf...).
 #
 # How the ipsw tool sizes the partition (LukeZGD/daibutsuCFW, src/xpwn/ipsw-patch/main.c):
 # RootFilesystemSize (420 for iPhone1,1 on 3.x, set in restore.sh's ipsw_prepare_bundle) + every
@@ -38,11 +61,25 @@
 #     no one at the keyboard it stops.
 #
 # Settings (environment or before sourcing): ipsw_vot2g=1 (same as --vot2g), vot2g_tar=<path>
-# (default <Legacy iOS Kit>/build/ipsw/vot2g.tar). For tests: VOT2G_TEST_TTY=1 treats the input as a
-# keyboard.
+# (default <Legacy iOS Kit>/build/ipsw/vot2g.tar), vot2g_lockdownd_dir=<folder with the lockdownd
+# patches> (default: lockdownd/ next to this file), vot2g_lockdownd_verify=0 skips the check of the
+# built IPSW's lockdownd (it needs about 1.2 GB of free space for a moment). For tests:
+# VOT2G_TEST_TTY=1 treats the input as a keyboard; the vot2g_lockdownd_sha1_* and
+# vot2g_lik_hact_patch_sha1 values below can be set from the environment.
 
-export VOT2G_HOOKS_VERSION=5
+export VOT2G_HOOKS_VERSION=6
 ipsw_vot2g="${ipsw_vot2g:-0}"
+vot2g_hooks_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd)"
+vot2g_lockdownd_dir="${vot2g_lockdownd_dir:-$vot2g_hooks_dir/lockdownd}"
+vot2g_lockdownd_verify="${vot2g_lockdownd_verify:-1}"
+# SHA-1s (scripts/vot2g/lockdownd/SHA1SUMS): the two patch files, the lockdownd each one makes from
+# Apple's (247ed5cf...), and Legacy iOS Kit's own hacktivation patch for this lockdownd.
+vot2g_lockdownd_patch_sha1="19ac9b0b981a34c85ebec3d8696c84cffeaf7fc6"
+vot2g_lockdownd_hact_patch_sha1="3d560b6afae86879c84d1705c3dc47bccf7f9782"
+vot2g_lockdownd_sha1_vot="${vot2g_lockdownd_sha1_vot:-c9f7097f6a2467bca18e0a06e3b65f55331f2f47}"
+vot2g_lockdownd_sha1_hact="${vot2g_lockdownd_sha1_hact:-6ab41fee6b43a01c7a75c932f13b2f9f0618b6e1}"
+vot2g_lik_hact_patch_sha1="${vot2g_lik_hact_patch_sha1:-7e7a2098aea45a3aab94b9a31d09e8d2ec02c98e}"
+vot2g_lockdownd_expect=""   # set by vot2g_lockdownd_prepare, checked by vot2g_hook_verify
 # The ipsw tool first grows the stock root filesystem in one step to RootFilesystemSize + tars,
 # before it adds -S. The stock iPhone1,1 3.1.3 root filesystem is completely full and its
 # allocation bitmap covers exactly 512 MiB (16384 bytes at 4 KiB blocks), so that first step fails
@@ -81,6 +118,16 @@ vot2g_applies() {
     return 1
 }
 
+# True when this restore also gets the lockdownd patch: a VOT2G restore of an iPhone 3G or iPod touch
+# 2G to 4.2.1 (the lockdownd the patch was made for; see the top of this file).
+vot2g_lockdownd_applies() {
+    vot2g_applies || return 1
+    case "$device_type $device_target_vers" in
+        "iPhone1,2 4.2.1"|"iPod2,1 4.2.1") return 0 ;;
+    esac
+    return 1
+}
+
 # The target IPSW must be Apple's own (see the guards above). ipsw_path is the selected target
 # IPSW without ".ipsw" (restore.sh's menu_ipsw_browse).
 vot2g_guard_target() {
@@ -90,7 +137,7 @@ vot2g_guard_target() {
     [[ $name == *_Custom* ]] || return 0
     stock="${device_type}_${device_target_vers}_${device_target_build}_Restore.ipsw"
     error "The target IPSW you selected, $name.ipsw, is a custom IPSW. The target IPSW must be Apple's own stock IPSW: $stock for this device and version." \
-          "* Select $stock as the target IPSW instead. With --vot2g on, Legacy iOS Kit finds the VOT2G custom IPSW (${device_type}_${device_target_vers}_${device_target_build}_Custom...-VOT2G-<hash>.ipsw, next to restore.sh) by its name and restores from it (\"Found existing Custom IPSW\"). Given a custom IPSW as the target, it would build a new custom IPSW from it, without VOT2G. Nothing was changed."
+          "* Select $stock as the target IPSW instead. With --vot2g on, Legacy iOS Kit finds the VOT2G custom IPSW (${device_type}_${device_target_vers}_${device_target_build}_Custom...-VOT2G-<hash>.ipsw, on 4.2.1 ending in -LD1, next to restore.sh) by its name and restores from it (\"Found existing Custom IPSW\"). Given a custom IPSW as the target, it would build a new custom IPSW from it, without VOT2G. Nothing was changed."
 }
 
 # A VOT2G payload waits for this device and version, but --vot2g is off (see the guards above).
@@ -148,6 +195,9 @@ vot2g_hook_custom_name() {
     else
         ipsw_custom+="-VOT2G"
     fi
+    # LD1: this custom IPSW has the lockdownd patch (version 1), so one made before it is not reused.
+    vot2g_lockdownd_applies && ipsw_custom+="-LD1"
+    return 0
 }
 
 # Called from ipsw_preference_set, right after Legacy iOS Kit's "expanded by ... MB" line.
@@ -178,10 +228,18 @@ vot2g_hook_prepare() {
     JBFiles+=("vot2g.tar")
 }
 
-# Called from ipsw_prepare_jailbreak just before the ipsw tool runs: the tool first grows the stock
-# root filesystem to RootFilesystemSize + every tar (whole MiB), which must stay within the limit.
+# Called from ipsw_prepare_jailbreak just before the ipsw tool runs, after ipsw_prepare_bundle wrote
+# the bundle's Info.plist and Legacy iOS Kit copied its hacktivation patch in: the size check below,
+# then the lockdownd patch on 4.2.1.
 vot2g_hook_check() {
     vot2g_applies || return 0
+    vot2g_check_first_grow
+    vot2g_lockdownd_prepare
+}
+
+# The ipsw tool first grows the stock root filesystem to RootFilesystemSize + every tar (whole MiB),
+# which must stay within the limit.
+vot2g_check_first_grow() {
     local base sum=0 f n words add=0 w prev=""
     base="$(sed -n 's|.*<key>RootFilesystemSize</key><integer>\([0-9]*\)</integer>.*|\1|p' "$FirmwareBundle/Info.plist" 2>/dev/null | head -1)"
     if [[ -z $base ]]; then
@@ -203,4 +261,110 @@ vot2g_hook_check() {
         error "VOT2G: the ipsw tool would have to grow the stock root filesystem to $(( base + sum )) MiB in one step; above $limit MiB that fails on the iPhone 2G 3.1.3 image" \
               "* The stock image is full and its allocation bitmap covers $limit MiB. Build a smaller payload (fewer voices with bootstrap.sh --tts, or --english-only)."
     fi
+}
+
+vot2g_sha1_of() { # <file>: its SHA-1, or nothing
+    [[ -f $1 ]] || return 0
+    $sha1sum "$1" | awk '{print $1}'
+}
+
+# A patch file in vot2g_lockdownd_dir must be there and have its recorded SHA-1.
+vot2g_lockdownd_patch_file() { # <name> <sha1>
+    local f="$vot2g_lockdownd_dir/$1" have
+    if [[ ! -s $f ]]; then
+        error "VOT2G: the lockdownd patch $f is missing." \
+              "* It comes with VOT2G (scripts/vot2g/lockdownd/); run the VOT2G bootstrap or setup again, which copies it next to restore_hooks.sh. Nothing was built."
+    fi
+    have="$(vot2g_sha1_of "$f")"
+    if [[ $have != "$2" ]]; then
+        error "VOT2G: the lockdownd patch $f is not the one VOT2G made (SHA-1 $have, expected $2)." \
+              "* Get it again from VOT2G (scripts/vot2g/lockdownd/). Nothing was built."
+    fi
+}
+
+# Part of the "check" hook, on 4.2.1 only: puts the lockdownd patch into the bundle the ipsw tool
+# reads (see the top of this file).
+vot2g_lockdownd_prepare() {
+    vot2g_lockdownd_applies || return 0
+    local plist="$FirmwareBundle/Info.plist" src have n content
+    local empty='<key>FilesystemPatches</key><dict/>'
+    local entry='<key>FilesystemPatches</key><dict><key>VOT2G</key><array><dict><key>Action</key><string>Patch</string><key>File</key><string>usr/libexec/lockdownd</string><key>Patch</key><string>vot2g_lockdownd.patch</string></dict></array></dict>'
+    if [[ -z ${FirmwareBundle:-} || ! -s $plist ]]; then
+        error "VOT2G: no firmware bundle Info.plist ($plist) to add the lockdownd patch to." \
+              "* Legacy iOS Kit's restore.sh may have changed; report it. Nothing was built."
+    fi
+    # Both patch files are checked first, so a missing one stops before anything is changed.
+    vot2g_lockdownd_patch_file vot2g_lockdownd.patch "$vot2g_lockdownd_patch_sha1"
+    vot2g_lockdownd_patch_file vot2g_hact_lockdownd.patch "$vot2g_lockdownd_hact_patch_sha1"
+    if [[ ${ipsw_hacktivate:-} == 1 && ${hacktivate_dap:-} != 1 ]]; then
+        # Legacy iOS Kit's hacktivation patches lockdownd itself: its lockdownd.patch becomes VOT2G's
+        # combined patch (the same hacktivation change, plus VOT2G's), if it is the one VOT2G knows.
+        if ! grep -qF '<key>Hacktivation</key>' "$plist" || ! grep -qF '<string>usr/libexec/lockdownd</string>' "$plist"; then
+            error "VOT2G: hacktivation is on, but $plist has no Hacktivation entry for usr/libexec/lockdownd." \
+                  "* Legacy iOS Kit's restore.sh may have changed; report it. Nothing was built."
+        fi
+        have="$(vot2g_sha1_of "$FirmwareBundle/lockdownd.patch")"
+        if [[ $have != "$vot2g_lik_hact_patch_sha1" ]]; then
+            error "VOT2G: Legacy iOS Kit's hacktivation patch for lockdownd ($FirmwareBundle/lockdownd.patch, SHA-1 ${have:-missing}) is not the one VOT2G's combined patch was made for (SHA-1 $vot2g_lik_hact_patch_sha1)." \
+                  "* Legacy iOS Kit has changed its hacktivation, so VOT2G's lockdownd patch has to be made again for it. Restore without hacktivation, or report it. Nothing was built."
+        fi
+        src="$vot2g_lockdownd_dir/vot2g_hact_lockdownd.patch"
+        cp -f "$src" "$FirmwareBundle/lockdownd.patch" || error "VOT2G: could not copy $src into $FirmwareBundle"
+        [[ "$(vot2g_sha1_of "$FirmwareBundle/lockdownd.patch")" == "$vot2g_lockdownd_hact_patch_sha1" ]] \
+            || error "VOT2G: the combined lockdownd patch did not copy correctly into $FirmwareBundle"
+        vot2g_lockdownd_expect="$vot2g_lockdownd_sha1_hact"
+        log "VOT2G: lockdownd: Legacy iOS Kit's hacktivation patch replaced by VOT2G's combined patch (hacktivation, and keeping SupportsAccessibility and AccessibilityLanguages)"
+        return 0
+    fi
+    # No lockdownd patch from Legacy iOS Kit: its empty FilesystemPatches dictionary gets VOT2G's entry.
+    n="$(grep -oF "$empty" "$plist" | wc -l | tr -d ' ')"
+    if [[ $n != 1 ]]; then
+        error "VOT2G: expected exactly one empty FilesystemPatches dictionary in $plist, found $n." \
+              "* Legacy iOS Kit's restore.sh may have changed; report it. Nothing was built."
+    fi
+    src="$vot2g_lockdownd_dir/vot2g_lockdownd.patch"
+    cp -f "$src" "$FirmwareBundle/vot2g_lockdownd.patch" || error "VOT2G: could not copy $src into $FirmwareBundle"
+    content="$(cat "$plist")"
+    # Prefix and suffix around the one match (bash 3.2 keeps quotes in a ${var/pattern/"string"}).
+    printf '%s\n' "${content%%"$empty"*}$entry${content#*"$empty"}" > "$plist"
+    if ! grep -qF "$entry" "$plist" || grep -qF "$empty" "$plist"; then
+        error "VOT2G: could not add the lockdownd patch to $plist"
+    fi
+    vot2g_lockdownd_expect="$vot2g_lockdownd_sha1_vot"
+    log "VOT2G: lockdownd: patch added to the custom IPSW (keeps SupportsAccessibility and AccessibilityLanguages, for VoiceOver's Language Rotor)"
+}
+
+# Called from ipsw_prepare_jailbreak right after the ipsw tool: on 4.2.1, the lockdownd in the new
+# IPSW's root filesystem must be the patched one (the ipsw tool exits 0 even when a patch fails).
+vot2g_hook_verify() {
+    vot2g_lockdownd_applies || return 0
+    [[ -n $vot2g_lockdownd_expect ]] || return 0
+    [[ -e temp.ipsw ]] || return 0   # restore.sh's own check right after says the IPSW was not made
+    if [[ $vot2g_lockdownd_verify == 0 ]]; then
+        warn "VOT2G: not checking the lockdownd in the custom IPSW (vot2g_lockdownd_verify=0)"
+        return 0
+    fi
+    local plist="$FirmwareBundle/Info.plist" rootfs have d="vot2g_lockdownd_check"
+    rootfs="$(sed -n 's|.*<key>RootFilesystem</key><string>\([^<]*\)</string>.*|\1|p' "$plist" 2>/dev/null | head -1)"
+    [[ -n $rootfs ]] || error "VOT2G: could not read RootFilesystem from $plist to check the lockdownd in the custom IPSW"
+    log "VOT2G: checking the lockdownd in the custom IPSW ($rootfs)"
+    rm -rf vot2g_lockdownd_check
+    mkdir -p "$d"
+    if declare -F file_extract_from_archive >/dev/null; then
+        file_extract_from_archive temp.ipsw "$rootfs" "$d"
+    else
+        unzip -o -j -q temp.ipsw "$rootfs" -d "$d"
+    fi
+    [[ -s $d/$rootfs ]] && "$dir/dmg" extract "$d/$rootfs" "$d/rootfs.raw" > /dev/null 2>&1
+    rm -f "${d:?}/${rootfs:?}"
+    [[ -s $d/rootfs.raw ]] && "$dir/hfsplus" "$d/rootfs.raw" extract usr/libexec/lockdownd "$d/lockdownd" > /dev/null 2>&1
+    have="$(vot2g_sha1_of "$d/lockdownd")"
+    rm -rf vot2g_lockdownd_check
+    if [[ $have == "$vot2g_lockdownd_expect" ]]; then
+        log "VOT2G: the custom IPSW's lockdownd is the patched one (SHA-1 $have)"
+        return 0
+    fi
+    rm -f temp.ipsw
+    error "VOT2G: the lockdownd in the custom IPSW is not the patched one (SHA-1 ${have:-not found}, expected $vot2g_lockdownd_expect). The custom IPSW was removed." \
+          "* A jailbreak tar may carry its own usr/libexec/lockdownd (tars are merged after the patch), or this IPSW's lockdownd is not Apple's 4.2.1 one. Without the patch, VoiceOver's Language Rotor list stays empty until the first-boot job fills it."
 }

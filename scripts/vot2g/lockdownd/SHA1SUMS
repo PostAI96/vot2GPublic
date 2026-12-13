@@ -1,0 +1,12 @@
+# SHA-1s for the VOT2G lockdownd patches (iOS 4.2.1 8C148, iPhone1,2 and iPod2,1). Checked by
+# lockdownd_patches.py (check, verify-stock) and by restore_hooks.sh before it uses a patch.
+# The patch files (grep -v '^#' SHA1SUMS | shasum -c -):
+19ac9b0b981a34c85ebec3d8696c84cffeaf7fc6  vot2g_lockdownd.patch
+3d560b6afae86879c84d1705c3dc47bccf7f9782  vot2g_hact_lockdownd.patch
+# /usr/libexec/lockdownd (602,320 bytes), for reference (not files in this folder):
+#   247ed5cfb08f51913ee878cacb3ca5358d340c8e  Apple's 4.2.1 lockdownd (same on both devices)
+#   c9f7097f6a2467bca18e0a06e3b65f55331f2f47  after vot2g_lockdownd.patch
+#   6ab41fee6b43a01c7a75c932f13b2f9f0618b6e1  after vot2g_hact_lockdownd.patch (VOT2G + hacktivation)
+#   94f4785679e63032ec724abce54cf3792c2fe5f4  after Legacy iOS Kit's hacktivation patch alone
+#   7e7a2098aea45a3aab94b9a31d09e8d2ec02c98e  Legacy iOS Kit's hacktivation patch itself
+#                                             (resources/firmware/FirmwareBundles/Down_iPhone1,2_4.2.1_8C148.bundle/lockdownd.patch)

@@ -59,7 +59,8 @@
 set -uo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 for f in scripts/vot2g/lib.sh scripts/vot2g/deps.sh scripts/vot2g/firmware.sh scripts/vot2g/firmware.conf \
-         scripts/vot2g/payload.py scripts/vot2g/patch_restore.py scripts/vot2g/restore_hooks.sh; do
+         scripts/vot2g/payload.py scripts/vot2g/patch_restore.py scripts/vot2g/restore_hooks.sh \
+         scripts/vot2g/lockdownd/vot2g_lockdownd.patch scripts/vot2g/lockdownd/vot2g_hact_lockdownd.patch; do
     [[ -f $HERE/$f ]] || { echo "STOPPED: $f is missing; this VOT2G checkout is incomplete (git pull, or use the branch that has scripts/vot2g/)." >&2; exit 1; }
 done
 export VOT2G_REPO="$HERE"
@@ -170,6 +171,10 @@ else
 fi
 run mkdir -p "$LIK_DIR/scripts/vot2g" "$LIK_DIR/build/ipsw"
 run cp -f "$HERE/scripts/vot2g/restore_hooks.sh" "$LIK_DIR/scripts/vot2g/restore_hooks.sh"
+# The lockdownd patches the hooks use for 4.2.1 (scripts/vot2g/lockdownd/), next to them.
+run mkdir -p "$LIK_DIR/scripts/vot2g/lockdownd"
+run cp -f "$HERE/scripts/vot2g/lockdownd/vot2g_lockdownd.patch" "$HERE/scripts/vot2g/lockdownd/vot2g_hact_lockdownd.patch" \
+    "$HERE/scripts/vot2g/lockdownd/SHA1SUMS" "$LIK_DIR/scripts/vot2g/lockdownd/"
 if [[ $VOT2G_DRY_RUN == 1 ]]; then
     run py "$HERE/scripts/vot2g/patch_restore.py" "$LIK_DIR/restore.sh"
 else

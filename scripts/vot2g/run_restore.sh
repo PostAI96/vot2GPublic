@@ -15,6 +15,12 @@ if [[ ${1:-} == --lik ]]; then LIK="$2"; shift 2; fi
 mkdir -p "$LIK/scripts/vot2g"
 cmp -s "$VOT2G_LIB_DIR/restore_hooks.sh" "$LIK/scripts/vot2g/restore_hooks.sh" \
     || cp -f "$VOT2G_LIB_DIR/restore_hooks.sh" "$LIK/scripts/vot2g/restore_hooks.sh"
+# The lockdownd patches the hooks use for 4.2.1, next to them.
+mkdir -p "$LIK/scripts/vot2g/lockdownd"
+for f in vot2g_lockdownd.patch vot2g_hact_lockdownd.patch SHA1SUMS; do
+    cmp -s "$VOT2G_LIB_DIR/lockdownd/$f" "$LIK/scripts/vot2g/lockdownd/$f" \
+        || cp -f "$VOT2G_LIB_DIR/lockdownd/$f" "$LIK/scripts/vot2g/lockdownd/$f" || die "could not copy lockdownd/$f into $LIK/scripts/vot2g"
+done
 if ! py "$VOT2G_LIB_DIR/patch_restore.py" --check "$LIK/restore.sh" > /dev/null; then
     info "re-applying the VOT2G hooks to $LIK/restore.sh"
     py "$VOT2G_LIB_DIR/patch_restore.py" "$LIK/restore.sh" || die "could not patch $LIK/restore.sh (see the message above)"

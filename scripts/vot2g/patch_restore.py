@@ -8,7 +8,7 @@
   patch_restore.py --stdout <restore.sh>   print the patched file instead of writing it
 
 The hooks themselves live in scripts/vot2g/restore_hooks.sh (sourced by restore.sh). This script
-adds only a source line, the --vot2g option, its help line and six one-line hook calls, each
+adds only a source line, the --vot2g option, its help line and seven one-line hook calls, each
 tagged "# VOT2G-HOOK:<id>" (the help line, inside restore.sh's help text, is matched by its text). Every insertion point is found by an exact line of Legacy iOS Kit's
 restore.sh inside a named function; if Legacy iOS Kit changes one of those lines, the patch stops
 and names the line rather than guessing.
@@ -19,7 +19,7 @@ import re
 import sys
 
 TAG = "# VOT2G-HOOK:"
-IDS = ["source", "help", "arg", "stash", "prefs", "name", "prepare", "check"]
+IDS = ["source", "help", "arg", "stash", "prefs", "name", "prepare", "check", "verify"]
 PREPARE_ORIG = '    ExtraArgs+=" -S $system_partition_add"'
 HELP_LINE = "    --vot2g                   Add the VOT2G VoiceOver payload (iPhone1,1 3.1.3 with jailbreak; VOT2G overlay)"
 
@@ -47,6 +47,10 @@ LINES = {
     ],
     "check": [
         "    declare -F vot2g_hook_check >/dev/null && vot2g_hook_check  " + TAG + "check",
+    ],
+    # Right after the ipsw tool: on 4.2.1, checks the lockdownd in the IPSW it made.
+    "verify": [
+        "    declare -F vot2g_hook_verify >/dev/null && vot2g_hook_verify  " + TAG + "verify",
     ],
 }
 
@@ -112,6 +116,7 @@ def patch(lines):
     i = find(out, lo, hi, lambda l: l.startswith('    "$dir/ipsw" "$ipsw_path.ipsw" temp.ipsw $ExtraArgs'),
              'ipsw_prepare_jailbreak: "$dir/ipsw" "$ipsw_path.ipsw" temp.ipsw $ExtraArgs ...')
     plan.append((i, "check", None))
+    plan.append((i + 1, "verify", None))
     i = find(out, lo, hi, lambda l: l == PREPARE_ORIG, "ipsw_prepare_jailbreak: " + PREPARE_ORIG.strip())
     plan.append((i, "prepare", "replace"))
 

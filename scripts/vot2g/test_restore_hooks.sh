@@ -72,9 +72,61 @@ done
 size=$(( abs > 0 ? abs : min + add ))
 echo "FAKE-IPSW: minimum $min MiB, SystemPartitionSize $size MiB"
 (( min > size )) && echo "FAKE-IPSW: image larger than the partition"
-: > "$2"
+echo "root filesystem" > "$2"
+# FilesystemPatches, as the real tool applies them: every Patch entry of the bundle's Info.plist.
+# The "IPSW" records the SHA-1 of each patch file it applied. FAKE_PATCH_FAIL=1 says "patch failed"
+# and still makes the IPSW, with Apple's lockdownd in it: what the check after the build must catch
+# when the patch did not take (the real tool stops without an IPSW then, but a tar merged after the
+# patch can put Apple's lockdownd back, which the real tools showed it catches).
+plists=(FirmwareBundles/*/Info.plist)
+[[ ${#plists[@]} == 1 && -f ${plists[0]} ]] || { echo "FAKE-IPSW: expected one bundle Info.plist"; exit 1; }
+b="$(dirname "${plists[0]}")"
+for name in $(grep -oE '<key>Patch</key><string>[^<]*</string>' "${plists[0]}" | sed 's|.*<string>\(.*\)</string>|\1|'); do
+  [[ -f $b/$name ]] || { echo "FAKE-IPSW: missing patch $b/$name"; exit 1; }
+  sum="$(shasum -a 1 "$b/$name" | awk '{print $1}')"
+  echo "FAKE-IPSW: patching usr/libexec/lockdownd with $name ($sum)"
+  if [[ ${FAKE_PATCH_FAIL:-0} == 1 ]]; then echo "FAKE-IPSW: patch failed"; else echo "applied $sum" >> "$2"; fi
+done
+exit 0
 FAKE
 chmod 755 "$W/lik/bin/ipsw"
+
+# ---- the 4.2.1 lockdownd patch: the committed patches, and fakes of Legacy iOS Kit's dmg and hfsplus
+LD="$ROOT/scripts/vot2g/lockdownd"
+VOT_PSHA="$(awk '$2 == "vot2g_lockdownd.patch" {print $1}' "$LD/SHA1SUMS")"
+COMB_PSHA="$(awk '$2 == "vot2g_hact_lockdownd.patch" {print $1}' "$LD/SHA1SUMS")"
+# The "lockdownd" the fake hfsplus takes out of the fake IPSW, by the patch the fake ipsw applied.
+cat > "$W/lik/bin/dmg" <<'FAKE'
+#!/usr/bin/env bash
+[[ $1 == extract && -f $2 ]] && cp "$2" "$3"
+FAKE
+cat > "$W/lik/bin/hfsplus" <<FAKE
+#!/usr/bin/env bash
+[[ \$2 == extract && \$3 == usr/libexec/lockdownd ]] || exit 1
+if grep -q "applied $COMB_PSHA" "\$1"; then echo "lockdownd vot2g+hacktivation" > "\$4"
+elif grep -q "applied $VOT_PSHA" "\$1"; then echo "lockdownd vot2g" > "\$4"
+elif grep -q "applied" "\$1"; then echo "lockdownd other" > "\$4"
+else echo "lockdownd stock" > "\$4"; fi
+FAKE
+chmod 755 "$W/lik/bin/dmg" "$W/lik/bin/hfsplus"
+sha_of() { shasum -a 1 "$@" | awk '{print $1}'; }
+FAKE_SHA_VOT="$(echo "lockdownd vot2g" | sha_of)"; FAKE_SHA_HACT="$(echo "lockdownd vot2g+hacktivation" | sha_of)"
+# Legacy iOS Kit's own hacktivation patch for this lockdownd: the real one when the restore.sh under
+# test is in a Legacy iOS Kit checkout, else a stand-in (and the hooks are told its SHA-1).
+LIK_HACT="$(dirname "$RESTORE")/resources/firmware/FirmwareBundles/Down_iPhone1,2_4.2.1_8C148.bundle/lockdownd.patch"
+if [[ -s $LIK_HACT ]]; then
+  FIX_LIK_SHA=""; echo "INFO: Legacy iOS Kit's own hacktivation patch: $LIK_HACT"
+else
+  LIK_HACT="$W/lik_hact_lockdownd.patch"; echo "stand-in for Legacy iOS Kit's hacktivation patch" > "$LIK_HACT"
+  FIX_LIK_SHA="$(sha_of "$LIK_HACT")"; echo "INFO: no Legacy iOS Kit resources next to $RESTORE; a stand-in hacktivation patch"
+fi
+echo "some other hacktivation patch" > "$W/other_hact.patch"
+# The FilesystemPatches lines of restore.sh's own ipsw_prepare_bundle (hacktivation entry, or empty).
+sed -n '/^ipsw_prepare_bundle() {/,/^}/p' "$RESTORE" \
+  | sed -n '/^    if \[\[ \$ipsw_hacktivate == 1 && \$hacktivate_dap != 1 \]\]; then$/,/^    fi$/p' > "$W/fsp_block.sh"
+grep -qF '<key>FilesystemPatches</key><dict/>' "$W/fsp_block.sh" && grep -qF '<string>lockdownd.patch</string>' "$W/fsp_block.sh" \
+  && pass "restore.sh's ipsw_prepare_bundle writes an empty FilesystemPatches, or the Hacktivation entry for lockdownd.patch" \
+  || fail "restore.sh's ipsw_prepare_bundle: its FilesystemPatches lines are not what the lockdownd step expects"
 
 # The functions under test, taken verbatim from restore.sh, plus the hooks file it sources.
 {
@@ -85,6 +137,7 @@ ARG_LINE="$(grep -F '# VOT2G-HOOK:arg' "$RESTORE")"
 
 run_case() { # <name> <env assignments...>; prints the transcript
   local name="$1"; shift
+  rm -f "$W"/lik/*_Custom*.ipsw   # each case builds its own (else "Found existing Custom IPSW")
   ( cd "$W/lik/tmp1" || exit 1
     set +u   # restore.sh is not written for set -u
     # shellcheck disable=SC2163
@@ -92,12 +145,33 @@ run_case() { # <name> <env assignments...>; prints the transcript
     log() { echo "LOG: $*"; }; warn() { echo "WARN: $*"; }; print() { echo "$*"; }
     error() { echo "ERROR: $*"; exit 7; }
     select_yesno() { echo "ASK: $1"; [[ ${ANS:-} == y ]] && return 1 || return 0; }   # restore.sh's: 1 is yes
-    ipsw_prepare_bundle() { FirmwareBundle="FirmwareBundles/iPhone1,1_3.1.3_7E18.bundle"; }
+    ipsw_prepare_bundle() { # Info.plist as restore.sh writes it, with its own FilesystemPatches lines
+      local NewPlist
+      rm -rf FirmwareBundles temp.ipsw vot2g_lockdownd_check
+      if [[ $device_target_vers == 4.2.1 ]]; then
+        FirmwareBundle="FirmwareBundles/Down_${device_type}_4.2.1_8C148.bundle"
+      else
+        FirmwareBundle="FirmwareBundles/iPhone1,1_3.1.3_7E18.bundle"
+      fi
+      mkdir -p "$FirmwareBundle"; NewPlist="$FirmwareBundle/Info.plist"
+      { echo '<plist><dict>'; echo '<key>RootFilesystem</key><string>038-0015-002.dmg</string>'
+        echo '<key>RootFilesystemSize</key><integer>420</integer>'; } > "$NewPlist"
+      # restore.sh copies Legacy iOS Kit's Down_ bundle in, which has lockdownd.patch for the iPhone 3G.
+      [[ $device_type == iPhone1,2 && $device_target_vers == 4.2.1 ]] && cp "$LIK_HACT" "$FirmwareBundle/lockdownd.patch"
+      # shellcheck disable=SC1091
+      source "$W/fsp_block.sh"
+      [[ ${DUPFSP:-0} == 1 ]] && echo '<key>FilesystemPatches</key><dict/>' >> "$NewPlist"
+      return 0
+    }
+    file_extract_from_archive() { cp "$1" "${3:-.}/$2"; }
     ipsw_prepare_logos_convert() { :; }; ipsw_prepare_logos_add() { :; }; ipsw_bbreplace() { :; }
-    hacktivate_prepare() { :; }; ipsw_prepare_systemversion() { :; }
+    hacktivate_prepare() { hacktivate_patch="${HACTPATCH:-$LIK_HACT}"; }; ipsw_prepare_systemversion() { :; }
+    ipsw_hacktivate="${IH:-}"; hacktivate_dap="${DAP:-}"
+    vot2g_lockdownd_sha1_vot="$FAKE_SHA_VOT"; vot2g_lockdownd_sha1_hact="$FAKE_SHA_HACT"
+    [[ -n $FIX_LIK_SHA ]] && vot2g_lik_hact_patch_sha1="$FIX_LIK_SHA"
     dir="../bin"; jelbrek="../resources/jailbreak"; system_partition_add=500
     sha1sum="$(command -v sha1sum || echo 'shasum -a 1')"
-    device_type="${DT:-iPhone1,1}"; device_target_vers="${DV:-3.1.3}"; device_target_build="${DB:-7E18}"; target_vers_maj=3
+    device_type="${DT:-iPhone1,1}"; device_target_vers="${DV:-3.1.3}"; device_target_build="${DB:-7E18}"; target_vers_maj="${DV:-3}"; target_vers_maj="${target_vers_maj%%.*}"
     device_proc=1; ipsw_openssh=1; ipsw_jailbreak="${JB:-1}"; device_use_bb=0; ipsw_path="${IP:-../iPhone1,1_3.1.3_7E18_Restore}"
     mode="${MODE:-downgrade}"
     # shellcheck disable=SC1090
@@ -211,6 +285,93 @@ out="$(run_case waiting-notarget DT=iPhone1,2 DV=4.2.1 DB=8C148)"; echo "$out"
 ! grep -qE 'will NOT include|ASK:|ERROR' <<< "$out" && pass "a payload without vot2g.target: no warning" || fail "payload without vot2g.target warned or stopped"
 out="$(run_case stocktarget DT=iPhone1,2 DV=4.2.1 DB=8C148 IP=../iPhone1,2_4.2.1_8C148_Restore)"; echo "$out"
 ! grep -q 'ERROR' <<< "$out" && pass "Apple's stock IPSW as the target: not stopped" || fail "the stock IPSW was refused"
+
+# ---- the 4.2.1 lockdownd patch (iPhone1,2 and iPod2,1): into the bundle's FilesystemPatches, checked after the build
+mk "$W/lik/build/ipsw/vot2g.tar" 10485760; mk "$J/hacktivate_dap.tar" 10240
+T="$W/lik/tmp1"
+plist_of() { cat "$T"/FirmwareBundles/*/Info.plist; }
+nfsp() { grep -o '<key>FilesystemPatches</key>' <<< "$1" | wc -l | tr -d ' '; }
+EMPTY='<key>FilesystemPatches</key><dict/>'
+VOTENTRY='<key>FilesystemPatches</key><dict><key>VOT2G</key><array><dict><key>Action</key><string>Patch</string><key>File</key><string>usr/libexec/lockdownd</string><key>Patch</key><string>vot2g_lockdownd.patch</string></dict></array></dict>'
+HACTENTRY='<key>Patch</key><string>lockdownd.patch</string>'
+for dt in iPhone1,2 iPod2,1; do
+  echo "$dt 4.2.1" > "$W/lik/build/ipsw/vot2g.target"
+  out="$(run_case "lockdownd-$dt" VOTARG=--vot2g DT="$dt" DV=4.2.1 DB=8C148 IP="../${dt}_4.2.1_8C148_Restore")"; echo "$out"
+  p="$(plist_of)"; b="$(echo "$T"/FirmwareBundles/*)"
+  grep -qF "$VOTENTRY" <<< "$p" && ! grep -qF "$EMPTY" <<< "$p" && [[ $(nfsp "$p") == 1 ]] \
+    && pass "$dt 4.2.1: restore.sh's empty FilesystemPatches became the VOT2G lockdownd entry (still one FilesystemPatches)" || fail "$dt 4.2.1: Info.plist FilesystemPatches"
+  cmp -s "$b/vot2g_lockdownd.patch" "$LD/vot2g_lockdownd.patch" && pass "$dt 4.2.1: VOT2G's patch copied into the bundle" || fail "$dt 4.2.1: patch not in the bundle"
+  [[ $(grep -c 'FAKE-IPSW: patching' <<< "$out") == 1 ]] && grep -qF "FAKE-IPSW: patching usr/libexec/lockdownd with vot2g_lockdownd.patch ($VOT_PSHA)" <<< "$out" \
+    && pass "$dt 4.2.1: the ipsw tool patches lockdownd with VOT2G's patch, and nothing else" || fail "$dt 4.2.1: what the ipsw tool patched"
+  grep -qF "LOG: VOT2G: the custom IPSW's lockdownd is the patched one (SHA-1 $FAKE_SHA_VOT)" <<< "$out" && grep -q 'RC: 0' <<< "$out" && [[ ! -e $T/vot2g_lockdownd_check ]] \
+    && pass "$dt 4.2.1: the lockdownd taken out of the built IPSW is checked (and the work folder removed)" || fail "$dt 4.2.1: the check after the build"
+  grep -qE "NAME: \.\./${dt}_4\.2\.1_8C148_CustomJ-VOT2G-[0-9a-f]{8}-LD1$" <<< "$out" \
+    && pass "$dt 4.2.1: the custom IPSW name ends in -LD1, so a custom IPSW from before the patch is not reused" || fail "$dt 4.2.1: no -LD1 in the name"
+  if [[ $dt == iPhone1,2 ]]; then
+    cmp -s "$b/lockdownd.patch" "$LIK_HACT" && pass "iPhone1,2 4.2.1 without hacktivation: Legacy iOS Kit's own lockdownd.patch in the bundle is left alone (unused)" || fail "iPhone1,2: Legacy iOS Kit's lockdownd.patch changed"
+  fi
+done
+
+echo "iPhone1,2 4.2.1" > "$W/lik/build/ipsw/vot2g.target"
+out="$(run_case lockdownd-hacktivate VOTARG=--vot2g DT=iPhone1,2 DV=4.2.1 DB=8C148 IH=1)"; echo "$out"
+p="$(plist_of)"; b="$(echo "$T"/FirmwareBundles/*)"
+grep -qF '<key>Hacktivation</key>' <<< "$p" && grep -qF "$HACTENTRY" <<< "$p" && ! grep -qF '<key>VOT2G</key>' <<< "$p" && [[ $(nfsp "$p") == 1 ]] \
+  && pass "hacktivation: Info.plist keeps Legacy iOS Kit's Hacktivation entry, and no second one is added" || fail "hacktivation: Info.plist"
+cmp -s "$b/lockdownd.patch" "$LD/vot2g_hact_lockdownd.patch" && pass "hacktivation: lockdownd.patch is now VOT2G's combined patch" || fail "hacktivation: lockdownd.patch not replaced"
+[[ $(grep -c 'FAKE-IPSW: patching' <<< "$out") == 1 ]] && grep -qF "FAKE-IPSW: patching usr/libexec/lockdownd with lockdownd.patch ($COMB_PSHA)" <<< "$out" \
+  && pass "hacktivation: the ipsw tool patches lockdownd once, with the combined patch" || fail "hacktivation: what the ipsw tool patched"
+grep -qF "the custom IPSW's lockdownd is the patched one (SHA-1 $FAKE_SHA_HACT)" <<< "$out" && grep -q 'RC: 0' <<< "$out" \
+  && pass "hacktivation: the check after the build expects the combined lockdownd" || fail "hacktivation: the check after the build"
+grep -qE 'NAME: .*_CustomHJ-VOT2G-[0-9a-f]{8}-LD1$' <<< "$out" && pass "hacktivation: the name has Legacy iOS Kit's H and -LD1" || fail "hacktivation: the name"
+
+out="$(run_case lockdownd-hact-other VOTARG=--vot2g DT=iPhone1,2 DV=4.2.1 DB=8C148 IH=1 HACTPATCH="$W/other_hact.patch")"; echo "$out"
+grep -q "ERROR: VOT2G: Legacy iOS Kit's hacktivation patch for lockdownd (.*SHA-1 $(sha_of "$W/other_hact.patch")) is not the one VOT2G's combined patch was made for" <<< "$out" \
+  && ! grep -q 'FAKE-IPSW' <<< "$out" && pass "hacktivation with a hacktivation patch VOT2G does not know: stopped before the build" || fail "an unknown hacktivation patch was not refused"
+
+out="$(run_case lockdownd-dap VOTARG=--vot2g DT=iPhone1,2 DV=4.2.1 DB=8C148 IH=1 DAP=1)"; echo "$out"
+grep -qF "$VOTENTRY" <<< "$(plist_of)" && grep -qF "with vot2g_lockdownd.patch ($VOT_PSHA)" <<< "$out" && grep -q 'RC: 0' <<< "$out" \
+  && pass "hacktivation by data_ark (hacktivate_dap): no lockdownd patch from Legacy iOS Kit, so VOT2G's own entry" || fail "hacktivate_dap case"
+
+echo "iPod2,1 4.2.1" > "$W/lik/build/ipsw/vot2g.target"
+out="$(run_case lockdownd-patchfailed VOTARG=--vot2g DT=iPod2,1 DV=4.2.1 DB=8C148 FAKE_PATCH_FAIL=1)"; echo "$out"
+grep -q "ERROR: VOT2G: the lockdownd in the custom IPSW is not the patched one (SHA-1 $(echo "lockdownd stock" | sha_of), expected $FAKE_SHA_VOT). The custom IPSW was removed." <<< "$out" \
+  && [[ ! -e $T/temp.ipsw && ! -e $T/vot2g_lockdownd_check ]] && ! grep -q 'RC:' <<< "$out" \
+  && pass "an IPSW whose lockdownd is not the patched one is caught after the build: temp.ipsw removed, stopped" || fail "an unpatched lockdownd in the IPSW was not caught"
+out="$(run_case lockdownd-noverify VOTARG=--vot2g DT=iPod2,1 DV=4.2.1 DB=8C148 FAKE_PATCH_FAIL=1 vot2g_lockdownd_verify=0)"; echo "$out"
+grep -q 'WARN: VOT2G: not checking the lockdownd in the custom IPSW (vot2g_lockdownd_verify=0)' <<< "$out" && grep -q 'RC: 0' <<< "$out" \
+  && pass "vot2g_lockdownd_verify=0 skips the check after the build, with a warning" || fail "vot2g_lockdownd_verify=0"
+out="$(run_case lockdownd-twoempty VOTARG=--vot2g DT=iPod2,1 DV=4.2.1 DB=8C148 DUPFSP=1)"; echo "$out"
+grep -q 'ERROR: VOT2G: expected exactly one empty FilesystemPatches dictionary in .*, found 2' <<< "$out" && ! grep -q 'FAKE-IPSW' <<< "$out" \
+  && pass "two empty FilesystemPatches dictionaries: stopped before the build" || fail "two empty FilesystemPatches not refused"
+mkdir -p "$W/nolockdownd"
+out="$(run_case lockdownd-missing VOTARG=--vot2g DT=iPod2,1 DV=4.2.1 DB=8C148 vot2g_lockdownd_dir="$W/nolockdownd")"; echo "$out"
+grep -q "ERROR: VOT2G: the lockdownd patch $W/nolockdownd/vot2g_lockdownd.patch is missing" <<< "$out" && ! grep -q 'FAKE-IPSW' <<< "$out" \
+  && grep -qF "$EMPTY" <<< "$(plist_of)" && pass "missing lockdownd patch: a clear error before the build, Info.plist unchanged" || fail "missing lockdownd patch"
+cp "$LD/vot2g_lockdownd.patch" "$LD/vot2g_hact_lockdownd.patch" "$W/nolockdownd/"; echo x >> "$W/nolockdownd/vot2g_lockdownd.patch"
+out="$(run_case lockdownd-changed VOTARG=--vot2g DT=iPod2,1 DV=4.2.1 DB=8C148 vot2g_lockdownd_dir="$W/nolockdownd")"; echo "$out"
+grep -q "ERROR: VOT2G: the lockdownd patch $W/nolockdownd/vot2g_lockdownd.patch is not the one VOT2G made" <<< "$out" && ! grep -q 'FAKE-IPSW' <<< "$out" \
+  && pass "a changed lockdownd patch file: refused by its SHA-1" || fail "a changed lockdownd patch was used"
+
+# Untouched: other devices and versions, and 4.2.1 without --vot2g.
+untouched() { # <case name> <what> <env...>
+  local name="$1" what="$2"; shift 2
+  out="$(run_case "$name" "$@")"; echo "$out"
+  p="$(plist_of)"
+  grep -qF "$EMPTY" <<< "$p" && ! grep -qF '<key>VOT2G</key>' <<< "$p" && ! grep -q 'lockdownd' <<< "$(grep -v 'FAKE-IPSW: tar' <<< "$out")" \
+    && ! grep -q 'NAME: .*-LD1' <<< "$out" && ! ls "$T"/FirmwareBundles/*/vot2g_lockdownd.patch > /dev/null 2>&1 && grep -q 'RC: 0' <<< "$out" \
+    && pass "$what: no lockdownd patch, no -LD1, Info.plist as restore.sh wrote it" || fail "$what: touched by the lockdownd step"
+}
+rm -f "$W/lik/build/ipsw/vot2g.target"
+untouched untouched-2g313 "iPhone1,1 3.1.3 with --vot2g" VOTARG=--vot2g
+echo "iPhone1,2 3.1.3" > "$W/lik/build/ipsw/vot2g.target"
+untouched untouched-3g313 "iPhone1,2 3.1.3 with --vot2g" VOTARG=--vot2g DT=iPhone1,2 DV=3.1.3
+echo "iPod2,1 3.1.3" > "$W/lik/build/ipsw/vot2g.target"
+untouched untouched-ipod313 "iPod2,1 3.1.3 with --vot2g" VOTARG=--vot2g DT=iPod2,1 DV=3.1.3
+rm -f "$W/lik/build/ipsw/vot2g.target"
+untouched untouched-novot2g "iPod2,1 4.2.1 without --vot2g" DT=iPod2,1 DV=4.2.1 DB=8C148
+out="$(run_case untouched-hact-novot2g DT=iPhone1,2 DV=4.2.1 DB=8C148 IH=1)"; echo "$out"
+cmp -s "$(echo "$T"/FirmwareBundles/*)/lockdownd.patch" "$LIK_HACT" && ! grep -q 'VOT2G' <<< "$out" && grep -q 'RC: 0' <<< "$out" \
+  && pass "iPhone1,2 4.2.1 hacktivation without --vot2g: Legacy iOS Kit's own hacktivation patch, untouched" || fail "hacktivation without --vot2g was changed"
 
 rm -f "${W:?}/lik/build/ipsw/vot2g.tar"
 out="$(run_case notar VOTARG=--vot2g)"; echo "$out"
