@@ -7,8 +7,11 @@
 #   LD_CLASSIC    an ld64 that links armv6: ld-classic from Xcode or the command line tools on macOS;
 #                 on Linux cctools-port's (scripts/vot2g/build_cctools.sh), or any arm*-apple-darwin*-ld
 #   HFSPLUS       Legacy iOS Kit's hfsplus (reads the firmware images without mounting them)
+#                 Legacy iOS Kit is looked for in VOT2G_LIK_DIR, in VO2G_ROOT/Legacy-iOS-Kit, and, when
+#                 VO2G_ROOT is a git worktree of a clone (setup.sh's worktrees/<branch>), in that clone's
+#                 top folder (git's common dir, else the folder above worktrees/)
 #   LLVM_OBJDUMP  next to CLANG, else Homebrew's llvm, else Apple's, else PATH
-#   LDID          the repo's bin/, else the bootstrap's Legacy-iOS-Kit/bin/, else PATH
+#   LDID          the repo's bin/, else Legacy iOS Kit's bin/ (where HFSPLUS looks), else PATH
 # A tool that is not found stays as its bare name, so the error names it.
 # On Linux, cctools-port's unprefixed links (ld64, otool, lipo, nm) and the plutil stand-in in
 # $VOT2G_TOOLS/cctools/vot2g-bin go first on PATH, so the scripts' bare "otool", "lipo", "nm" and
@@ -36,6 +39,21 @@ _vot2g_plat_bins() { # <dir holding Legacy iOS Kit's bin/>: this platform's fold
     if [[ "$(uname -s)" == Darwin ]]; then printf '%s\n' "$1/bin/macos"; else printf '%s\n' "$1/bin/linux/$arch"; fi
 }
 
+# The Legacy iOS Kit folders to look in, in order. setup.sh builds in <clone>/worktrees/<branch>
+# (worktrees/421 in the public clone, worktrees/publish/421 in the private one) and keeps Legacy iOS
+# Kit in <clone>/Legacy-iOS-Kit, so a script run straight from a worktree finds it there too.
+_vot2g_lik_dirs() {
+    local common top
+    [[ -n ${VOT2G_LIK_DIR:-} ]] && printf '%s\n' "$VOT2G_LIK_DIR"
+    printf '%s\n' "$VO2G_ROOT/Legacy-iOS-Kit"
+    if common="$(git -C "$VO2G_ROOT" rev-parse --git-common-dir 2>/dev/null)" && [[ -n $common ]]; then
+        [[ $common == /* ]] || common="$VO2G_ROOT/$common"
+        top="$(cd "$common/.." 2>/dev/null && pwd)" && [[ -n $top && $top != "$VO2G_ROOT" ]] && printf '%s\n' "$top/Legacy-iOS-Kit"
+    fi
+    [[ $VO2G_ROOT == */worktrees/* ]] && printf '%s\n' "${VO2G_ROOT%%/worktrees/*}/Legacy-iOS-Kit"
+    return 0
+}
+
 if [[ -z ${CLANG:-} ]]; then
     CLANG="$(_vot2g_first_exe /opt/homebrew/opt/llvm/bin/clang /usr/local/opt/llvm/bin/clang \
         /home/linuxbrew/.linuxbrew/opt/llvm/bin/clang "$(xcrun --find clang 2>/dev/null)" \
@@ -57,12 +75,12 @@ if [[ -z ${LLVM_OBJDUMP:-} ]]; then
 fi
 if [[ -z ${LDID:-} ]]; then
     # shellcheck disable=SC2046
-    LDID="$(_vot2g_first_exe $(for d in $(_vot2g_plat_bins "$VO2G_ROOT") $(_vot2g_plat_bins "$VO2G_ROOT/Legacy-iOS-Kit"); do echo "$d/ldid"; done) \
+    LDID="$(_vot2g_first_exe $(for d in $(_vot2g_plat_bins "$VO2G_ROOT") $(_vot2g_lik_dirs | while IFS= read -r l; do _vot2g_plat_bins "$l"; done); do echo "$d/ldid"; done) \
         "$(command -v ldid 2>/dev/null)")" || LDID=ldid
 fi
 if [[ -z ${HFSPLUS:-} ]]; then
     # shellcheck disable=SC2046
-    HFSPLUS="$(_vot2g_first_exe $(for d in $(_vot2g_plat_bins "$VO2G_ROOT/Legacy-iOS-Kit") $(_vot2g_plat_bins "$VO2G_ROOT"); do echo "$d/hfsplus"; done) \
+    HFSPLUS="$(_vot2g_first_exe $(for d in $(_vot2g_lik_dirs | while IFS= read -r l; do _vot2g_plat_bins "$l"; done) $(_vot2g_plat_bins "$VO2G_ROOT"); do echo "$d/hfsplus"; done) \
         "$(command -v hfsplus 2>/dev/null)")" || HFSPLUS=""
 fi
 export CLANG LD_CLASSIC LLVM_OBJDUMP LDID HFSPLUS VOT2G_TOOLS
