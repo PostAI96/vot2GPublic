@@ -14,12 +14,22 @@
 # touch 1st generation; N45AP) or iPod2,1 (iPod touch 2nd generation; N72AP). --os: 3.1.3 (7E18, the
 # default) or 4.2.1 (8C148, iPhone 3G and iPod touch 2G only). The tar must be the one built for that
 # device and version (setup.sh and the bootstraps make it).
-# Before: "iproxy 2222 22" (libimobiledevice; Legacy iOS Kit ships iproxy in its bin folder) in
-# another terminal, and the phone unlocked. SSH settings as m5_deploy.sh: VOT2G_SSH_OPTS_EXTRA, and
-# VOT2G_SSH_WRAP (for example "sshpass -p alpine") for a password login.
+# Before: the phone connected by USB, booted and unlocked. iproxy (libimobiledevice) is started for
+# you: with the default --host (root@localhost; root@127.0.0.1 too), when nothing answers SSH on
+# --port, the script starts "iproxy <port> 22" itself (Legacy iOS Kit's, from its bin folder: the one
+# in VOT2G_LIK_DIR, ./Legacy-iOS-Kit here, or ../../Legacy-iOS-Kit as setup.sh lays out
+# worktrees/<branch>; else iproxy on the PATH; VOT2G_IPROXY names another), waits up to 10 seconds
+# (VOT2G_IPROXY_WAIT) for the phone's SSH to answer, and stops that iproxy when it ends. An iproxy
+# already running on the port (your own, or setup.sh's) is used and left running, so starting
+# "iproxy 2222 22" in another terminal by hand still works. VOT2G_NO_IPROXY=1: never start one. SSH
+# settings as m5_deploy.sh: VOT2G_SSH_OPTS_EXTRA, and VOT2G_SSH_WRAP (for example "sshpass -p alpine")
+# for a password login. The phone's host key is neither checked nor kept (as setup.sh: a restore gives
+# the phone a new one, and every device answers on the same localhost port).
 #
 # What it does, in order, stopping at the first problem:
-#   1. checks it is the --device model (uname) on the --os build (SystemVersion.plist), and that it has
+#   1. logs in over SSH (a failure there is reported as an SSH failure, not as the wrong device), then
+#      checks it is the --device model (uname, quoted when it is another) on the --os build
+#      (SystemVersion.plist), and that it has
 #      every command the install runs there (tar, grep, df, rm, launchctl, scp, and as needed cat,
 #      sleep, killall, and for --stash sh, readlink, ln, mkdir, chown, chmod, rmdir; a Legacy iOS Kit
 #      jailbreak has them all, and nothing uses wc), naming any that is missing;
@@ -100,6 +110,7 @@ case "$OS" in 3.1.3) BUILD=7E18 ;; 4.2.1) BUILD=8C148 ;; *) die "--os takes 3.1.
 # shellcheck disable=SC2054  # KexAlgorithms takes a comma-separated list
 SSH_OPTS=(-o HostKeyAlgorithms=+ssh-rsa -o PubkeyAcceptedAlgorithms=+ssh-rsa
           -o KexAlgorithms=+diffie-hellman-group14-sha1,diffie-hellman-group1-sha1
+          -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR
           -o ConnectTimeout=15 -o ServerAliveInterval=10)
 # shellcheck disable=SC2206
 SSH_OPTS+=(${VOT2G_SSH_OPTS_EXTRA:-})
@@ -108,6 +119,77 @@ WRAP=(${VOT2G_SSH_WRAP:-})
 ph()  { run ${WRAP[@]+"${WRAP[@]}"} ssh "${SSH_OPTS[@]}" -p "$PORT" "$HOST" "$@"; }
 put() { run ${WRAP[@]+"${WRAP[@]}"} scp -O -q "${SSH_OPTS[@]}" -P "$PORT" "$1" "$HOST:$2"; }
 get() { run ${WRAP[@]+"${WRAP[@]}"} scp -O -q "${SSH_OPTS[@]}" -P "$PORT" "$HOST:$1" "$2"; }
+
+# iproxy, as setup/lib.sh's ssh_reachable() and Legacy iOS Kit's device_iproxy() run it: forwards
+# 127.0.0.1:$PORT to the device's port 22. Only the one started here is stopped (when the script ends).
+# For tests: VOT2G_IPROXY=<a stand-in>; VOT2G_TEST_NO_HARDWARE=1 refuses to start any other.
+IPROXY_PID=""; IPROXY_LOG=""
+ssh_banner() { # <seconds>: whether an SSH server greets on 127.0.0.1:$PORT within that time (no login)
+    local banner=""
+    { exec 3<>"/dev/tcp/127.0.0.1/$PORT"; } 2>/dev/null || return 1
+    IFS= read -r -t "$1" banner <&3 || true
+    exec 3<&- 3>&-
+    [[ $banner == SSH-* ]]
+}
+find_iproxy() {
+    local d b
+    if [[ -n ${VOT2G_IPROXY:-} ]]; then echo "$VOT2G_IPROXY"; return 0; fi
+    [[ ${VOT2G_TEST_NO_HARDWARE:-0} != 1 ]] || die "test run without VOT2G_IPROXY: refusing to start iproxy"
+    detect_platform
+    for d in ${VOT2G_LIK_DIR:+"$VOT2G_LIK_DIR"} "$VOT2G_REPO/Legacy-iOS-Kit" "$VOT2G_REPO/../../Legacy-iOS-Kit"; do
+        b="$(lik_bin_dir "$d")"
+        [[ -x $b/iproxy ]] && { (cd "$b" && echo "$PWD/iproxy"); return 0; }
+    done
+    command -v iproxy
+}
+stop_iproxy() {
+    [[ -n $IPROXY_PID ]] && kill "$IPROXY_PID" 2>/dev/null
+    [[ -n $IPROXY_LOG ]] && rm -f "${IPROXY_LOG:?}"
+    IPROXY_PID=""; IPROXY_LOG=""; return 0
+}
+start_iproxy() { # when --host is this computer and nothing answers SSH on --port
+    local h="${HOST##*@}" ip said wait="${VOT2G_IPROXY_WAIT:-10}" deadline left
+    [[ $h == localhost || $h == 127.0.0.1 ]] || return 0
+    [[ ${VOT2G_NO_IPROXY:-0} != 1 ]] || return 0
+    if [[ $VOT2G_DRY_RUN == 1 ]]; then
+        info "[dry-run] when nothing answers SSH on port $PORT: start iproxy $PORT 22 until the end"
+        return 0
+    fi
+    if ssh_banner 8; then info "SSH answers on port $PORT (an iproxy already running): using it"; return 0; fi
+    ip="$(find_iproxy)" || ip=""
+    [[ -n $ip ]] || die "nothing answers SSH on port $PORT, and no iproxy was found to start (Legacy iOS Kit's bin folder, or libimobiledevice's iproxy on the PATH; VOT2G_IPROXY=<path> names one, or start \"iproxy $PORT 22\" yourself in another terminal). Nothing was changed."
+    IPROXY_LOG="$(mktemp "${TMPDIR:-/tmp}/vot2g-iproxy.XXXXXX")"
+    trap stop_iproxy EXIT; trap 'exit 130' INT; trap 'exit 143' TERM
+    "$ip" "$PORT" 22 -s 127.0.0.1 > "$IPROXY_LOG" 2>&1 &
+    IPROXY_PID=$!
+    info "nothing answered SSH on port $PORT: started $ip $PORT 22 (stopped again when this script ends)"
+    deadline=$(( SECONDS + wait ))
+    sleep 1
+    while :; do
+        left=$(( deadline - SECONDS )); (( left > 0 )) || left=1
+        if ssh_banner "$left"; then ok "the phone's SSH answers through iproxy on port $PORT"; return 0; fi
+        (( SECONDS < deadline )) || break
+        sleep 1
+    done
+    said="$(tr '\n' ' ' < "$IPROXY_LOG" | tr -s ' ' | cut -c 1-300)"
+    if ! kill -0 "$IPROXY_PID" 2>/dev/null; then
+        IPROXY_PID=""
+        die "the iproxy started here stopped at once${said:+ (it said: ${said% })}: another program may already use port $PORT (an iproxy started earlier without the phone? stop it, or give a free port with --port), or the phone is not connected by USB. Nothing was changed."
+    fi
+    die "no SSH answer from the $NAME within $wait seconds through iproxy on port $PORT${said:+ (iproxy said: ${said% })}. Check that it is connected by USB (a cable that carries data), booted to the Home screen and unlocked, and jailbroken with OpenSSH installed (Legacy iOS Kit's jailbreak installs it; otherwise install OpenSSH from Cydia). Nothing was changed."
+}
+ssh_login_failed() { # <ssh exit status>: stops, saying why logging in failed (ssh's own message is above)
+    local why="ssh could not connect or log in (its message is above)"
+    if [[ ${WRAP[0]:-} == *sshpass ]]; then
+        case "$1" in
+            5) why="the root password was refused (sshpass); the jailbreak's default is alpine" ;;
+            6) why="sshpass stopped at an unknown host key" ;;
+            255) ;;
+            *) why="ssh or sshpass stopped with status $1 (its message is above)" ;;
+        esac
+    fi
+    die "could not log in to the device over SSH at $HOST port $PORT: $why. The device has not been checked yet (this is not about which model it is). Is it connected by USB and unlocked, with OpenSSH installed (Cydia), and is the root password right? Nothing was changed."
+}
 STAMP="$(date +%Y%m%d-%H%M%S)"
 NEED_KB=$(( $(size_of "$TAR" 2>/dev/null || echo 0) / 1024 + 20480 ))
 if (( STASH )); then   # EXPERIMENTAL; see --stash above
@@ -136,9 +218,13 @@ PHONE_CMDS="tar grep df rm launchctl scp"
 CHECK_CMDS="for c in $PHONE_CMDS; do command -v \$c >/dev/null 2>&1 || printf '%s ' \$c; done; true"
 
 step "1. Checking the phone at $HOST port $PORT"
+start_iproxy
 if [[ $VOT2G_DRY_RUN != 1 ]]; then
-    uname_out="$(ph 'uname -a')"
-    grep -q "$MODEL" <<< "$uname_out" || die "this is not an $NAME ($MODEL), or SSH to $HOST:$PORT failed (is iproxy running?)"
+    ph true; rc=$?
+    (( rc == 0 )) || ssh_login_failed "$rc"
+    uname_out="$(ph 'uname -a')" || die "logged in over SSH, but uname -a failed on the device; nothing was changed"
+    grep -q "$MODEL" <<< "$uname_out" \
+        || die "this is not an $NAME ($MODEL): the device at $HOST port $PORT says (uname -a): ${uname_out:-nothing}. Give --device for the model it is, or connect the $NAME. Nothing was changed."
     build_out="$(ph 'grep -A1 ProductBuildVersion /System/Library/CoreServices/SystemVersion.plist')"
     grep -q ">$BUILD<" <<< "$build_out" \
         || die "the device is not on iOS $OS ($BUILD)"
@@ -147,6 +233,7 @@ if [[ $VOT2G_DRY_RUN != 1 ]]; then
     [[ -z $missing ]] || die "the device lacks commands this install runs: $missing. A jailbreak with Legacy iOS Kit has them all; on a phone jailbroken another way, install them from Cydia, then try again. Nothing was changed."
     ok "$NAME on $OS with tar and the other commands the install runs"
 else
+    ph true
     ph 'uname -a'
     ph "$CHECK_CMDS"
 fi
