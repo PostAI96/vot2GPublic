@@ -24,10 +24,24 @@
 # the restore ramdisk's SystemPartitionSize. With the multilingual VOT2G tar (49 MiB) that is about
 # 1,001 MiB with this fork's tars and 1,012 MiB with the latest upstream's.
 #
+# Two guards, with or without --vot2g, at the end of ipsw_preference_set (the "prefs" hook): before
+# the device is prepared, before any IPSW is built or reused, and before any restore. On 2026-12-12
+# an iPhone 3G came up jailbroken without VOT2G after restore.sh was started from its menu without
+# --vot2g, with the VOT2G custom IPSW given as the target IPSW: restore.sh made a new plain custom
+# IPSW from it.
+#   * the target IPSW must be Apple's own: a custom IPSW ("_Custom" in its name, as Legacy iOS Kit
+#     names them) as the target stops the restore (Legacy iOS Kit's own "Other (Custom IPSW)" restore
+#     is a separate mode that does not come here);
+#   * a jailbroken restore or custom IPSW without --vot2g, while a VOT2G payload for this device and
+#     version waits in build/ipsw (vot2g.tar with its vot2g.target), says it will not include VOT2G
+#     and how to start it with VOT2G, then asks whether to go on without it (default no: stop). With
+#     no one at the keyboard it stops.
+#
 # Settings (environment or before sourcing): ipsw_vot2g=1 (same as --vot2g), vot2g_tar=<path>
-# (default <Legacy iOS Kit>/build/ipsw/vot2g.tar).
+# (default <Legacy iOS Kit>/build/ipsw/vot2g.tar). For tests: VOT2G_TEST_TTY=1 treats the input as a
+# keyboard.
 
-export VOT2G_HOOKS_VERSION=4
+export VOT2G_HOOKS_VERSION=5
 ipsw_vot2g="${ipsw_vot2g:-0}"
 # The ipsw tool first grows the stock root filesystem in one step to RootFilesystemSize + tars,
 # before it adds -S. The stock iPhone1,1 3.1.3 root filesystem is completely full and its
@@ -67,9 +81,55 @@ vot2g_applies() {
     return 1
 }
 
-# Called at the end of ipsw_preference_set, once every option is known: says whether the payload
-# goes in, and warns when --vot2g was given for a restore it cannot apply to.
+# The target IPSW must be Apple's own (see the guards above). ipsw_path is the selected target
+# IPSW without ".ipsw" (restore.sh's menu_ipsw_browse).
+vot2g_guard_target() {
+    local name stock
+    [[ -n ${ipsw_path:-} ]] || return 0
+    name="$(basename "$ipsw_path")"
+    [[ $name == *_Custom* ]] || return 0
+    stock="${device_type}_${device_target_vers}_${device_target_build}_Restore.ipsw"
+    error "The target IPSW you selected, $name.ipsw, is a custom IPSW. The target IPSW must be Apple's own stock IPSW: $stock for this device and version." \
+          "* Select $stock as the target IPSW instead. With --vot2g on, Legacy iOS Kit finds the VOT2G custom IPSW (${device_type}_${device_target_vers}_${device_target_build}_Custom...-VOT2G-<hash>.ipsw, next to restore.sh) by its name and restores from it (\"Found existing Custom IPSW\"). Given a custom IPSW as the target, it would build a new custom IPSW from it, without VOT2G. Nothing was changed."
+}
+
+# A VOT2G payload waits for this device and version, but --vot2g is off (see the guards above).
+vot2g_guard_missing_flag() {
+    local tar dir lik what setup_cmd run_cmd
+    [[ ${ipsw_vot2g:-0} != 1 && ${ipsw_jailbreak:-} == 1 ]] || return 0
+    tar="$(vot2g_tar_path)"; dir="$(dirname "$tar")"
+    [[ -s $tar && -s $dir/vot2g.target ]] || return 0
+    [[ "$device_type $device_target_vers" == "$(vot2g_payload_target)" ]] || return 0
+    lik="$(cd .. 2>/dev/null && pwd)"
+    if [[ ${mode:-} == custom-ipsw ]]; then
+        what="custom IPSW"
+        setup_cmd="./setup.sh --device $device_type --os $device_target_vers --install ipsw"
+        run_cmd="bash scripts/vot2g/run_restore.sh --lik $lik --old-menu --jailbreak --no-device --device=$device_type"
+    else
+        what="restore"
+        setup_cmd="./setup.sh --device $device_type --os $device_target_vers --install restore"
+        run_cmd="bash scripts/vot2g/run_restore.sh --lik $lik --old-menu --jailbreak"
+    fi
+    warn "VOT2G: a payload for the $device_type on iOS $device_target_vers is waiting in $dir, but Legacy iOS Kit was started without --vot2g, so this $what will NOT include VOT2G: the device would come up jailbroken, without VoiceOver."
+    print "* To include VOT2G, stop here and start again with --vot2g: from your VOT2G setup folder, $setup_cmd"
+    print "* or from the VOT2G build branch's folder: $run_cmd"
+    print "* (./restore.sh --vot2g here does the same.) The target IPSW is Apple's stock IPSW either way."
+    if [[ ! -t 0 && ${VOT2G_TEST_TTY:-0} != 1 ]]; then
+        error "VOT2G: stopped, because this $what would not include VOT2G and there is no one at the keyboard to confirm that." \
+              "* Start it again with --vot2g as above. Nothing was changed."
+    fi
+    select_yesno "Continue without VOT2G?" 0
+    if [[ $? != 1 ]]; then
+        error "VOT2G: stopped, so that VOT2G is not left out." "* Start it again with --vot2g as above. Nothing was changed."
+    fi
+    warn "VOT2G: continuing without VOT2G, as you chose."
+}
+
+# Called at the end of ipsw_preference_set, once every option is known: the two guards above, then
+# says whether the payload goes in, and warns when --vot2g was given for a restore it cannot apply to.
 vot2g_hook_preferences() {
+    vot2g_guard_target
+    vot2g_guard_missing_flag
     [[ $ipsw_vot2g == 1 ]] || return 0
     if vot2g_applies; then
         log "VOT2G: the payload $(vot2g_tar_path) will be added to the jailbreak tars."

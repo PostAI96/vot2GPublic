@@ -91,22 +91,24 @@ run_case() { # <name> <env assignments...>; prints the transcript
     (( $# > 0 )) && export "$@"
     log() { echo "LOG: $*"; }; warn() { echo "WARN: $*"; }; print() { echo "$*"; }
     error() { echo "ERROR: $*"; exit 7; }
+    select_yesno() { echo "ASK: $1"; [[ ${ANS:-} == y ]] && return 1 || return 0; }   # restore.sh's: 1 is yes
     ipsw_prepare_bundle() { FirmwareBundle="FirmwareBundles/iPhone1,1_3.1.3_7E18.bundle"; }
     ipsw_prepare_logos_convert() { :; }; ipsw_prepare_logos_add() { :; }; ipsw_bbreplace() { :; }
     hacktivate_prepare() { :; }; ipsw_prepare_systemversion() { :; }
     dir="../bin"; jelbrek="../resources/jailbreak"; system_partition_add=500
     sha1sum="$(command -v sha1sum || echo 'shasum -a 1')"
-    device_type="${DT:-iPhone1,1}"; device_target_vers="${DV:-3.1.3}"; device_target_build=7E18; target_vers_maj=3
-    device_proc=1; ipsw_openssh=1; ipsw_jailbreak="${JB:-1}"; device_use_bb=0; ipsw_path="../iPhone1,1_3.1.3_7E18_Restore"
+    device_type="${DT:-iPhone1,1}"; device_target_vers="${DV:-3.1.3}"; device_target_build="${DB:-7E18}"; target_vers_maj=3
+    device_proc=1; ipsw_openssh=1; ipsw_jailbreak="${JB:-1}"; device_use_bb=0; ipsw_path="${IP:-../iPhone1,1_3.1.3_7E18_Restore}"
+    mode="${MODE:-downgrade}"
     # shellcheck disable=SC1090
     source "$ROOT/scripts/vot2g/restore_hooks.sh"
     for i in ${VOTARG:-}; do eval "case \$i in ${ARG_LINE%%# VOT2G-HOOK:arg*} esac"; done
     # shellcheck disable=SC1090
     source "$W/functions.sh"
-    ipsw_custom_set; echo "NAME: $ipsw_custom"
     declare -F vot2g_hook_preferences >/dev/null && vot2g_hook_preferences
+    ipsw_custom_set; echo "NAME: $ipsw_custom"
     ipsw_prepare_jailbreak; echo "RC: $?"
-  ) 2>&1 | sed "s|^|  [$name] |"
+  ) < /dev/null 2>&1 | sed "s|^|  [$name] |"
 }
 
 sizes() { # <transcript> -> "minimum partition"
@@ -151,6 +153,64 @@ grep -q 'tar vot2g.tar' <<< "$out" && pass "iPhone1,2 4.2.1 with its own payload
 out="$(run_case iphone3g313 VOTARG=--vot2g DT=iPhone1,2 DV=3.1.3)"; echo "$out"
 grep -q 'tar vot2g.tar' <<< "$out" && fail "a 4.2.1 payload went into a 3.1.3 restore" || pass "a 4.2.1 payload is not put into a 3.1.3 restore"
 rm -f "$W/lik/build/ipsw/vot2g.target"
+
+# ---- the guards (with or without --vot2g): a custom IPSW as the target; a payload waiting without --vot2g
+# Where they run in the real restore.sh: the prefs hook is the line before ipsw_custom_set at the end of
+# ipsw_preference_set, and main() runs ipsw_preference_set before restore_deviceprepare, ipsw_prepare
+# (which builds or reuses the custom IPSW) and restore_prepare, in both the restore and the custom IPSW mode.
+pf="$(sed -n '/^ipsw_preference_set() {/,/^}/p' "$RESTORE")"
+[[ "$(tail -3 <<< "$pf" | head -1)" == *"# VOT2G-HOOK:prefs" && "$(tail -2 <<< "$pf" | head -1)" == "    ipsw_custom_set" ]] \
+  && pass "restore.sh: the prefs hook is the last thing ipsw_preference_set does before ipsw_custom_set" || fail "restore.sh: the prefs hook is not where the guards need it"
+mn="$(sed -n '/^main() {/,/^}/p' "$RESTORE")"
+for m in custom-ipsw downgrade; do
+  seq="$(sed -n "/\"$m\" )/,/;;/p" <<< "$mn" | grep -oE 'ipsw_preference_set|restore_deviceprepare|ipsw_prepare|restore_prepare' | tr '\n' ' ')"
+  [[ $seq == "ipsw_preference_set restore_deviceprepare ipsw_prepare "* ]] \
+    && pass "restore.sh main, $m: ipsw_preference_set runs before the device is prepared and any IPSW is made ($seq)" || fail "restore.sh main, $m: order is $seq"
+done
+grep -q '"customipsw" *) restore_customipsw;;' <<< "$mn" && ! sed -n '/^restore_customipsw() {/,/^}/p' "$RESTORE" | grep -q ipsw_preference_set \
+  && pass "restore.sh: Legacy iOS Kit's own Other (Custom IPSW) restore does not reach the guards" || fail "restore.sh: the Other (Custom IPSW) mode reaches ipsw_preference_set"
+
+C="../iPhone1,2_4.2.1_8C148_CustomHJ-VOT2G-a51c6f62"
+for v in "" --vot2g; do
+  out="$(run_case "customtarget${v}" VOTARG="$v" DT=iPhone1,2 DV=4.2.1 DB=8C148 IP="$C")"; echo "$out"
+  grep -q "ERROR: The target IPSW you selected, iPhone1,2_4.2.1_8C148_CustomHJ-VOT2G-a51c6f62.ipsw, is a custom IPSW. The target IPSW must be Apple's own stock IPSW: iPhone1,2_4.2.1_8C148_Restore.ipsw" <<< "$out" \
+    && pass "custom IPSW as the target, ${v:-without --vot2g}: stopped, naming the stock IPSW" || fail "custom IPSW as the target, ${v:-without --vot2g}: not stopped"
+  grep -q 'finds the VOT2G custom IPSW .* by its name' <<< "$out" && pass "custom IPSW as the target, ${v:-without --vot2g}: says the custom one is found by name" || fail "custom target: no word on how it is found"
+  grep -qE 'FAKE-IPSW|NAME:' <<< "$out" && fail "custom IPSW as the target, ${v:-without --vot2g}: went on to make an IPSW" || pass "custom IPSW as the target, ${v:-without --vot2g}: no IPSW made"
+done
+
+mk "$W/lik/build/ipsw/vot2g.tar" 10485760; echo "iPhone1,2 4.2.1" > "$W/lik/build/ipsw/vot2g.target"
+LIKD="$(cd "$W/lik" && pwd)"
+out="$(run_case waiting-no DT=iPhone1,2 DV=4.2.1 DB=8C148 VOT2G_TEST_TTY=1)"; echo "$out"
+grep -q "WARN: VOT2G: a payload for the iPhone1,2 on iOS 4.2.1 is waiting in ../build/ipsw, but Legacy iOS Kit was started without --vot2g, so this restore will NOT include VOT2G" <<< "$out" \
+  && pass "payload waiting, no --vot2g: says the restore will not include VOT2G" || fail "payload waiting: no warning"
+grep -q "./setup.sh --device iPhone1,2 --os 4.2.1 --install restore" <<< "$out" && grep -q "bash scripts/vot2g/run_restore.sh --lik $LIKD --old-menu --jailbreak\$" <<< "$out" \
+  && pass "payload waiting: says how to start it with VOT2G (setup.sh, run_restore.sh with this Legacy iOS Kit)" || fail "payload waiting: the commands"
+grep -q 'ASK: Continue without VOT2G?' <<< "$out" && pass "payload waiting: asks whether to continue without VOT2G" || fail "payload waiting: no question"
+grep -q 'ERROR: VOT2G: stopped, so that VOT2G is not left out' <<< "$out" && ! grep -qE 'FAKE-IPSW|NAME:' <<< "$out" \
+  && pass "payload waiting, no answer (default no): stopped before any IPSW" || fail "payload waiting: the default did not stop it"
+out="$(run_case waiting-yes DT=iPhone1,2 DV=4.2.1 DB=8C148 VOT2G_TEST_TTY=1 ANS=y)"; echo "$out"
+grep -q 'WARN: VOT2G: continuing without VOT2G, as you chose' <<< "$out" && grep -q 'FAKE-IPSW' <<< "$out" && ! grep -q 'tar vot2g.tar' <<< "$out" \
+  && pass "payload waiting, yes: goes on, without VOT2G, as asked" || fail "payload waiting, yes"
+out="$(run_case waiting-notty DT=iPhone1,2 DV=4.2.1 DB=8C148)"; echo "$out"
+grep -q 'ERROR: VOT2G: stopped, because this restore would not include VOT2G and there is no one at the keyboard' <<< "$out" && ! grep -q 'ASK:' <<< "$out" && ! grep -q 'FAKE-IPSW' <<< "$out" \
+  && pass "payload waiting, no keyboard: stopped without asking" || fail "payload waiting, no keyboard"
+out="$(run_case waiting-ipsw DT=iPhone1,2 DV=4.2.1 DB=8C148 MODE=custom-ipsw)"; echo "$out"
+grep -q "this custom IPSW will NOT include VOT2G" <<< "$out" && grep -q "./setup.sh --device iPhone1,2 --os 4.2.1 --install ipsw" <<< "$out" \
+  && grep -q -- "--no-device --device=iPhone1,2" <<< "$out" \
+  && pass "payload waiting, Create Custom IPSW: says so, with the --install ipsw and --no-device commands" || fail "payload waiting, Create Custom IPSW"
+out="$(run_case waiting-vot2g VOTARG=--vot2g DT=iPhone1,2 DV=4.2.1 DB=8C148)"; echo "$out"
+! grep -qE 'will NOT include|ASK:' <<< "$out" && grep -q 'tar vot2g.tar' <<< "$out" \
+  && pass "payload waiting, with --vot2g: no warning, the payload goes in" || fail "payload waiting, with --vot2g"
+out="$(run_case waiting-otherdevice DT=iPod2,1 DV=4.2.1 DB=8C148)"; echo "$out"
+! grep -qE 'will NOT include|ASK:|ERROR' <<< "$out" && pass "a payload for another device: no warning" || fail "payload for another device warned or stopped"
+out="$(run_case waiting-nojb DT=iPhone1,2 DV=4.2.1 DB=8C148 JB=0)"; echo "$out"
+! grep -qE 'will NOT include|ASK:|ERROR' <<< "$out" && pass "no jailbreak: no warning (a VOT2G restore is always jailbroken)" || fail "no jailbreak warned or stopped"
+rm -f "$W/lik/build/ipsw/vot2g.target"
+out="$(run_case waiting-notarget DT=iPhone1,2 DV=4.2.1 DB=8C148)"; echo "$out"
+! grep -qE 'will NOT include|ASK:|ERROR' <<< "$out" && pass "a payload without vot2g.target: no warning" || fail "payload without vot2g.target warned or stopped"
+out="$(run_case stocktarget DT=iPhone1,2 DV=4.2.1 DB=8C148 IP=../iPhone1,2_4.2.1_8C148_Restore)"; echo "$out"
+! grep -q 'ERROR' <<< "$out" && pass "Apple's stock IPSW as the target: not stopped" || fail "the stock IPSW was refused"
 
 rm -f "${W:?}/lik/build/ipsw/vot2g.tar"
 out="$(run_case notar VOTARG=--vot2g)"; echo "$out"
