@@ -614,6 +614,68 @@ static void test_m5_scrubber_markers(void) {
     CFRelease(content);
 }
 
+/* VOT2G: the text the rotor's Characters and Words walk for an element
+ * (-[VOTScrubberManager _createScrubberAttributeStringForElement:], VOTScrubberText.h). A stand-in
+ * answers the four questions the manager asks a VOTElement. */
+@interface VOTTestScrubberElement : NSObject {
+    NSString *_label;
+    NSString *_value;
+    unsigned long long _traits;
+}
+- (id)initWithLabel:(NSString *)label value:(NSString *)value traits:(unsigned long long)traits;
+@end
+
+@implementation VOTTestScrubberElement
+- (id)initWithLabel:(NSString *)label value:(NSString *)value traits:(unsigned long long)traits {
+    self = [super init];
+    if (self != nil) {
+        _label = [label retain];
+        _value = [value retain];
+        _traits = traits;
+    }
+    return self;
+}
+- (void)dealloc {
+    [_label release];
+    [_value release];
+    [super dealloc];
+}
+- (id)label { return _label; }
+- (id)value { return _value; }
+- (unsigned long long)traits { return _traits; }
+- (BOOL)doesHaveTraits:(unsigned long long)traits { return (_traits & traits) == traits; }
+@end
+
+static void scrubber_text_case(VOTScrubberManager *manager, const char *name, NSString *label, NSString *value,
+                               unsigned long long traits, NSString *want) {
+    VOTTestScrubberElement *element = [[VOTTestScrubberElement alloc] initWithLabel:label value:value traits:traits];
+    CFMutableAttributedStringRef content = [manager _createScrubberAttributeStringForElement:(VOTElement *)element];
+    NSString *got = (content != NULL) ? (NSString *)CFAttributedStringGetString(content) : nil;
+    check(got != nil && [got isEqualToString:want], name, [NSString stringWithFormat:@"\"%@\"", got]);
+    if (content != NULL) {
+        CFRelease(content);
+    }
+    [element release];
+}
+
+static void test_m5_scrubber_text(void) {
+    VOTScrubberManager *manager = class_createInstance([VOTScrubberManager class], 0);
+    scrubber_text_case(manager, "vot2g_scrubber_text_about_model_title_and_value", @"Model", @"MB046LL",
+                       kAXStaticTextTrait, @"Model MB046LL");
+    scrubber_text_case(manager, "vot2g_scrubber_text_wifi_row_title_and_network", @"Wi-Fi", @"HomeNet",
+                       kAXButtonTrait, @"Wi-Fi HomeNet");
+    scrubber_text_case(manager, "vot2g_scrubber_text_detail_row_trimmed", @" Auto-Lock ", @" 1 Minute\n",
+                       kAXButtonTrait, @"Auto-Lock 1 Minute");
+    scrubber_text_case(manager, "vot2g_scrubber_text_title_only_row", @"Wi-Fi Networks", nil, kAXStaticTextTrait,
+                       @"Wi-Fi Networks");
+    scrubber_text_case(manager, "vot2g_scrubber_text_text_field_value", @"Name", @"iPhone", kAXTextEntryTrait,
+                       @"iPhone");
+    scrubber_text_case(manager, "vot2g_scrubber_text_header_label_only", @"Section", @"Detail", kAXHeaderTrait,
+                       @"Section");
+    scrubber_text_case(manager, "vot2g_scrubber_text_value_only", @"", @"42%", kAXStaticTextTrait, @"42%");
+    scrubber_text_case(manager, "vot2g_scrubber_text_spacer_skipped", @"", @"", kAXSpacerTrait, @"__SKIP__");
+}
+
 /* Practice-mode strings, from VOTLocalizedStrings (needs VoiceOverTouch.app as the main bundle). */
 static void test_m5_command_help(void) {
     NSString *command = nil, *gesture = nil;
@@ -659,6 +721,7 @@ int main(int argc, const char **argv) {
     test_m5_gesture_event();
     test_m5_words();
     test_m5_scrubber_markers();
+    test_m5_scrubber_text();
     test_m5_command_help();
 
     printf("test_m4 done: fails=%d\n", g_fails);
