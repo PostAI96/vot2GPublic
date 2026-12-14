@@ -309,6 +309,7 @@ The accessibility bundles are exact ports of the 3GS's, and the checks in `scrip
 
 - **SecureCharacter (optional; UIKit.axbundle and `vot`).** Only in a build with `VOT2G_SECURE_CHARACTER=1`. The checks then allow exactly the iPad's 3.2 additions (see "SecureCharacter" above). The bundle's two new keyboard methods are compared with the iPad's. One difference is listed: they leave the iPad's extra value-changed notification to the 3GS's text views, which already send it.
 - **Spotlight respring (UIKit.axbundle).** On an original iPhone, SpringBoard crashed when VoiceOver read the Spotlight results: the 3GS bundle asks the table for a section header as it is, and SpringBoard's search table raises when that section is out of date. `-[UITableViewSectionElement accessibilityChildren]` now checks the section against the table's `numberOfSections` and catches an exception from the table, which then gives that header no children. `scripts/m5/check_uikit_ax.sh` reports it as a known difference.
+- **Rotor Characters and Words reach a row's value (`vot`).** In Settings, VoiceOver speaks a row's title and its value (General > About's "Model", Wi-Fi's network, and so on), but on the 3GS reading by character or by word walks only the title: `vot` gives the rotor an element's label alone unless it is a text field. VOT2G gives it the label, a space, then the value, the same texts VoiceOver speaks; headers, text fields and value-only elements are unchanged. `scripts/m5/test_scrubbertext.sh` checks the decision.
 
 ## Roadmap
 
