@@ -19,7 +19,8 @@
 # 3. runs scripts/build_core.sh (Milestones 1-2, including the voiced translation from the user's
 #    own 3GS firmware), scripts/build_m3.sh and scripts/build_m6.sh (Milestones 3-6), each with
 #    its static checks; any hard failure stops here; then scripts/vot2g/build_firstboot.sh (the
-#    first-boot job, which payload.py packs only with --triple-click yes or --voiceover-on yes).
+#    first-boot job, which payload.py packs only with --triple-click yes or --voiceover-on yes); with
+#    VOT2G_ZOOM=1 (bootstrap.sh --zoom yes) also scripts/vot2g/build_zoom.sh (build/zoom, for --zoom yes).
 # 4. checks that every executable payload.py would pack was written by this run (not left over
 #    from git or an earlier build), and records their SHA-256 in build/vot2g-build-stamp.txt,
 #    which payload.py tar requires.
@@ -184,6 +185,16 @@ if [[ $VOT2G_DRY_RUN == 1 ]]; then
 elif ! bash "$VOT2G_REPO/scripts/vot2g/build_firstboot.sh" > "$LOGS/build_firstboot.log" 2>&1; then
     echo "---- last lines of build/bootstrap/build_firstboot.log:"; tail -25 "$LOGS/build_firstboot.log"
     die "scripts/vot2g/build_firstboot.sh failed"
+fi
+
+if [[ ${VOT2G_ZOOM:-0} == 1 ]]; then
+    step "scripts/vot2g/build_zoom.sh (VOT2G_ZOOM=1; log: build/bootstrap/build_zoom.log)"
+    if [[ $VOT2G_DRY_RUN == 1 ]]; then
+        run bash "$VOT2G_REPO/scripts/vot2g/build_zoom.sh" --dry-run
+    elif ! bash "$VOT2G_REPO/scripts/vot2g/build_zoom.sh" > "$LOGS/build_zoom.log" 2>&1; then
+        echo "---- last lines of build/bootstrap/build_zoom.log:"; tail -25 "$LOGS/build_zoom.log"
+        die "scripts/vot2g/build_zoom.sh failed"
+    fi
 fi
 
 step "Checking that every payload executable was built by this run"

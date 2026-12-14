@@ -45,14 +45,8 @@ S=src/AccessibilitySettingsLoader
   $S/SpeakCorrections.m $S/AccessibilitySettingsLoader.m $S/TripleHomeController.m
 
 echo "== AccessibilitySettings.bundle"
-S=src/AccessibilitySettings
-"$BUILD" --type bundle --out "$STAGE/$SETTINGS_REL/AccessibilitySettings" "${COMMON[@]}" \
-  --framework Foundation --framework UIKit --framework CoreFoundation --framework CoreGraphics \
-  --pframework Preferences --pframework SpringBoardServices --pframework GraphicsServices \
-  --pframework AXRuntime --pframework UIAccessibility --lib Accessibility \
-  --ldflag -exported_symbols_list --ldflag "$ROOT/$S/exports.txt" \
-  $S/AccessibilitySettingsController.m $S/VoiceOverController.m $S/ZoomController.m $S/AXHeaderValueCell.m \
-  $S/AccessibilityListController.m $S/TripleClickController.m $S/VoiceOverGestureHelpView.m
+# (the same build, with -DVO2G_HIDE_ZOOM=0, makes the Zoom variant: scripts/vot2g/build_zoom.sh)
+"$ROOT/scripts/build_accessibility_settings.sh" "$STAGE/$SETTINGS_REL/AccessibilitySettings"
 
 echo "== test_m3"
 "$BUILD" --type exec --out "$OUT/test_m3" --objc --cflag -Wall --cflag -Wextra \

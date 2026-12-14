@@ -1,10 +1,17 @@
 #include "ASInternal.h"
 
 /* VOT2G deviation: ZoomTouch.bundle is deferred (analysis/phase3_porting_plan.md), so the Zoom row
- * is removed from the top-level Accessibility list unless this is built with -DVO2G_HIDE_ZOOM=0.
+ * is removed from the top-level Accessibility list unless this is built with -DVO2G_HIDE_ZOOM=0,
+ * which the opt-in Zoom build does (bootstrap.sh --zoom yes; docs/zoom-313.md).
  * ZoomController itself is still compiled so the class set matches the 3GS. */
 #ifndef VO2G_HIDE_ZOOM
 #define VO2G_HIDE_ZOOM 1
+#endif
+
+#if !VO2G_HIDE_ZOOM
+/* Built with the Zoom row (bootstrap.sh --zoom yes, scripts/vot2g/build_zoom.sh): scripts/vot2g/payload.py
+ * --zoom yes looks for this string. The default build (row hidden) has no such string and is unchanged. */
+__attribute__((used)) static const char vo2g_zoom_row_marker[] = "VOT2G Zoom row: shown";
 #endif
 
 static void _accessibilityiTunesSettings(CFNotificationCenterRef center, void *observer, CFStringRef name, const void *object, CFDictionaryRef userInfo) {
