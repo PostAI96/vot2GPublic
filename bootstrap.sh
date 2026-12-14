@@ -63,6 +63,11 @@
 #                          Either one adds a small first-boot job to the payload (scripts/vot2g/build_firstboot.sh,
 #                          src/firstboot/vot2g_firstboot.c). It runs once and only sets what is not set yet, so
 #                          settings already on the device are kept. With both no the payload is unchanged.
+#   --zoom yes|no          EXPERIMENTAL, default no: add Zoom (docs/zoom-313.md). ZoomTouch, the SpringBoard plug-in
+#                          that magnifies the screen, translated from the 3GS's own (ARMv7 to ARMv6, no source
+#                          rewrite), and Settings > General > Accessibility with its Zoom row shown. Not yet
+#                          tried on a phone: a bad ZoomTouch could crash SpringBoard once Zoom is turned on.
+#                          With no, the payload is exactly what it is without the option.
 #   --measure              also measure the partition's free space with the real merge (scripts/vot2g/measure_partition.sh)
 #   --skip-deps            do not install anything (you manage the tools yourself)
 #   --yes                  take the default answer to every question (non-interactive)
@@ -80,7 +85,7 @@ source "$HERE/scripts/vot2g/lib.sh"
 
 DEVICE=iPhone1,1; IPSW_TARGET=""; LIK_DIR="$HERE/Legacy-iOS-Kit"; UPDATE_LIK=1; IPSW_3GS=""; IPSW_2G=""; IPSW_IPAD=""; IPSW_DIR="$HERE/vot/ipsw"; FORCE_FW=0
 DECOMPILE=1; JOBS=4; PAYLOAD_ARGS=(); TOUCH_TYPING=""; DIRECT_TOUCH_TYPING=""; SECURE_CHARACTER=no; BRAILLE_SCREEN_INPUT=""; MEASURE=0; SKIP_DEPS=0
-TRIPLE_CLICK=no; VOICEOVER_ON=no
+TRIPLE_CLICK=no; VOICEOVER_ON=no; ZOOM=no
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --device) DEVICE="$2"; shift 2 ;;
@@ -103,6 +108,7 @@ while [[ $# -gt 0 ]]; do
         --ipsw-ipad) IPSW_IPAD="$2"; shift 2 ;;
         --triple-click) TRIPLE_CLICK="$2"; shift 2 ;;
         --voiceover-on) VOICEOVER_ON="$2"; shift 2 ;;
+        --zoom) ZOOM="$2"; shift 2 ;;
         --measure) MEASURE=1; shift ;;
         --skip-deps) SKIP_DEPS=1; shift ;;
         --yes|-y) VOT2G_ASSUME_YES=1; shift ;;
@@ -117,6 +123,7 @@ case "$SECURE_CHARACTER" in yes|no) ;; *) die "--secure-character takes yes or n
 case "$BRAILLE_SCREEN_INPUT" in ""|yes|no) ;; *) die "--braille-screen-input takes yes or no" ;; esac
 case "$TRIPLE_CLICK" in yes|no) ;; *) die "--triple-click takes yes or no" ;; esac
 case "$VOICEOVER_ON" in yes|no) ;; *) die "--voiceover-on takes yes or no" ;; esac
+case "$ZOOM" in yes|no) ;; *) die "--zoom takes yes or no" ;; esac
 [[ $JOBS =~ ^[1-9][0-9]*$ ]] || die "--decompile-jobs takes a number"
 # Which build the device takes on 3.1.3 (docs/ipod1g-313.md): the second generation reuses the first's.
 case "$DEVICE" in
@@ -135,6 +142,7 @@ echo "VOT2G bootstrap on $VOT2G_OS $VOT2G_ARCH$([[ $VOT2G_WSL == 1 ]] && echo ' 
 echo "  VOT2G repo:     $HERE ($(git -C "$HERE" log --oneline -1 2>/dev/null || echo 'not a git checkout'))"
 echo "  Legacy iOS Kit: $LIK_DIR"
 echo "  Device:         $DEVICE$([[ $BUILD_DEVICE != "$DEVICE" ]] && echo " (takes the $BUILD_DEVICE build)")"
+[[ $ZOOM == yes ]] && echo "  Zoom:           yes (EXPERIMENTAL, not yet tried on a phone; docs/zoom-313.md)"
 
 # A step's log goes to build/bootstrap/<name>.log; on failure the end of it is shown.
 logged() { # <name> <cmd...>
@@ -225,6 +233,8 @@ PAYLOAD_ARGS+=(--touch-typing "$TOUCH_TYPING" --direct-touch-typing "$DIRECT_TOU
 # The first-boot choices are passed only when on, so a payload without them is made exactly as before.
 [[ $TRIPLE_CLICK == yes ]] && PAYLOAD_ARGS+=(--triple-click yes)
 [[ $VOICEOVER_ON == yes ]] && PAYLOAD_ARGS+=(--voiceover-on yes)
+# Zoom likewise: only --zoom yes is passed on (build/zoom, scripts/vot2g/build_zoom.sh).
+[[ $ZOOM == yes ]] && PAYLOAD_ARGS+=(--zoom yes)
 [[ -n $IPSW_IPAD && $IPSW_IPAD != /* ]] && IPSW_IPAD="$PWD/$IPSW_IPAD"
 
 # ---------------------------------------------------------------- 3. firmware
@@ -253,6 +263,7 @@ if [[ $TOUCH_TYPING == yes ]]; then export VOT2G_TOUCH_TYPING=1; else unset VOT2
 if [[ $DIRECT_TOUCH_TYPING == yes ]]; then export VOT2G_DIRECT_TOUCH_TYPING=1; else unset VOT2G_DIRECT_TOUCH_TYPING; fi
 if [[ $SECURE_CHARACTER == yes ]]; then export VOT2G_SECURE_CHARACTER=1; else unset VOT2G_SECURE_CHARACTER; fi
 if [[ $BRAILLE_SCREEN_INPUT == yes ]]; then export VOT2G_BRAILLE_SCREEN_INPUT=1; else unset VOT2G_BRAILLE_SCREEN_INPUT; fi
+if [[ $ZOOM == yes ]]; then export VOT2G_ZOOM=1; else unset VOT2G_ZOOM; fi   # build_all.sh then runs build_zoom.sh
 MODE=source
 if [[ $MODE == source ]]; then
     if [[ $VOT2G_DRY_RUN == 1 ]]; then

@@ -8,7 +8,8 @@ literal-pool words (targets of ldr/vldr [pc, #imm]) and switch jump tables (clan
 bounding "cmp rI, #N" just before). Every other <unknown> is a real failure, as is any ARMv7-only
 mnemonic or d16-d31 register that slips through.
 
-Usage: arm_insn_check.py [--objdump PATH] <binary> [<binary> ...]
+Usage: arm_insn_check.py [--objdump PATH] [--objdump-arg ARG ...] <binary> [<binary> ...]
+(--objdump-arg limits the check, e.g. to the __TEXT2,__text2 section of a translated binary.)
 Exit status 0 only when every binary has 0 non-pool unknown words.
 """
 
@@ -64,8 +65,8 @@ def jump_table_words(words):
     return table
 
 
-def check(path, objdump):
-    out = subprocess.run([objdump, "-d", "--triple=armv6-apple-ios", "--mcpu=arm1176jzf-s", path],
+def check(path, objdump, extra_args=()):
+    out = subprocess.run([objdump, "-d", "--triple=armv6-apple-ios", "--mcpu=arm1176jzf-s", *extra_args, path],
                          check=True, capture_output=True, text=True).stdout
     words = []
     pool = set()
@@ -114,9 +115,11 @@ def check(path, objdump):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--objdump", default=DEFAULT_OBJDUMP)
+    ap.add_argument("--objdump-arg", action="append", default=[],
+                    help="extra llvm-objdump argument, e.g. --objdump-arg=--section=__TEXT2,__text2 (repeatable)")
     ap.add_argument("binaries", nargs="+")
     args = ap.parse_args()
-    ok = all([check(b, args.objdump) for b in args.binaries])
+    ok = all([check(b, args.objdump, args.objdump_arg) for b in args.binaries])
     return 0 if ok else 1
 
 
