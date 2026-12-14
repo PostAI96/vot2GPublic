@@ -6,9 +6,12 @@
       Self-contained: makes stand-in target root filesystems in a temporary folder (binary and XML
       device plists written here, nothing from Apple) and checks staging and the verify checks,
       including that a tree without the patched plist (the build before this fix) FAILS.
-  scripts/armv6_421/test_device_plist.py --target iPhone1,2 --tree DIR --rootfs DIR --manifest FILE
+      Also the --voice-control yes variant (capabilities voice-control added as well) and that the
+      default (no) plist is exactly the plist from before the option existed.
+  scripts/armv6_421/test_device_plist.py --target iPhone1,2 --tree DIR --rootfs DIR --manifest FILE [--voice-control]
       Runs verify_421.py's two device plist checks on a real install tree (build/armv6_421/rootfs/<target>)
-      against the target's own extracted 4.2.1 rootfs; exit 1 when either fails.
+      against the target's own extracted 4.2.1 rootfs; exit 1 when either fails. --voice-control: the
+      tree was built with build_421.py --voice-control yes.
 Standard library only.
 """
 import argparse
@@ -156,6 +159,48 @@ def self_test():
         check("a capabilities entry that is not a dictionary stops the build", bool(msg) and "no capabilities" in msg)
         msg = raises(lambda: D.rel_for({"name": "x"}))
         check("a target without springboard_plist in targets.json stops the build", bool(msg))
+
+        # 5. --voice-control yes: "voice-control" added too; the default stays exactly as before.
+        vc = CFG["voice_control"]
+        caps = D.DEFAULT_CAPS + (vc["capability"],)
+        check("targets.json voice_control names the capability voice-control (as the 3GS's N88AP.plist has it)",
+              vc["capability"] == "voice-control" == D.VOICE_CONTROL_CAP)
+        check("the default capability list is accessibility alone", D.DEFAULT_CAPS == ("accessibility",))
+        trg, dst, dst0 = os.path.join(tmp, "trg7"), os.path.join(tmp, "dst7"), os.path.join(tmp, "dst7-default")
+        t = fake_rootfs(trg, "iPhone1,2", SAMPLE)
+        rel = D.rel_for(t)
+        old = dict(SAMPLE, capabilities=dict(SAMPLE["capabilities"], accessibility=True))
+        check("without the option the staged plist is byte-identical to the pre-option patch (accessibility only)",
+              D.patched(os.path.join(trg, rel)) == plistlib.dumps(old, fmt=plistlib.FMT_BINARY, sort_keys=False))
+        line0 = D.stage(t, trg, dst0)
+        line = D.stage(t, trg, dst, caps)
+        got = plistlib.load(open(os.path.join(dst, rel), "rb"))
+        check("with the option capabilities.voice-control is true",
+              got["capabilities"].get("voice-control") is True and got["capabilities"].get("accessibility") is True)
+        check("  key order kept, accessibility then voice-control appended",
+              list(got["capabilities"]) == list(SAMPLE["capabilities"]) + ["accessibility", "voice-control"])
+        check("  every other key unchanged", D._same(got["iconState"], SAMPLE["iconState"]))
+        ok, out = D.check_device_plist(t, dst, trg, [line], caps)
+        check("the voice-control plist passes the check made with the option", ok)
+        check("  and the report names voice-control", any("voice-control = True" in o for o in out))
+        ok, _ = D.check_device_plist(t, dst, trg, [line])
+        check("a voice-control plist FAILS the default check (a build without the option must not have the key)", not ok)
+        ok, _ = D.check_device_plist(t, dst0, trg, [line0], caps)
+        check("a default plist FAILS the check made with the option (voice-control missing)", not ok)
+        check("the default plist passes the default check", D.check_device_plist(t, dst0, trg, [line0])[0])
+        d = plistlib.load(open(os.path.join(dst, rel), "rb"))
+        d["capabilities"]["voice-control"] = False
+        staged = os.path.join(dst, rel)
+        open(staged, "wb").write(plistlib.dumps(d, fmt=plistlib.FMT_BINARY, sort_keys=False))
+        ok, _ = D.check_device_plist(t, dst, trg, ["PATCHED-TARGET %s %s" % (D._sha1(staged), rel)], caps)
+        check("voice-control false fails the check made with the option", not ok)
+        check("recognition resources: English (US) only",
+              all(f.startswith("Express/en-US.") or f == "Express/language_fallbacks.plist"
+                  for f in vc["recognition_resources"]) and len(vc["recognition_resources"]) == 4)
+        check("VoiceDial.vsplugin is for the iPhone 3G only",
+              vc["plugins"]["VoiceDial.vsplugin"]["targets"] == ["iPhone1,2"])
+        check("every cache-only plug-in names two different shared caches",
+              all(len(set(c["caches"])) == 2 for c in vc["plugins"].values() if "caches" in c))
     print(f"{PASS} passed, {FAIL} failed")
     return FAIL == 0
 
@@ -164,8 +209,9 @@ def real(a):
     t = CFG["targets"][a.target]
     man = open(a.manifest).read().splitlines()
     ok = True
-    for fn in (D.check_device_plist, D.check_nothing_else_replaced):
-        r, out = fn(t, a.tree, a.rootfs, man)
+    caps = D.DEFAULT_CAPS + ((CFG["voice_control"]["capability"],) if a.voice_control else ())
+    for r, out in (D.check_device_plist(t, a.tree, a.rootfs, man, caps),
+                   D.check_nothing_else_replaced(t, a.tree, a.rootfs, man)):
         print("\n".join(out))
         ok &= r
     print(f"RESULT {a.target} device plist: {'PASS' if ok else 'FAIL'}")
@@ -180,6 +226,7 @@ def main():
     ap.add_argument("--tree")
     ap.add_argument("--rootfs")
     ap.add_argument("--manifest")
+    ap.add_argument("--voice-control", action="store_true", help="the tree was built with --voice-control yes")
     a = ap.parse_args()
     VERBOSE = a.v
     if a.target:

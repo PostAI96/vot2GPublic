@@ -16,6 +16,11 @@ Per target (device_plist.py):
   the staged SpringBoard device plist (N82AP, N72AP) has capabilities.accessibility true and every
   other key, its format and its mode as in the target's own; no other staged file replaces one the
   target already has (the device plist is the manifest's only PATCHED-TARGET line);
+  Voice Control (build_options.json, written by build_421.py): with --voice-control yes, the plist
+  also has voice-control true, every plug-in of targets.json voice_control for the target is staged
+  with its executable translated, and RecognitionResources holds exactly the listed English files,
+  byte-identical to the ARMv7 firmware's; without it, the plist has no voice-control key and the tree
+  has no VoiceServices plug-in and no RecognitionResources at all;
 Shared (the binaries are identical for both targets):
   5. difftest.py: Unicorn differential run of the original (Cortex-A8) against the translation
      (ARM1176) for every function entry (capped for the biggest images).
@@ -53,8 +58,19 @@ def report_for(rel):
     return json.load(open(os.path.join(OUT, "reports", B.safe(rel) + ".json")))
 
 
+def build_options():
+    p = os.path.join(OUT, "build_options.json")
+    return json.load(open(p)) if os.path.exists(p) else {"voice_control": False}
+
+
+def cache_plugin_rels():
+    """Executables of the Voice Control plug-ins that come from shared caches (made standalone)."""
+    return {f"{B.VS_PLUGINS}/{p}/{os.path.splitext(p)[0]}" for p, c in B.VC.get("plugins", {}).items()
+            if not p.startswith("_") and "caches" in c}
+
+
 def orig_input(rel):
-    if rel.endswith("/UIAccessibility") or rel.endswith("/VoiceServices"):
+    if rel.endswith("/UIAccessibility") or rel.endswith("/VoiceServices") or rel in cache_plugin_rels():
         return os.path.join(OUT, "standalone", os.path.basename(rel))
     for src in (B.IPOD3, B.GS3):
         p = os.path.join(src, "vot", "rootfs", rel)
@@ -161,7 +177,44 @@ def min_os(path, rel):
     return "no LC_VERSION_MIN (as in Apple's original); no MinimumOSVersion key"
 
 
-def verify_target(target, lines):
+def check_voice_control(target, tree, man_lines, vc):
+    """(ok, report lines) for --voice-control: present and complete when on, entirely absent when off."""
+    t = B.CFG["targets"][target]
+    src = os.path.join(B.VOTDIFF, t["armv7_source"], "vot", "rootfs")
+    rr_dir = os.path.join(tree, B.VS_FW, "RecognitionResources")
+    pl_dir = os.path.join(tree, B.VS_PLUGINS)
+    staged_rr = sorted(os.path.relpath(os.path.join(dp, f), rr_dir) for dp, _, fs in os.walk(rr_dir) for f in fs)
+    staged_pl = sorted(os.listdir(pl_dir)) if os.path.isdir(pl_dir) else []
+    if not vc:
+        ok = not staged_rr and not staged_pl
+        return ok, [f"  {'OK  ' if ok else 'FAIL'} Voice Control off (the default): no VoiceServices plug-in staged "
+                    f"({staged_pl or 'none'}), no RecognitionResources ({len(staged_rr)} files)"]
+    out, ok = [], True
+    want_pl = sorted(B.vc_plugins(target))
+    translated = {l.split(" ", 2)[2] for l in man_lines if l.startswith("TRANSLATED")}
+    for p in want_pl:
+        exe = B.bundle_exec(src, f"{B.VS_PLUGINS}/{p}")
+        good = exe in translated and os.path.isfile(os.path.join(tree, exe)) and \
+            os.path.isfile(os.path.join(tree, B.VS_PLUGINS, p, "Info.plist"))
+        ok &= good
+        out.append(f"  {'OK  ' if good else 'FAIL'} Voice Control plug-in {p}: Info.plist staged, executable {exe} "
+                   f"{'translated and staged' if good else 'MISSING or not translated'}")
+    extra = sorted(set(staged_pl) - set(want_pl))
+    ok &= not extra
+    want_rr = sorted(B.VC["recognition_resources"])
+    same = all(os.path.isfile(os.path.join(rr_dir, f)) and
+               open(os.path.join(rr_dir, f), "rb").read() ==
+               open(os.path.join(src, B.VS_FW, "RecognitionResources", f), "rb").read() for f in want_rr)
+    good = staged_rr == want_rr and same
+    ok &= good
+    size = sum(os.path.getsize(os.path.join(rr_dir, f)) for f in staged_rr)
+    out.append(f"  {'OK  ' if good else 'FAIL'} Voice Control recognition resources: {len(staged_rr)} files, {size} bytes "
+               f"(wanted exactly {want_rr}; byte-identical to the ARMv7 firmware's: {'yes' if same else 'NO'})"
+               + (f"; UNEXPECTED plug-ins {extra}" if extra else ""))
+    return ok, out
+
+
+def verify_target(target, lines, vc=False):
     t = B.CFG["targets"][target]
     tree = os.path.join(OUT, "rootfs", target)
     trg = os.path.join(B.VOTDIFF, t["rootfs"], "rootfs")
@@ -172,8 +225,10 @@ def verify_target(target, lines):
     fails = 0
     lines.append(f"== {target}: {t['name']} -- {len(rels)} translated binaries staged")
     # Settings > General > Accessibility: the device plist, the one file replaced on purpose
-    for check in (device_plist.check_device_plist, device_plist.check_nothing_else_replaced):
-        ok, out = check(t, tree, trg, man_lines)
+    caps = device_plist.DEFAULT_CAPS + ((B.VC["capability"],) if vc else ())
+    for ok, out in (device_plist.check_device_plist(t, tree, trg, man_lines, caps),
+                    device_plist.check_nothing_else_replaced(t, tree, trg, man_lines),
+                    check_voice_control(target, tree, man_lines, vc)):
         lines.extend(out)
         fails += not ok
     for rel in rels:
@@ -253,9 +308,10 @@ def main():
     ap.add_argument("--difftest-max", type=int, default=600)
     a = ap.parse_args()
     total = 0
+    vc = bool(build_options().get("voice_control"))
     for target in B.TARGETS:
         lines = []
-        f = verify_target(target, lines)
+        f = verify_target(target, lines, vc)
         total += f
         lines.append(f"RESULT {target}: {'PASS' if f == 0 else 'FAIL (%d)' % f}")
         open(os.path.join(OUT, f"verify_{target}.txt"), "w").write("\n".join(lines) + "\n")

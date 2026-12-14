@@ -24,6 +24,8 @@ import stat
 
 SB_APP = "System/Library/CoreServices/SpringBoard.app"
 TAG = "PATCHED-TARGET"
+DEFAULT_CAPS = ("accessibility",)
+VOICE_CONTROL_CAP = "voice-control"
 
 
 def rel_for(target_cfg):
@@ -54,22 +56,23 @@ def _caps(pl, path):
     return caps
 
 
-def patched(path):
-    """The plist at path with capabilities["accessibility"] = True, in the original's format."""
+def patched(path, caps=DEFAULT_CAPS):
+    """The plist at path with capabilities[c] = True for each c in caps, in the original's format."""
     if not os.path.isfile(path):
         raise SystemExit("the target's SpringBoard device plist is missing: %s" % path)
     pl, fmt = _load(path)
-    _caps(pl, path)["accessibility"] = True
-    # sort_keys=False keeps the original's key order; "accessibility" is appended to capabilities.
+    for c in caps:
+        _caps(pl, path)[c] = True
+    # sort_keys=False keeps the original's key order; each new key is appended to capabilities.
     return plistlib.dumps(pl, fmt=fmt, sort_keys=False)
 
 
-def stage(target_cfg, trg, dst):
+def stage(target_cfg, trg, dst, caps=DEFAULT_CAPS):
     """Write the patched plist into the install tree dst (from the target rootfs trg), with the
     original's mode. Returns its manifest line."""
     rel = rel_for(target_cfg)
     src = os.path.join(trg, rel)
-    data = patched(src)
+    data = patched(src, caps)
     d = os.path.join(dst, rel)
     os.makedirs(os.path.dirname(d), exist_ok=True)
     with open(d, "wb") as f:
@@ -89,9 +92,11 @@ def _same(a, b):
     return a == b
 
 
-def check_device_plist(target_cfg, tree, trg, manifest_lines):
-    """(ok, report lines): the staged device plist has capabilities.accessibility true, every other
-    key equal to the target's original, the original's format and mode, and its manifest line."""
+def check_device_plist(target_cfg, tree, trg, manifest_lines, caps=DEFAULT_CAPS):
+    """(ok, report lines): the staged device plist has capabilities[c] true for each c in caps, every
+    other key equal to the target's original (so a capability not in caps, such as voice-control
+    without the option, must be exactly as in the original, i.e. absent), the original's format and
+    mode, and its manifest line."""
     rel = rel_for(target_cfg)
     staged, orig = os.path.join(tree, rel), os.path.join(trg, rel)
     out = []
@@ -103,11 +108,11 @@ def check_device_plist(target_cfg, tree, trg, manifest_lines):
     s, sfmt = _load(staged)
     ocaps, scaps = _caps(o, orig), _caps(s, staged)
     acc = scaps.get("accessibility")
-    ok_acc = acc is True
+    ok_acc = all(scaps.get(c) is True for c in caps)
     rest_s = {k: v for k, v in s.items() if k != "capabilities"}
     rest_o = {k: v for k, v in o.items() if k != "capabilities"}
-    caps_s = {k: v for k, v in scaps.items() if k != "accessibility"}
-    caps_o = {k: v for k, v in ocaps.items() if k != "accessibility"}
+    caps_s = {k: v for k, v in scaps.items() if k not in caps}
+    caps_o = {k: v for k, v in ocaps.items() if k not in caps}
     ok_rest = _same(rest_s, rest_o) and _same(caps_s, caps_o)
     ok_fmt = sfmt == ofmt
     mo, ms = stat.S_IMODE(os.stat(orig).st_mode), stat.S_IMODE(os.stat(staged).st_mode)
@@ -121,6 +126,10 @@ def check_device_plist(target_cfg, tree, trg, manifest_lines):
                % ("OK  " if ok else "FAIL", rel, acc,
                   repr(ocaps["accessibility"]) if "accessibility" in ocaps else "absent",
                   "yes" if ok_rest else "NO", fmt_name[sfmt], fmt_name[ofmt], ms, mo, "yes" if ok_man else "NO"))
+    for c in caps:
+        if c != "accessibility":
+            out.append("    capabilities.%s = %r (original: %s)" % (c, scaps.get(c),
+                       repr(ocaps[c]) if c in ocaps else "absent"))
     return ok, out
 
 

@@ -92,8 +92,8 @@
     "Compass.axbundle": "no Compass app on either ARMv6 target (no magnetometer)",
     "PictureFramePlugin.axbundle": "no PictureFramePlugin host on either ARMv6 target",
     "Game Center.axbundle": "has no executable (localizations only) and is already in both ARMv6 4.2.1 firmwares",
-    "iPod.vsplugin": "Voice Control plug-in whose executable exists only inside the ARMv7 shared cache; not needed for VoiceOver",
-    "VoiceDial.vsplugin": "iPhone2,1-only Voice Control plug-in, executable only inside the ARMv7 shared cache; not needed for VoiceOver"
+    "iPod.vsplugin": "Voice Control plug-in whose executable exists only inside the ARMv7 shared cache; not needed for VoiceOver; built only with --voice-control yes (voice_control below)",
+    "VoiceDial.vsplugin": "iPhone-only Voice Control plug-in, executable only inside the iPhone shared caches; not needed for VoiceOver; built only with --voice-control yes for the iPhone 3G (voice_control below)"
   },
   "vsplugins_common": [],
   "optional_vsplugins": {
@@ -101,6 +101,34 @@
     "Base.vsplugin": [
       "iPhone1,2",
       "iPod2,1"
+    ]
+  },
+  "voice_control": {
+    "_comment": [
+      "OPT-IN (build_421.py / bootstrap_421.sh --voice-control yes; default no): Voice Control, translated like the rest.",
+      "Without the option nothing below is used and the install trees are byte-identical to a build without this section.",
+      "plugins: staged into System/Library/VoiceServices/PlugIns/<name> with the ARMv7 source's resources. Base is a",
+      "standalone file (already built, optional_vsplugins). iPod and VoiceDial exist only inside ARMv7 shared caches:",
+      "'caches' names the two votdiff extractions whose caches standalone_dylib.py diffs (the first is the one the",
+      "image is taken from). VoiceDial is only in iPhone caches, so its second cache is the iPhone 4's (iPhone3,1",
+      "4.2.1 8C148, firmware_421.sh --voice-control); its models need the telephony capabilities, iPhone only.",
+      "recognition_resources: what is staged from VoiceServices.framework/RecognitionResources (21 MB in all):",
+      "English (US) only, the three en-US models (16 kHz microphone, 8 kHz Bluetooth headset, vocabulary) and the",
+      "language fallback map. VoiceServices lists the Voice Control languages from the *.bin files there, so",
+      "Settings > General > International > Voice Control offers English (United States) alone.",
+      "capability: added to the target's SpringBoard device plist (device_plist.py), as on the 3GS and iPod touch 3G."
+    ],
+    "capability": "voice-control",
+    "plugins": {
+      "Base.vsplugin": {"targets": ["iPhone1,2", "iPod2,1"]},
+      "iPod.vsplugin": {"targets": ["iPhone1,2", "iPod2,1"], "caches": ["ipod3_4.2.1", "3gs_4.2.1"]},
+      "VoiceDial.vsplugin": {"targets": ["iPhone1,2"], "caches": ["3gs_4.2.1", "iphone3-1_4.2.1"]}
+    },
+    "recognition_resources": [
+      "Express/en-US.16.bin",
+      "Express/en-US.8.bin",
+      "Express/en-US.v.bin",
+      "Express/language_fallbacks.plist"
     ]
   }
 }

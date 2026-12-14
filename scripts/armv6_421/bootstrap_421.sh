@@ -39,6 +39,12 @@
 #   --force-firmware   decrypt and extract again
 #   --triple-click yes|no  Triple-click Home set to toggle VoiceOver from the first boot (default no)
 #   --voiceover-on yes|no  VoiceOver already running at the first boot after the restore or install (default no)
+#   --voice-control yes|no  OPT-IN (default no): also build Voice Control (hold the Home button, then say
+#                      "play songs", "what's playing", or on the iPhone 3G "call <name>"): the Base and iPod
+#                      plug-ins (and VoiceDial on the iPhone 3G), the English (US) recognition models (2.8 MB)
+#                      and the voice-control capability in the device plist (docs/voice-control-421.md).
+#                      On the iPhone 3G step 3 also gets the iPhone 4's 4.2.1 IPSW (624 MiB) for its shared
+#                      cache. With "no" the payload is byte-identical to a build without this option.
 #                      Either one is a choice of the first-boot job (scripts/vot2g/build_firstboot.sh), which
 #                      runs once and only sets what is not set yet. The payload always has the job, for the
 #                      language rotor: on the iPhone 3G and iPod touch 2G, 4.2.1 leaves VoiceOver's Language
@@ -60,7 +66,7 @@ source "$HERE/scripts/vot2g/lib.sh"
 source "$HERE/scripts/vot2g/firmware.conf"
 
 DEVICE=""; FW_ARGS=(); IPSW_DIR="$HERE/vot/ipsw"; LIK_DIR="$HERE/Legacy-iOS-Kit"; UPDATE_LIK=1; JOBS=2; QUICK=0; REUSE=0
-FORCE_FW=0; SKIP_DEPS=0; USER_IPSWS=(); TRIPLE_CLICK=no; VOICEOVER_ON=no
+FORCE_FW=0; SKIP_DEPS=0; USER_IPSWS=(); TRIPLE_CLICK=no; VOICEOVER_ON=no; VOICE_CONTROL=no
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --device) DEVICE="$2"; shift 2 ;;
@@ -74,6 +80,7 @@ while [[ $# -gt 0 ]]; do
         --force-firmware) FORCE_FW=1; shift ;;
         --triple-click) TRIPLE_CLICK="$2"; shift 2 ;;
         --voiceover-on) VOICEOVER_ON="$2"; shift 2 ;;
+        --voice-control) VOICE_CONTROL="$2"; shift 2 ;;
         --skip-deps) SKIP_DEPS=1; shift ;;
         --yes|-y) VOT2G_ASSUME_YES=1; shift ;;
         --dry-run) VOT2G_DRY_RUN=1; shift ;;
@@ -88,6 +95,7 @@ esac
 [[ $JOBS =~ ^[1-9][0-9]*$ ]] || die "--decompile-jobs takes a number"
 case "$TRIPLE_CLICK" in yes|no) ;; *) die "--triple-click takes yes or no" ;; esac
 case "$VOICEOVER_ON" in yes|no) ;; *) die "--voiceover-on takes yes or no" ;; esac
+case "$VOICE_CONTROL" in yes|no) ;; *) die "--voice-control takes yes or no" ;; esac
 export VOT2G_DRY_RUN VOT2G_ASSUME_YES
 [[ $LIK_DIR == /* ]] || LIK_DIR="$PWD/$LIK_DIR"
 for f in ${USER_IPSWS[@]+"${USER_IPSWS[@]}"}; do
@@ -161,6 +169,7 @@ export LDID="${LDID:-$(lik_bin_dir "$LIK_DIR")/ldid}"
 step "3/8 Apple firmware, iOS 4.2.1 (decrypted and extracted under vot/421; never committed)"
 fw=(--lik "$LIK_DIR" --out "$OUT421" --device "$DEVICE" --ipsw-dir "$IPSW_DIR" ${FW_ARGS[@]+"${FW_ARGS[@]}"})
 (( FORCE_FW )) && fw+=(--force)
+[[ $VOICE_CONTROL == yes ]] && fw+=(--voice-control)
 [[ $VOT2G_DRY_RUN == 1 ]] && fw+=(--dry-run)
 bash "$HERE/scripts/armv6_421/firmware_421.sh" "${fw[@]}" || die "the 4.2.1 firmware step failed (see above)"
 
@@ -179,6 +188,7 @@ fi
 export VOT421_VOTDIFF="$OUT421" VOT421_TARGETS="$DEVICE" VOT421_PYTHON="$VENV/bin/python"
 step "5/8 Translating 4.2.1 VoiceOver to ARMv6 for $DEVICE (build_421.py$( (( REUSE )) && echo ', reusing binaries already translated' || echo ', about 5 minutes'))"
 b=(); (( REUSE )) && b+=(--skip-existing)
+[[ $VOICE_CONTROL == yes ]] && b+=(--voice-control yes)
 logged build_421 "$VENV/bin/python" -B "$HERE/scripts/armv6_421/build_421.py" ${b[@]+"${b[@]}"} || die "the 4.2.1 build failed"
 step "6/8 Checking the build (verify_421.py$( (( QUICK )) && echo ', static checks only'))"
 v=(); (( QUICK )) && v+=(--skip-difftest)

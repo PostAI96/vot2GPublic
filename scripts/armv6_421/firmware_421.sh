@@ -11,6 +11,9 @@
 #   <out>/3gs_4.2.1/...                      the same for the iPhone 3GS (ARMv7)
 #   <out>/iphone1-2_4.2.1/rootfs/            the target's whole root filesystem, and rootfs_listing.txt
 #   <out>/ipod2_4.2.1/rootfs/                (find . | sort), for the link check and the staging
+#   <out>/iphone3-1_4.2.1/tmp_rootfs/dyld_shared_cache_armv7   only with --voice-control and the iPhone 3G:
+#                                            the iPhone 4's (iPhone3,1) 4.2.1 shared cache, the second copy
+#                                            of VoiceDial.vsplugin that build_421.py --voice-control yes diffs
 #
 # The same paths and lists as votdiff/_tools/extract.sh. The ARMv7 parts are read with Legacy iOS
 # Kit's hfsplus tool instead of mounting (as scripts/vot2g/firmware.sh does for 3.1.3); the targets'
@@ -19,10 +22,13 @@
 #
 #   scripts/armv6_421/firmware_421.sh --lik <Legacy iOS Kit dir> [--out DIR] [--device MODEL ...]
 #                                     [--ipsw FILE ...] [--ipsw-dir DIR] [--force] [--dry-run]
+#                                     [--voice-control]
 #
 # --device iPhone1,2 or iPod2,1 (repeatable; default both): which targets' firmware to get. Both
 # ARMv7 sources are always needed (the framework extractor compares them). --ipsw FILE: your own copy
 # of any of the IPSWs, recognised by its SHA-1. Default --out: vot/421 in this checkout.
+# --voice-control (for bootstrap_421.sh --voice-control yes): with the iPhone 3G among the devices, also
+# gets the iPhone 4's 4.2.1 IPSW (iPhone3,1 8C148, 624 MiB) and keeps only its shared cache.
 set -uo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=scripts/vot2g/lib.sh
@@ -30,7 +36,7 @@ source "$HERE/../vot2g/lib.sh"
 # shellcheck source=scripts/vot2g/firmware.conf
 source "$VOT2G_LIB_DIR/firmware.conf"
 
-LIK=""; OUT="$VOT2G_REPO/vot/421"; IPSW_DIR="$VOT2G_REPO/vot/ipsw"; FORCE=0; DEVICES=(); GIVEN=()
+LIK=""; OUT="$VOT2G_REPO/vot/421"; IPSW_DIR="$VOT2G_REPO/vot/ipsw"; FORCE=0; DEVICES=(); GIVEN=(); VOICE_CONTROL=0
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --lik) LIK="$2"; shift 2 ;;
@@ -39,6 +45,7 @@ while [[ $# -gt 0 ]]; do
         --ipsw) GIVEN+=("$2"); shift 2 ;;
         --ipsw-dir) IPSW_DIR="$2"; shift 2 ;;
         --force) FORCE=1; shift ;;
+        --voice-control) VOICE_CONTROL=1; shift ;;
         --dry-run) VOT2G_DRY_RUN=1; shift ;;
         -h|--help) sed -n '2,/^set -uo pipefail/p' "$0" | grep -v -e '^set -uo' -e 'SPDX-License-Identifier' | sed -e 's/^# //' -e 's/^#$//'; exit 0 ;;
         *) die "unknown option $1 (see --help)" ;;
@@ -163,6 +170,25 @@ PY
     ok "$1 parts in $R, decached libraries in $D"
 }
 
+# --voice-control: only the shared cache of an ARMv7 firmware (the iPhone 4's, for VoiceDial.vsplugin).
+extract_cache_only() { # <device> <dir name>
+    local B="$OUT/$2" MARK="$OUT/$2/.vot2g-extracted"
+    fetch "$1"
+    if [[ $FORCE != 1 && -s $MARK && "$(cat "$MARK")" == "$(sha1_tag "$IPSW")" ]]; then
+        ok "$1 shared cache already extracted to $B/tmp_rootfs"; return 0
+    fi
+    decrypt "$1" "$2"
+    step "Extracting the $1 4.2.1 shared cache to $B/tmp_rootfs (Voice Control: VoiceDial.vsplugin)"
+    run mkdir -p "$B/tmp_rootfs"
+    hfs_extract_file "$IMG" "$FW_DSC_PATH/dyld_shared_cache_armv7" "$B/tmp_rootfs/dyld_shared_cache_armv7"
+    if [[ $VOT2G_DRY_RUN != 1 ]]; then
+        [[ -s $B/tmp_rootfs/dyld_shared_cache_armv7 ]] || die "no dyld_shared_cache_armv7 in the $1 root filesystem"
+        sha1_tag "$IPSW" > "$MARK"
+    fi
+    run rm -f "${IMG:?}" "$IMG.source-sha1"
+    ok "$1 shared cache in $B/tmp_rootfs"
+}
+
 # ARMv6 target: the whole root filesystem and its listing.
 extract_target() { # <device> <dir name>
     local B="$OUT/$2" MARK="$OUT/$2/.vot2g-extracted"
@@ -215,4 +241,7 @@ extract_source iPhone2,1 3gs_4.2.1
 for d in "${DEVICES[@]}"; do
     case "$d" in iPhone1,2) extract_target iPhone1,2 iphone1-2_4.2.1 ;; iPod2,1) extract_target iPod2,1 ipod2_4.2.1 ;; esac
 done
+if (( VOICE_CONTROL )); then
+    for d in "${DEVICES[@]}"; do [[ $d == iPhone1,2 ]] && extract_cache_only iPhone3,1 iphone3-1_4.2.1; done
+fi
 echo "FIRMWARE 4.2.1 READY: $OUT"

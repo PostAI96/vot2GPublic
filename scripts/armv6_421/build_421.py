@@ -17,10 +17,18 @@ nothing from git. Output (all under build/armv6_421/, which git ignores):
                              so Settings > General shows Accessibility (device_plist.py)
   rootfs/<target>.manifest   every staged file, its SHA-1 and where it came from
   optional/<target>/         Voice Control plug-ins (built and verified, not part of the install tree)
+  build_options.json         the options of the last run (verify_421.py reads --voice-control from it)
+
+--voice-control yes (OPT-IN, default no; targets.json voice_control) adds Voice Control: the Base, iPod
+and (iPhone 3G only) VoiceDial plug-ins in System/Library/VoiceServices/PlugIns, iPod and VoiceDial
+extracted from two ARMv7 shared caches and made standalone (standalone_dylib.py) like UIAccessibility,
+the English (US) recognition models in VoiceServices.framework/RecognitionResources/Express, and
+capabilities["voice-control"] = True in the device plist. With "no" (the default) the install trees,
+manifests and optional/ are byte-identical to a build without the option.
 
 Environment: VOT421_VOTDIFF (default: ../votdiff next to the repo), VOT421_PYTHON (default:
 .venv-armv6/bin/python), plus LDID / LLVM_OBJDUMP as found by scripts/tool_paths.sh.
-Usage: build_421.py [--only NAME] [--skip-existing]
+Usage: build_421.py [--only NAME] [--skip-existing] [--voice-control yes|no]
 """
 import argparse
 import glob
@@ -41,6 +49,9 @@ OUT = os.path.join(ROOT, "build", "armv6_421")
 IPOD3, GS3 = os.path.join(VOTDIFF, "ipod3_4.2.1"), os.path.join(VOTDIFF, "3gs_4.2.1")
 AXB = "System/Library/AccessibilityBundles"
 CFG = json.load(open(os.path.join(HERE, "targets.json")))
+VC = CFG.get("voice_control", {})
+VS_PLUGINS = "System/Library/VoiceServices/PlugIns"
+VS_FW = "System/Library/PrivateFrameworks/VoiceServices.framework"
 # VOT421_TARGETS="iPhone1,2" (space-separated) stages and verifies only those targets (setup.sh builds
 # for one device, and only that device's firmware is then extracted). Default: every target.
 TARGETS = [t for t in CFG["targets"] if t in (os.environ.get("VOT421_TARGETS") or " ".join(CFG["targets"])).split()]
@@ -92,8 +103,25 @@ def ghidra_for(rel):
     return hits[:1]
 
 
-def jobs():
-    """(kind, rel path of the executable, source rootfs) for everything to translate."""
+def vc_plugins(target=None):
+    """Voice Control plug-ins (name -> targets.json entry) for target, or for any target being built."""
+    out = {}
+    for p, c in VC.get("plugins", {}).items():
+        if p.startswith("_"):
+            continue
+        if (target in c["targets"]) if target else any(t in c["targets"] for t in TARGETS):
+            out[p] = c
+    return out
+
+
+def cache_path(votdiff_dir):
+    return os.path.join(VOTDIFF, votdiff_dir, "tmp_rootfs", "dyld_shared_cache_armv7")
+
+
+def jobs(voice_control=False):
+    """(kind, rel path of the executable, source rootfs) for everything to translate.
+    kind "cachedylib" (only with voice_control): an image of two ARMv7 shared caches; source is the
+    pair of votdiff extraction names (targets.json voice_control plugins caches)."""
     r7 = os.path.join(IPOD3, "vot", "rootfs")
     g7 = os.path.join(GS3, "vot", "rootfs")
     out = [("exe", "System/Library/CoreServices/VoiceOverTouch.app/vot", r7),
@@ -113,6 +141,12 @@ def jobs():
         out.append(("bundle", bundle_exec(src, f"System/Library/VoiceServices/PlugIns/{p}"), src))
     out.append(("dylib", "System/Library/PrivateFrameworks/UIAccessibility.framework/UIAccessibility", None))
     out.append(("dylib", "System/Library/PrivateFrameworks/VoiceServices.framework/VoiceServices", None))
+    if voice_control:
+        for p, c in sorted(vc_plugins().items()):
+            if "caches" not in c:
+                continue  # a standalone file (Base), already translated above (optional_vsplugins)
+            src = os.path.join(VOTDIFF, c["caches"][0], "vot", "rootfs")
+            out.append(("cachedylib", bundle_exec(src, f"{VS_PLUGINS}/{p}"), tuple(c["caches"])))
     return out
 
 
@@ -132,6 +166,10 @@ def step0_identity(js):
     lines = ["# SHA-1 of every translated input in the iPod3,1 and iPhone2,1 4.2.1 firmwares", ""]
     same = diff = only = 0
     for kind, rel, src in js:
+        if kind == "cachedylib":
+            lines.append(f"CACHE   {rel}: extracted from the {src[0]} and {src[1]} shared caches at build time "
+                         f"(decached/), differs by load address, compared after relocation in reports/")
+            continue
         if kind == "dylib":
             a = os.path.join(IPOD3, "vot", "decached", os.path.basename(rel))
             b = os.path.join(GS3, "vot", "decached", os.path.basename(rel))
@@ -173,7 +211,32 @@ def translate(js, only, skip_existing):
         os.makedirs(os.path.dirname(out), exist_ok=True)
         open(log, "w").close()
         args = []
-        if kind == "dylib":
+        if kind == "cachedylib":
+            # Voice Control plug-in that exists only inside ARMv7 shared caches: extract it from both
+            # caches (scripts/extract_dsc_dylib.py), then make it standalone from their diff.
+            ext = []
+            for d in src:
+                c = cache_path(d)
+                if not os.path.isfile(c):
+                    sys.exit(f"--voice-control: {rel} needs the {d} shared cache at {c} (firmware_421.sh --voice-control)")
+                od = os.path.join(OUT, "decached", d)
+                os.makedirs(od, exist_ok=True)
+                if run([PY, "-I", os.path.join(ROOT, "scripts", "extract_dsc_dylib.py"), c, od, "/" + rel], log):
+                    break
+                ext.append(os.path.join(od, name))
+            if len(ext) != 2:
+                fails.append(rel)
+                continue
+            v7 = os.path.join(OUT, "standalone", name)
+            os.makedirs(os.path.dirname(v7), exist_ok=True)
+            rc = run([PY, "-I", os.path.join(HERE, "standalone_dylib.py"), "--a", ext[0], "--b", ext[1], "--cache-a",
+                      cache_path(src[0]), "--out", v7,
+                      "--report", os.path.join(OUT, "reports", safe(rel) + ".standalone.json")], log)
+            if rc:
+                fails.append(rel)
+                continue
+            inp = v7
+        elif kind == "dylib":
             a = os.path.join(IPOD3, "vot", "decached", name)
             b = os.path.join(GS3, "vot", "decached", name)
             v7 = os.path.join(OUT, "standalone", name)
@@ -200,7 +263,7 @@ def translate(js, only, skip_existing):
     return fails
 
 
-def stage(target):
+def stage(target, voice_control=False):
     t = CFG["targets"][target]
     src = os.path.join(VOTDIFF, t["armv7_source"], "vot", "rootfs")
     trg = os.path.join(VOTDIFF, t["rootfs"], "rootfs")
@@ -218,16 +281,23 @@ def stage(target):
              # the two frameworks' executables come from the ARMv7 shared cache, not from a file
              "System/Library/PrivateFrameworks/UIAccessibility.framework/UIAccessibility",
              "System/Library/PrivateFrameworks/VoiceServices.framework/VoiceServices"]
+    vcp = vc_plugins(target) if voice_control else {}
+    for p, c in sorted(vcp.items()):
+        dirs.append(f"{VS_PLUGINS}/{p}")
+        if "caches" in c:  # its executable comes from the shared caches (translated), not from a file
+            files.append(bundle_exec(src, f"{VS_PLUGINS}/{p}"))
     manifest = []
     manifest_rels = set()
     skip_parts = ("_CodeSignature", "CodeResources", "RecognitionResources")
 
-    def put(rel):
+    def put(rel, wanted=False):
+        # wanted: a file asked for by name (--voice-control's recognition models) inside a folder that
+        # skip_parts otherwise leaves out (RecognitionResources)
         s = os.path.join(src, rel)
         if rel in manifest_rels:
             return
         manifest_rels.add(rel)
-        if any(p in rel.split("/") for p in skip_parts) or os.path.islink(s):
+        if (not wanted and any(p in rel.split("/") for p in skip_parts)) or os.path.islink(s):
             return
         if os.path.exists(os.path.join(trg, rel)):
             manifest.append(f"KEPT-TARGET {rel}")  # the target already has it: never replace
@@ -252,6 +322,12 @@ def stage(target):
                 put(os.path.relpath(os.path.join(dp, fn), src))
     for f in files:
         put(f)
+    if voice_control:
+        for f in VC["recognition_resources"]:
+            rel = f"{VS_FW}/RecognitionResources/{f}"
+            if not os.path.isfile(os.path.join(src, rel)):
+                raise SystemExit(f"--voice-control: {rel} is missing from {src}")
+            put(rel, wanted=True)
     # The one exception to "never replace": the target's own SpringBoard device plist, with
     # capabilities["accessibility"] = True (otherwise unchanged, same format and mode), so that
     # Settings > General shows the Accessibility row. Fails when the plist or its capabilities are
@@ -260,10 +336,11 @@ def stage(target):
     if dp_rel in manifest_rels:
         raise SystemExit(f"{dp_rel} would be staged twice")
     manifest_rels.add(dp_rel)
-    manifest.append(device_plist.stage(t, trg, dst))
-    # Optional Voice Control plug-ins, outside the install tree
+    caps = device_plist.DEFAULT_CAPS + ((VC["capability"],) if voice_control else ())
+    manifest.append(device_plist.stage(t, trg, dst, caps))
+    # Optional Voice Control plug-ins, outside the install tree (unless --voice-control staged them)
     for p, tgs in CFG["optional_vsplugins"].items():
-        if p.startswith("_") or target not in tgs:
+        if p.startswith("_") or target not in tgs or p in vcp:
             continue
         rel_dir = f"System/Library/VoiceServices/PlugIns/{p}"
         for b in glob.glob(os.path.join(OUT, "bin", rel_dir, "*")):
@@ -276,7 +353,11 @@ def stage(target):
     n_kept = sum(1 for m in manifest if m.startswith("KEPT"))
     print(f"{target}: staged {n_tr} translated binaries and {n_cp} resource files; "
           f"{n_kept} files left to the target's own copies; patched the target's {dp_rel} "
-          f"(capabilities: accessibility)")
+          f"(capabilities: {', '.join(caps)})")
+    if voice_control:
+        n_rr = sum(1 for m in manifest if "/RecognitionResources/" in m)
+        print(f"{target}: --voice-control yes: plug-ins {', '.join(sorted(vcp))}; {n_rr} recognition resource files "
+              f"(English, US)")
 
 
 def main():
@@ -284,16 +365,22 @@ def main():
     ap.add_argument("--only")
     ap.add_argument("--skip-existing", action="store_true")
     ap.add_argument("--no-stage", action="store_true")
+    ap.add_argument("--voice-control", choices=("yes", "no"), default="no",
+                    help="OPT-IN: add Voice Control (targets.json voice_control); default no")
     a = ap.parse_args()
+    vc = a.voice_control == "yes"
     os.makedirs(OUT, exist_ok=True)
-    js = jobs()
+    js = jobs(vc)
     step0_identity(js)
     fails = translate(js, a.only, a.skip_existing)
     if fails:
         sys.exit(f"translation failed: {fails}")
     if not a.no_stage and not a.only:
         for t in TARGETS:
-            stage(t)
+            stage(t, vc)
+        with open(os.path.join(OUT, "build_options.json"), "w") as f:
+            json.dump({"voice_control": vc, "targets": TARGETS}, f, indent=1)
+            f.write("\n")
 
 
 if __name__ == "__main__":
