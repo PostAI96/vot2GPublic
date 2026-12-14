@@ -39,6 +39,12 @@ device to start and makes sure of them over SSH. With `--install ipsw` (also off
 question) setup only builds the custom IPSW with VOT2G in it, with no device connected, so you can
 restore several devices of the same model and iOS version from it later.
 
+iTunes and Finder don't offer Configure Universal Access, the button for the accessibility options, on
+these four devices, so turn VoiceOver and Triple-click Home on with setup's questions, or on the device in
+Settings, General, Accessibility. On iOS 4.2.1, the custom IPSW used for a clean restore also changes
+lockdownd so the iPhone 3G and iPod touch 2nd generation report their accessibility support and languages
+again, which may bring the button back; that has not been tested yet.
+
 Every question also has an option, so setup can run unattended; `./setup.sh --help` lists them, and
 `--dry-run` shows every step without doing it. docs/setup.md describes the whole flow.
 
