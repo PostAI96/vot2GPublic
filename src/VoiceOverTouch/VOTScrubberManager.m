@@ -7,6 +7,7 @@
  * _flags.scrubberNeedsLoading is set whenever the element is set; the next reload hands the new
  * text to the scrubber, and a move asked for meanwhile starts after the content has loaded. */
 #include "VOTInternal.h"
+#include "VOTScrubberText.h"
 
 @interface NSCharacterSet (VOTScrubberManager)
 + (id)whitespaceAndNewlineCharacterSet;
@@ -239,9 +240,14 @@
 }
 
 /* An element's text for the scrubber: the trimmed label (a text field's value instead), " " for an
- * element with only a value, "__SKIP__" for empty spacers and trait-less elements. */
+ * element with only a value, "__SKIP__" for empty spacers and trait-less elements.
+ * VOT2G: an element with both a label and a value (not a text field, not a header) gets the label,
+ * " ", then the trimmed value, so the rotor's Characters and Words reach the value VoiceOver speaks
+ * (every Settings row with a title and a value or detail); the 3GS uses the label alone
+ * (VOTScrubberText.h). */
 - (CFMutableAttributedStringRef)_createScrubberAttributeStringForElement:(VOTElement *)element {
-    NSString *label = [[element label] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    NSCharacterSet *whitespace = [NSCharacterSet whitespaceAndNewlineCharacterSet];
+    NSString *label = [[element label] stringByTrimmingCharactersInSet:whitespace];
     unsigned int labelLength = [label length];
     NSString *value = [element value];
     unsigned long long traits = [element traits];
@@ -253,10 +259,27 @@
         }
     }
     NSMutableString *text = [[NSMutableString allocWithZone:NULL] init];
-    if ([value length] == 0 || (![element doesHaveTraits:kAXTextEntryTrait] && labelLength != 0)) {
-        value = label;
+    BOOL textEntry = [value length] != 0 && [element doesHaveTraits:kAXTextEntryTrait];
+    NSString *trimmedValue = nil;
+    unsigned long valueLength = [value length];
+    if (valueLength != 0 && !textEntry && labelLength != 0) {
+        trimmedValue = [value stringByTrimmingCharactersInSet:whitespace];
+        valueLength = [trimmedValue length];
     }
-    [text appendString:value];
+    switch (VOTScrubberTextComposition(labelLength, valueLength, textEntry,
+                                       (traits & kAXHeaderTrait) == kAXHeaderTrait)) {
+        case kVOTScrubberTextValue:
+            [text appendString:value];
+            break;
+        case kVOTScrubberTextLabelAndValue:   /* VOT2G */
+            [text appendString:label];
+            [text appendString:@" "];
+            [text appendString:trimmedValue];
+            break;
+        default:
+            [text appendString:label];
+            break;
+    }
     _scrubberTraits |= traits;
     unsigned int length = [text length];
     CFAttributedStringRef plain = CFAttributedStringCreate(NULL, (CFStringRef)text, NULL);

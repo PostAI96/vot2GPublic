@@ -234,6 +234,11 @@ else
   echo "INFO vot: 3GS vot not present here; export/library parity vs the original skipped"
 fi
 python3 "$ROOT/scripts/arm_insn_check.py" "$BIN" || FAILS=$((FAILS+1))
+# VOT2G: which texts the rotor's Characters and Words walk (label and value), on this machine.
+STOUT="$(bash "$ROOT/scripts/m5/test_scrubbertext.sh" 2>&1)"; strc=$?
+echo "$STOUT" | grep -E '^(FAIL|test_scrubbertext)' | sed 's/^/  /'
+if [[ $strc == 0 ]]; then echo "PASS vot: scrubber text host test ($(echo "$STOUT" | grep -c '^PASS') checks)"
+else echo "FAIL vot: scrubber text host test (exit $strc)"; FAILS=$((FAILS+1)); fi
 if [[ $TT == 1 ]]; then
   # The Touch Typing decisions, on this machine (no phone needed).
   TTOUT="$(bash "$ROOT/scripts/m5/test_touchtyping.sh" 2>&1)"; ttrc=$?
