@@ -2,6 +2,10 @@
 
 This changelog summarizes what happened and what changed across the public VOT2G branches.
 
+## 2026-12-14
+
+On `313`, `BSI-Legacy` and `vot2g-piezo`, the rotor's Characters and Words now reach a Settings row's value as well as its title. VoiceOver speaks both (General > About's "Model", Wi-Fi's network, and so on), but reading by character or by word walked only the title, because `vot` gives the rotor an element's label alone unless it is a text field; that is the 3GS's own behaviour, faithfully ported. VOT2G now gives the rotor the label, a space, then the value, the same texts VoiceOver speaks; headers, text fields and value-only elements are unchanged, and `vot` still has exactly the 3GS's classes, methods, exports and strings. It is listed under the README's "Deliberate differences". The decision is in `src/VoiceOverTouch/VOTScrubberText.h`; the new `scripts/m5/test_scrubbertext.sh` (15 checks, no device, run by `scripts/m5/check_vot.sh`) tests it on the computer, and eight new `test_m4` checks drive the real method on the phone. `421` is not changed: it uses Apple's 4.2.1 `vot`, which already reads the value. Not yet tried on a device.
+
 ## 2026-12-12
 
 The build and check scripts on `313`, `421`, `BSI-Legacy` and `vot2g-piezo` now find Legacy iOS Kit's `ldid` and `hfsplus` when they are run straight from a setup worktree. Run from a clone's top folder as `bash worktrees/421/scripts/vot2g/build_firstboot.sh`, it stopped with "no ldid at ldid", because `scripts/tool_paths.sh` looked for Legacy iOS Kit only inside the worktree, while setup keeps it in the clone's top folder (`./setup.sh` passes `LDID` itself, so it was not affected). `tool_paths.sh` and its Python twin `scripts/vo2g_paths.py` now also look in that top folder, found through git (the worktree's clone), or else as the folder above `worktrees/`; `VOT2G_LIK_DIR`, `LDID` and `HFSPLUS` from the environment still come first. The new `scripts/test_tool_paths.sh` (21 checks, fake tools, no device) covers the public and private layouts.
