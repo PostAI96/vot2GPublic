@@ -56,7 +56,8 @@ macOS's own disk tools.
 - **Original iPhone (`iPhone1,1`) on iPhone OS 3.1.3:** tested and working on hardware, including VoiceOver speech, earcons, Touch Typing, and Direct Touch Typing.
 - **First generation iPod touch (`iPod1,1`) on iPhone OS 3.1.3:** tested and working on hardware, including the optional **Piezo Earcons** add-on on the `vot2g-piezo` branch (`./bootstrap.sh --device iPod1,1 --piezo-earcons yes`), which plays VoiceOver earcons through the internal piezo buzzer.
 - **Second generation iPod touch (`iPod2,1`) on iOS 4.2.1:** installed on top with the experimental stash install (`live_install.sh --stash`, run by hand on 12 December 2026): VoiceOver works, also after a reboot.
-- **Built, not yet tested on hardware:** iPhone 3G (`iPhone1,2`) on 3.1.3 and 4.2.1, and the second generation iPod touch (`iPod2,1`) on 3.1.3.
+- **iPhone 3G (`iPhone1,2`) on iOS 4.2.1:** a clean restore from setup's custom IPSW, on 12 December 2026: VoiceOver works and the Accessibility settings are there. The Language Rotor lists the languages and switches between them as on Apple's own builds, once the first-boot job's language step had run (by hand on that phone). The lockdownd change added later that day has not been tried on hardware yet.
+- **Built, not yet tested on hardware:** iPhone 3G (`iPhone1,2`) on 3.1.3, and the second generation iPod touch (`iPod2,1`) on 3.1.3.
 
 ## The branches
 
