@@ -58,6 +58,13 @@ Filters (default: every language):
                                     (scripts/earcons/; docs/piezo-earcons.md); refused for any other
                                     device, and when the staged vot does not match the choice
 
+Zoom (EXPERIMENTAL; default no; with no the payload is exactly what it is without the option):
+  --zoom yes|no                    yes adds System/Library/SpringBoardPlugins/ZoomTouch.bundle: Apple's resources
+                                    from the 3GS firmware plus ZoomTouch, the 3GS's own executable translated to
+                                    ARMv6, and swaps in an AccessibilitySettings built with the Zoom row shown.
+                                    Both come from build/zoom/ (scripts/vot2g/build_zoom.sh; docs/zoom-313.md),
+                                    never from stage/rootfs. SpringBoard loads ZoomTouch when Zoom is turned on.
+
 First boot (both default no; with both no the payload is exactly what it is without them):
   --triple-click yes|no            Triple-click Home set to toggle VoiceOver
   --voiceover-on yes|no            VoiceOver already running at the first boot after the restore or install
@@ -145,6 +152,21 @@ FB_EXE = "System/Library/VOT2G/vot2g-firstboot"
 FB_PLIST = "System/Library/LaunchDaemons/com.vot2g.firstboot.plist"
 FB_LABEL = "com.vot2g.firstboot"
 FB_COMPONENT = "first-boot job"
+# Zoom (--zoom yes): ZoomTouch.bundle, and AccessibilitySettings built with the Zoom row (-DVO2G_HIDE_ZOOM=0).
+# Both executables come from build/zoom/ (scripts/vot2g/build_zoom.sh), which stage/rootfs never holds; in
+# the build stamp they are listed under ZOOM_STAMP_PREFIX + their phone path.
+ZT_BUNDLE = "System/Library/SpringBoardPlugins/ZoomTouch.bundle"
+ZT_EXE = ZT_BUNDLE + "/ZoomTouch"
+AS_EXE = "System/Library/PreferenceBundles/AccessibilitySettings.bundle/AccessibilitySettings"
+ZOOM_MARKER = b"VOT2G Zoom row: shown\0"   # in an AccessibilitySettings built with the Zoom row
+ZOOM_STAMP_PREFIX = "zoom:"
+
+
+def zoom_files(root):
+    """{phone path: file in build/zoom} of the two Zoom executables (build/ is never committed)."""
+    z = os.path.join(root, "build", "zoom")
+    return {ZT_EXE: os.path.join(z, "ZoomTouch.bundle", "ZoomTouch"),
+            AS_EXE: os.path.join(z, "AccessibilitySettings.bundle", "AccessibilitySettings")}
 
 
 def firstboot_exe(root):
@@ -237,8 +259,10 @@ def tts_of(comp_path, relpath):
 
 
 class Entry:
-    def __init__(self, dest, src=None, data=None, mode=0o644, origin="apple", component="", lang=None, tts=None):
+    def __init__(self, dest, src=None, data=None, mode=0o644, origin="apple", component="", lang=None, tts=None,
+                 stamp_key=None):
         self.dest = dest          # path on the phone, relative to /
+        self.stamp_key = stamp_key or dest   # its line in the build stamp (Zoom's: ZOOM_STAMP_PREFIX + dest)
         self.src = src            # file to read, or None when data is given
         self.data = data
         self.mode = mode
@@ -348,11 +372,11 @@ def with_tt_strings(src, lang, tt):
 
 
 def plan(rootfs, stage_root, lproj_keep, tts_keep, need_rootfs=True, tt=None, sc_sound=None, pz_dict=None,
-         firstboot=None):
+         firstboot=None, zoom=None):
     """Every file of the payload, in no particular order. Raises SystemExit with a clear message
     when a required source is missing. sc_sound: SecureCharacter's sound, from the iPad firmware.
     pz_dict: the piezo earcons' dictionary (VOT2G's own), for the iPod touch 1G add-on.
-    firstboot: None, or (the built job, triple_click, voiceover_on)."""
+    firstboot: None, or (the built job, triple_click, voiceover_on). zoom: None, or zoom_files()."""
     entries, missing = [], []
     if pz_dict is not None:
         entries.append(Entry(PZ_DICT, pz_dict, origin="vot2g", component=VOT_APP))
@@ -366,7 +390,10 @@ def plan(rootfs, stage_root, lproj_keep, tts_keep, need_rootfs=True, tt=None, sc
             missing.append("VOT2G build: %s (scripts/vot2g/build_firstboot.sh)" % exe)
         entries.append(Entry(FB_PLIST, data=firstboot_plist(triple_click, voiceover_on), mode=0o644,
                              origin="vot2g-data", component=FB_COMPONENT))
-    for comp in components(stage_root):
+    comps = components(stage_root)
+    if zoom is not None:
+        comps.append(Component(ZT_BUNDLE, ["ZoomTouch"], note="Zoom: translated from the 3GS"))
+    for comp in comps:
         if comp.kind == "exe":
             src = os.path.join(stage_root, comp.path)
             if os.path.isfile(src):
@@ -388,9 +415,18 @@ def plan(rootfs, stage_root, lproj_keep, tts_keep, need_rootfs=True, tt=None, sc
             continue
         # bundle
         for exe in comp.exes:
+            dest = comp.path + "/" + exe
+            if zoom is not None and dest in zoom:
+                src = zoom[dest]
+                if os.path.isfile(src):
+                    entries.append(Entry(dest, src, mode=0o755, origin="vot2g", component=comp.path,
+                                         stamp_key=ZOOM_STAMP_PREFIX + dest))
+                else:
+                    missing.append("VOT2G build: %s (scripts/vot2g/build_zoom.sh)" % src)
+                continue
             src = os.path.join(stage_root, comp.path, exe)
             if os.path.isfile(src):
-                entries.append(Entry(comp.path + "/" + exe, src, mode=0o755, origin="vot2g", component=comp.path))
+                entries.append(Entry(dest, src, mode=0o755, origin="vot2g", component=comp.path))
             else:
                 missing.append("VOT2G build: stage/rootfs/" + comp.path + "/" + exe)
         fw_dir = os.path.join(rootfs, comp.path) if rootfs else None
@@ -552,6 +588,15 @@ def cmd_stamp(args):
             bad.append("%s: not rebuilt by this build (older than %s)" % (dest, args.newer_than))
         else:
             lines.append("%s  %s" % (sha256_of(src), dest))
+    # Zoom's two executables (scripts/vot2g/build_zoom.sh) only when this build made them: a payload with
+    # --zoom yes needs them stamped; without it they are not packed, and an older pair is simply left out.
+    for dest, src in sorted(zoom_files(args.root).items()):
+        if os.path.isfile(src) and os.path.getmtime(src) >= since:
+            ok, why = is_armv6_macho(src)
+            if not ok:
+                bad.append("%s (Zoom): %s" % (dest, why))
+            else:
+                lines.append("%s  %s%s" % (sha256_of(src), ZOOM_STAMP_PREFIX, dest))
     if bad:
         raise SystemExit("not stamped:\n  " + "\n  ".join(bad))
     os.makedirs(os.path.dirname(os.path.abspath(args.out)), exist_ok=True)
@@ -650,7 +695,7 @@ def cmd_tar(args, entries):
             ok, why = is_armv6_macho(e.src)
             if not ok:
                 bad.append("%s: %s" % (e.dest, why))
-            elif stamp is not None and stamp.get(e.dest) != sha256_of(e.src):
+            elif stamp is not None and stamp.get(e.stamp_key) != sha256_of(e.src):
                 bad.append("%s: not the binary scripts/vot2g/build_all.sh built (rebuild)" % e.dest)
     if bad:
         raise SystemExit("refusing to pack:\n  " + "\n  ".join(bad))
@@ -724,6 +769,8 @@ def cmd_list(args):
     print("  %s, from %s (no firmware file)" % (PZ_DICT, PZ_SOURCE))
     print("With --triple-click yes or --voiceover-on yes, also VOT2G's own %s (not from firmware) and" % FB_EXE)
     print("  %s, written by this script" % FB_PLIST)
+    print("With --zoom yes, also %s/ (its executable translated from the 3GS's, from build/zoom), and" % ZT_BUNDLE)
+    print("  [%s] built with the Zoom row (build/zoom) instead of stage/rootfs's" % AS_EXE)
 
 
 def touch_typing(args):
@@ -814,6 +861,28 @@ def piezo_earcons(args):
     return src
 
 
+def zoom_option(args):
+    """None without --zoom yes, else zoom_files(): both must exist, be armv6 and signed, and the
+    AccessibilitySettings must be the one built with the Zoom row (it carries ZOOM_MARKER)."""
+    if args.zoom != "yes":
+        return None
+    files = zoom_files(args.root)
+    bad = []
+    for dest, src in sorted(files.items()):
+        if not os.path.isfile(src):
+            bad.append("%s is missing" % src)
+            continue
+        ok, why = is_armv6_macho(src)
+        if not ok:
+            bad.append("%s: %s" % (src, why))
+    if not bad and not has_marker(files[AS_EXE], ZOOM_MARKER):
+        bad.append("%s was not built with the Zoom row (-DVO2G_HIDE_ZOOM=0)" % files[AS_EXE])
+    if bad:
+        raise SystemExit("--zoom yes, but the Zoom build is not usable: " + "; ".join(bad) +
+                         ". Build it with scripts/vot2g/build_zoom.sh (bootstrap.sh --zoom yes does).")
+    return files
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("command", choices=["list", "report", "stage", "tar", "stamp"])
@@ -842,6 +911,8 @@ def main():
                     help="first boot: Triple-click Home toggles VoiceOver (adds the first-boot job)")
     ap.add_argument("--voiceover-on", choices=["yes", "no"], default="no",
                     help="first boot: VoiceOver already on (adds the first-boot job)")
+    ap.add_argument("--zoom", choices=["yes", "no"], default="no",
+                    help="EXPERIMENTAL: add Zoom (ZoomTouch.bundle and the Zoom row in Settings; build/zoom)")
     ap.add_argument("--mtime", default=os.environ.get("SOURCE_DATE_EPOCH", "1261180800"),
                     help="mtime for every tar entry (default 2009-12-19, so the tar is reproducible)")
     ap.add_argument("--allow-missing", action="store_true", help="report: show sizes even if sources are missing")
@@ -872,8 +943,9 @@ def main():
     firstboot = None
     if args.triple_click == "yes" or args.voiceover_on == "yes":
         firstboot = (firstboot_exe(args.root), args.triple_click == "yes", args.voiceover_on == "yes")
+    zoom = zoom_option(args)
     entries, missing = plan(args.rootfs, args.stage, lproj_keep, tts_keep, need_rootfs=need, tt=tt, sc_sound=sc_sound,
-                            pz_dict=pz_dict, firstboot=firstboot)
+                            pz_dict=pz_dict, firstboot=firstboot, zoom=zoom)
     if missing:
         print("WARNING: %d sources missing (sizes below leave them out):" % len(missing))
         for m in missing:
@@ -893,6 +965,8 @@ def main():
         if firstboot is not None:   # (nothing printed without it, so that report reads as before)
             print("First-boot job: on (%s)" % ", ".join(n for n, on in (("Triple-click Home toggles VoiceOver", firstboot[1]),
                                                                        ("VoiceOver on", firstboot[2])) if on))
+        if zoom is not None:   # (likewise: nothing printed without it)
+            print("Zoom: on (EXPERIMENTAL; ZoomTouch translated from the 3GS's, the Zoom row shown; from build/zoom)")
         cmd_report(args, entries)
     elif args.command == "stage":
         cmd_stage(args, entries)
