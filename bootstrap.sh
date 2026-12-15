@@ -380,6 +380,8 @@ run py "$HERE/scripts/vot2g/payload.py" tar --out "$TAR" ${PAYLOAD_ARGS[@]+"${PA
 # ---------------------------------------------------------------- 8. hand-off
 step "8/8 Hand-off to Legacy iOS Kit"
 run cp -f "$TAR" "$LIK_DIR/build/ipsw/vot2g.tar"
+# The languages of an earlier two-stage restore (setup.sh puts them there) do not belong to this payload.
+run rm -f "${LIK_DIR:?}/build/ipsw/vot2g-languages.tar"
 # Which device and version the payload is for: restore_hooks.sh refuses a restore of anything else.
 run_sh "echo '$DEVICE 3.1.3' > '$LIK_DIR/build/ipsw/vot2g.target'"
 ok "payload at $LIK_DIR/build/ipsw/vot2g.tar (where restore.sh --vot2g looks), for $DEVICE on 3.1.3"

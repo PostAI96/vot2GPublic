@@ -19,6 +19,11 @@ Commands:
   payload.py tar     --rootfs DIR --out FILE [filters]   write the payload tar (GNU format)
   payload.py stamp   --newer-than FILE --out FILE   after a build: check every VOT2G executable was
                                                   written after FILE, record their SHA-256
+  payload.py split   --tar FILE --english-out FILE --languages-out FILE
+                                                  a payload tar in two, for setup.sh's two-stage restore:
+                                                  every file but the other languages' (byte for byte the
+                                                  tar --english-only makes from the same build), and the
+                                                  other languages' files (see "Two stages" below)
 
 Device (default iPhone1,1):
   --device iPhone1,1|iPod1,1       which SpringBoard plist is patched (M68AP or N45AP) and which
@@ -78,6 +83,14 @@ Voice Control (EXPERIMENTAL; default no; with no the payload is exactly what it 
                                     which Voice Control needs: the iPhones get VoiceDial and "voice-control" in M68AP
                                     (N82AP includes it), the iPod touch 2G gets it in its own N72AP (from
                                     --target-rootfs), never in N45AP, which the iPod touch 1G reads too
+
+Two stages (split): the files of the languages other than English are, exactly as the filters above
+choose them, those in a <Language>.lproj folder other than English.lproj, in a TTSResources/<voice>/
+folder other than common/ and en-US/, and, with Voice Control, the RecognitionResources/Express/<locale>.bin
+of those voices. Every other file, every executable, launchd job, option and setting among them, is the
+same with or without them, so the English part plus the languages part is the whole payload, file for
+file and byte for byte; split checks that before it ends. The languages part has its own parent folders,
+as the tar on the phone and xpwn's hfs_untar need. A payload with English only is not split.
 
 First boot (both default no; with both no the payload is exactly what it is without them):
   --triple-click yes|no            Triple-click Home set to toggle VoiceOver
@@ -551,6 +564,24 @@ def plan(rootfs, stage_root, lproj_keep, tts_keep, need_rootfs=True, tt=None, sc
     return entries, missing
 
 
+def language_of(dest):
+    """The language or voice a payload file belongs to, or None for every file of English or of no language.
+    The rule plan()'s filters apply (--lproj, --tts, and for Voice Control the recognition data of the voices
+    kept), so the payload without these files is exactly the one --english-only builds."""
+    for part in dest.split("/"):
+        if part.endswith(".lproj"):
+            lang = part[: -len(".lproj")]
+            return None if lang == "English" else lang
+    if dest.startswith(VS_FW + "/"):
+        rel = dest[len(VS_FW) + 1:]
+        parts = rel.split("/")
+        if len(parts) >= 3 and parts[0] == "TTSResources" and parts[1] not in ("common", "en-US"):
+            return parts[1]
+        if rel.startswith(VC_REC) and rel.endswith(".bin") and rel[len(VC_REC):-len(".bin")] not in ("common", "en-US"):
+            return rel[len(VC_REC):-len(".bin")]
+    return None
+
+
 def tar_bytes(n):
     return 512 + (n + 511) // 512 * 512
 
@@ -792,16 +823,21 @@ def cmd_tar(args, entries):
                 bad.append("%s: not the binary scripts/vot2g/build_all.sh built (rebuild)" % e.dest)
     if bad:
         raise SystemExit("refusing to pack:\n  " + "\n  ".join(bad))
+    write_tar(args.out, entries, int(args.mtime))
+
+
+def write_tar(out, entries, mtime):
+    """The payload tar for these entries, with every parent folder, as described at the top; returns its
+    folders (tar and split write through here, so the same files make the same bytes)."""
     dirs = set()
     for e in entries:
         d = os.path.dirname(e.dest)
         while d:
             dirs.add(d)
             d = os.path.dirname(d)
-    out = os.path.abspath(args.out)
+    out = os.path.abspath(out)
     os.makedirs(os.path.dirname(out), exist_ok=True)
     tmp = out + ".part"
-    mtime = int(args.mtime)
 
     def info(name, typ, mode, size=0):
         ti = _HfsUntarTarInfo(name)
@@ -836,6 +872,72 @@ def cmd_tar(args, entries):
     size = os.path.getsize(out)
     print("wrote %s: %d entries (%d directories, %d files), %d bytes (%s)"
           % (out, len(members), len(dirs), len(entries), size, mib(size)))
+    return dirs
+
+
+def read_payload(path):
+    """(files {name: (mode, data)}, folders, mtime) of a payload tar: regular files and folders only, one mtime."""
+    files, dirs, mtimes = {}, set(), set()
+    with tarfile.open(path, "r") as tf:
+        for m in tf.getmembers():
+            mtimes.add(m.mtime)
+            if m.isdir():
+                dirs.add(m.name)
+            elif m.isreg():
+                if m.name in files:
+                    raise SystemExit("%s: %s is in it twice; not a VOT2G payload tar" % (path, m.name))
+                files[m.name] = (m.mode, tf.extractfile(m).read())
+            else:
+                raise SystemExit("%s: %s is neither a file nor a folder; not a VOT2G payload tar" % (path, m.name))
+    if len(mtimes) > 1:
+        raise SystemExit("%s: its entries do not share one time; not a VOT2G payload tar" % path)
+    return files, dirs, (mtimes.pop() if mtimes else 0)
+
+
+def cmd_split(args):
+    """The payload in two for setup.sh's two-stage restore (see "Two stages" at the top), then checks that
+    the two parts together are the payload, with nothing left out or in both."""
+    if not args.tar or not args.english_out or not args.languages_out:
+        raise SystemExit("split needs --tar FILE, --english-out FILE and --languages-out FILE")
+    files, dirs, mtime = read_payload(args.tar)
+    english = sorted(n for n in files if language_of(n) is None)
+    other = sorted(n for n in files if language_of(n) is not None)
+    if os.path.lexists(args.languages_out):
+        os.remove(args.languages_out)
+    if not other:
+        print("%s has English only (%d files), so there is nothing to split; it goes into an IPSW whole." % (args.tar, len(files)))
+        return
+    def entries(names):
+        return [Entry(n, data=files[n][1], mode=files[n][0], origin="split") for n in names]
+    write_tar(args.english_out, entries(english), mtime)
+    write_tar(args.languages_out, entries(other), mtime)
+    # The check: the parts together are the payload, file for file and byte for byte, and no file is in both.
+    e_files, e_dirs, _ = read_payload(args.english_out)
+    l_files, l_dirs, _ = read_payload(args.languages_out)
+    problems = []
+    both = set(e_files) & set(l_files)
+    if both:
+        problems.append("%d files are in both parts, for example %s" % (len(both), sorted(both)[0]))
+    if set(e_files) | set(l_files) != set(files):
+        problems.append("the parts together do not have the payload's files")
+    for n, v in list(e_files.items()) + list(l_files.items()):
+        if files.get(n) != v:
+            problems.append("%s differs from the payload's" % n)
+            break
+    if e_dirs | l_dirs != dirs:
+        problems.append("the parts together do not have the payload's folders")
+    if any(language_of(n) is not None for n in e_files) or any(language_of(n) is None for n in l_files):
+        problems.append("a file is in the wrong part")
+    if problems:
+        os.remove(args.english_out)
+        os.remove(args.languages_out)
+        raise SystemExit("split went wrong, so both parts were removed: " + "; ".join(problems))
+    langs = sorted({language_of(n) for n in other})
+    e_bytes = sum(len(files[n][1]) for n in english)
+    l_bytes = sum(len(files[n][1]) for n in other)
+    print("split %s: %d files of English and every binary, job and option (%s) and %d files of %d other languages "
+          "and voices (%s); together they are the payload, file for file" % (
+              args.tar, len(english), mib(e_bytes), len(other), len(langs), mib(l_bytes)))
 
 
 def cmd_list(args):
@@ -1014,7 +1116,7 @@ def vc_option(args):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("command", choices=["list", "report", "stage", "tar", "stamp"])
+    ap.add_argument("command", choices=["list", "report", "stage", "tar", "stamp", "split"])
     ap.add_argument("--root", default=os.environ.get("VO2G_ROOT", DEFAULT_ROOT), help="VOT2G repo (default: this checkout)")
     ap.add_argument("--rootfs", help="extracted 3GS 3.1.3 root filesystem (default: <root>/vot/3gs_3.1.3)")
     ap.add_argument("--stage", help="VOT2G stage tree (default: <root>/stage/rootfs)")
@@ -1027,6 +1129,9 @@ def main():
     ap.add_argument("--stamp", help="build stamp tar requires (default <root>/build/vot2g-build-stamp.txt)")
     ap.add_argument("--newer-than", help="stamp: a file touched just before the build started")
     ap.add_argument("--require-stamp", action="store_true", help="tar: refuse to pack without a build stamp")
+    ap.add_argument("--tar", help="split: the payload tar to split")
+    ap.add_argument("--english-out", help="split: where the English part goes")
+    ap.add_argument("--languages-out", help="split: where the other languages go (removed when there are none)")
     ap.add_argument("--lproj", default="all")
     ap.add_argument("--tts", default="all")
     ap.add_argument("--english-only", action="store_true")
@@ -1064,6 +1169,9 @@ def main():
         return
     if args.command == "stamp":
         cmd_stamp(args)
+        return
+    if args.command == "split":
+        cmd_split(args)
         return
     if not os.path.isdir(args.rootfs):
         raise SystemExit("no extracted 3GS root filesystem at %s (run scripts/vot2g/firmware.sh first)" % args.rootfs)
