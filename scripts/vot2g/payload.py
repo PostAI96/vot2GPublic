@@ -59,6 +59,20 @@ Zoom (EXPERIMENTAL; default no; with no the payload is exactly what it is withou
                                     Both come from build/zoom/ (scripts/vot2g/build_zoom.sh; docs/zoom-313.md),
                                     never from stage/rootfs. SpringBoard loads ZoomTouch when Zoom is turned on.
 
+Voice Control (EXPERIMENTAL; default no; with no the payload is exactly what it is without the option):
+  --voice-control yes|no           yes swaps VOT2G's speech-only VoiceServices for the 3GS's full VoiceServices
+                                    translated to ARMv6, and adds its recognition plug-ins (Base and iPod, plus
+                                    VoiceDial on the iPhones), the recognition data (RecognitionResources: en-US
+                                    always, the other locales as --tts keeps their voices), SpringBoard's Voice
+                                    Control strings (Jibbler.strings, as --lproj keeps them) and the capability
+                                    "voice-control" in the device's SpringBoard plist. The executables come from
+                                    build/voicecontrol/rootfs (scripts/vot2g/build_voicecontrol.sh; docs/voicecontrol-313.md),
+                                    never from stage/rootfs. Refused for the iPod touch 1G, which has no microphone.
+  --model MODEL                    the device itself (iPhone1,1, iPhone1,2, iPod1,1 or iPod2,1; default: --device),
+                                    which Voice Control needs: the iPhones get VoiceDial and "voice-control" in M68AP
+                                    (N82AP includes it), the iPod touch 2G gets it in its own N72AP (from
+                                    --target-rootfs), never in N45AP, which the iPod touch 1G reads too
+
 First boot (both default no; with both no the payload is exactly what it is without them):
   --triple-click yes|no            Triple-click Home set to toggle VoiceOver
   --voiceover-on yes|no            VoiceOver already running at the first boot after the restore or install
@@ -147,6 +161,34 @@ ZT_EXE = ZT_BUNDLE + "/ZoomTouch"
 AS_EXE = "System/Library/PreferenceBundles/AccessibilitySettings.bundle/AccessibilitySettings"
 ZOOM_MARKER = b"VOT2G Zoom row: shown\0"   # in an AccessibilitySettings built with the Zoom row
 ZOOM_STAMP_PREFIX = "zoom:"
+# Voice Control (--voice-control yes): the 3GS's VoiceServices and recognition plug-ins, translated, from
+# build/voicecontrol/rootfs (scripts/vot2g/build_voicecontrol.sh), listed in the build stamp under VC_STAMP_PREFIX.
+VS_FW = "System/Library/PrivateFrameworks/VoiceServices.framework"
+VS_EXE = VS_FW + "/VoiceServices"
+VC_PLUGINS = "System/Library/VoiceServices/PlugIns"
+VC_PLUGIN_EXES = {"Base": VC_PLUGINS + "/Base.vsplugin/Base", "iPod": VC_PLUGINS + "/iPod.vsplugin/iPod",
+                  "VoiceDial": VC_PLUGINS + "/VoiceDial.vsplugin/VoiceDial"}
+VC_REC = "RecognitionResources/Express/"      # <locale>.bin, inside VS_FW
+VC_JIBBLER = "System/Library/CoreServices/SpringBoard.app"   # <lang>.lproj/Jibbler.strings, from vot/voicecontrol/3gs
+VC_STAMP_PREFIX = "voicecontrol:"
+VC_CAPABILITY = "voice-control"
+N72AP = "System/Library/CoreServices/SpringBoard.app/N72AP.plist"
+MODELS = {"iPhone1,1": "iPhone1,1", "iPhone1,2": "iPhone1,1", "iPod1,1": "iPod1,1", "iPod2,1": "iPod1,1"}  # -> --device
+
+
+def vc_files(root, model):
+    """{phone path: file in build/voicecontrol/rootfs} of the Voice Control executables for this model."""
+    r = os.path.join(root, "build", "voicecontrol", "rootfs")
+    names = ["Base", "iPod"] + (["VoiceDial"] if model.startswith("iPhone") else [])
+    out = {VS_EXE: os.path.join(r, VS_EXE)}
+    for n in names:
+        out[VC_PLUGIN_EXES[n]] = os.path.join(r, VC_PLUGIN_EXES[n])
+    return out
+
+
+def vc_all_files(root):
+    r = os.path.join(root, "build", "voicecontrol", "rootfs")
+    return {d: os.path.join(r, d) for d in [VS_EXE] + sorted(VC_PLUGIN_EXES.values())}
 
 
 def zoom_files(root):
@@ -286,6 +328,16 @@ def is_armv6_macho(path):
         return False, str(e)
 
 
+def patched_plist(src, keys):
+    """The SpringBoard plist with these capabilities set to true (Voice Control's)."""
+    with open(src, "rb") as f:
+        pl = plistlib.load(f)
+    caps = pl.setdefault("capabilities", {})
+    for k in keys:
+        caps[k] = True
+    return plistlib.dumps(pl, fmt=plistlib.FMT_BINARY)
+
+
 def patched_m68ap(src):
     with open(src, "rb") as f:
         pl = plistlib.load(f)
@@ -358,10 +410,12 @@ def with_tt_strings(src, lang, tt):
     return plistlib.dumps(table, fmt=plistlib.FMT_BINARY)
 
 
-def plan(rootfs, stage_root, lproj_keep, tts_keep, need_rootfs=True, tt=None, sc_sound=None, firstboot=None, zoom=None):
+def plan(rootfs, stage_root, lproj_keep, tts_keep, need_rootfs=True, tt=None, sc_sound=None, firstboot=None, zoom=None,
+         vc=None):
     """Every file of the payload, in no particular order. Raises SystemExit with a clear message
     when a required source is missing. sc_sound: SecureCharacter's sound, from the iPad firmware.
-    firstboot: None, or (the built job, triple_click, voiceover_on). zoom: None, or zoom_files()."""
+    firstboot: None, or (the built job, triple_click, voiceover_on). zoom: None, or zoom_files().
+    vc: None, or vc_option()'s dict (Voice Control)."""
     entries, missing = [], []
     if sc_sound is not None:
         entries.append(Entry(SC_SOUND, sc_sound, component=VOT_APP))
@@ -376,6 +430,25 @@ def plan(rootfs, stage_root, lproj_keep, tts_keep, need_rootfs=True, tt=None, sc
     comps = components(stage_root)
     if zoom is not None:
         comps.append(Component(ZT_BUNDLE, ["ZoomTouch"], note="Zoom: translated from the 3GS"))
+    over = dict(zoom or {})   # phone path -> VOT2G file from build/ instead of stage/rootfs
+    stamp_prefix = {d: ZOOM_STAMP_PREFIX for d in (zoom or {})}
+    if vc is not None:
+        for comp in comps:
+            if comp.path == VS_FW:
+                comp.skip_dirs = []   # RecognitionResources/ too (its locales filtered below)
+        exes = [d[len(VC_PLUGINS) + 1:] for d in sorted(vc["files"]) if d.startswith(VC_PLUGINS + "/")]
+        skip = [] if "VoiceDial.vsplugin/VoiceDial" in exes else ["VoiceDial.vsplugin"]
+        comps.append(Component(VC_PLUGINS, exes, skip_dirs=skip, note="Voice Control: plug-ins translated from the 3GS"))
+        over.update(vc["files"])
+        stamp_prefix.update({d: VC_STAMP_PREFIX for d in vc["files"]})
+        jroot = os.path.join(vc["fw"], "3gs", VC_JIBBLER)
+        for d in sorted(os.listdir(jroot)) if os.path.isdir(jroot) else []:
+            f = os.path.join(jroot, d, "Jibbler.strings")
+            lang = d[: -len(".lproj")] if d.endswith(".lproj") else None
+            if lang and os.path.isfile(f) and (lproj_keep is None or lang in lproj_keep):
+                entries.append(Entry(VC_JIBBLER + "/" + d + "/Jibbler.strings", f, component=VC_JIBBLER, lang=lang))
+        if not any(e.dest.startswith(VC_JIBBLER + "/") for e in entries):
+            missing.append("firmware: %s/<lang>.lproj/Jibbler.strings (scripts/vot2g/firmware.sh --voice-control)" % jroot)
     for comp in comps:
         if comp.kind == "exe":
             src = os.path.join(stage_root, comp.path)
@@ -391,7 +464,9 @@ def plan(rootfs, stage_root, lproj_keep, tts_keep, need_rootfs=True, tt=None, sc
             if not src or not os.path.isfile(src):
                 missing.append("firmware: " + comp.path)
                 continue
-            if comp.path == TARGET["plist"]:
+            if comp.path == TARGET["plist"] and vc is not None and vc["plist"] == comp.path:
+                entries.append(Entry(comp.path, data=patched_plist(src, ["accessibility", VC_CAPABILITY]), component=comp.path))
+            elif comp.path == TARGET["plist"]:
                 entries.append(Entry(comp.path, data=patched_m68ap(src), component=comp.path))
             else:
                 entries.append(Entry(comp.path, src, component=comp.path))
@@ -399,13 +474,14 @@ def plan(rootfs, stage_root, lproj_keep, tts_keep, need_rootfs=True, tt=None, sc
         # bundle
         for exe in comp.exes:
             dest = comp.path + "/" + exe
-            if zoom is not None and dest in zoom:
-                src = zoom[dest]
+            if dest in over:
+                src = over[dest]
                 if os.path.isfile(src):
                     entries.append(Entry(dest, src, mode=0o755, origin="vot2g", component=comp.path,
-                                         stamp_key=ZOOM_STAMP_PREFIX + dest))
+                                         stamp_key=stamp_prefix[dest] + dest))
                 else:
-                    missing.append("VOT2G build: %s (scripts/vot2g/build_zoom.sh)" % src)
+                    missing.append("VOT2G build: %s (scripts/vot2g/%s)" % (
+                        src, "build_zoom.sh" if stamp_prefix[dest] == ZOOM_STAMP_PREFIX else "build_voicecontrol.sh"))
                 continue
             src = os.path.join(stage_root, comp.path, exe)
             if os.path.isfile(src):
@@ -434,6 +510,9 @@ def plan(rootfs, stage_root, lproj_keep, tts_keep, need_rootfs=True, tt=None, sc
                     continue
                 if tts is not None and tts_keep is not None and tts not in tts_keep:
                     continue
+                if vc is not None and comp.path == VS_FW and rel.startswith(VC_REC) and rel.endswith(".bin") \
+                        and tts_keep is not None and rel[len(VC_REC):-len(".bin")] not in tts_keep:
+                    continue   # recognition data of a language whose voice is left out
                 if tt is not None and comp.path == VOT_APP and lang is not None and fn == "VOTLocalizedStrings.strings":
                     entries.append(Entry(comp.path + "/" + rel, data=with_tt_strings(src, lang, tt),
                                          component=comp.path, lang=lang))
@@ -441,6 +520,13 @@ def plan(rootfs, stage_root, lproj_keep, tts_keep, need_rootfs=True, tt=None, sc
                 if sc_sound is not None and comp.path + "/" + rel == SC_SOUND:
                     continue   # (no 3.1.3 firmware has it; the iPad's is already in the list)
                 entries.append(Entry(comp.path + "/" + rel, src, component=comp.path, lang=lang, tts=tts))
+    if vc is not None and vc["plist"] != TARGET["plist"]:
+        # the iPod touch 2G: "voice-control" in its own N72AP (which includes N45AP), from its own firmware
+        src = os.path.join(TARGET_ROOTFS, vc["plist"]) if TARGET_ROOTFS else None
+        if src and os.path.isfile(src):
+            entries.append(Entry(vc["plist"], data=patched_plist(src, [VC_CAPABILITY]), component=vc["plist"]))
+        else:
+            missing.append("firmware: %s from the device's own root filesystem (--target-rootfs)" % vc["plist"])
     if missing and need_rootfs:
         msg = ["the payload is incomplete; missing:"] + ["  " + m for m in missing]
         msg.append("Firmware paths come from scripts/vot2g/firmware.sh (extract); VOT2G builds from "
@@ -580,6 +666,14 @@ def cmd_stamp(args):
                 bad.append("%s (Zoom): %s" % (dest, why))
             else:
                 lines.append("%s  %s%s" % (sha256_of(src), ZOOM_STAMP_PREFIX, dest))
+    # Voice Control's executables (scripts/vot2g/build_voicecontrol.sh) likewise, only when this build made them.
+    for dest, src in sorted(vc_all_files(args.root).items()):
+        if os.path.isfile(src) and os.path.getmtime(src) >= since:
+            ok, why = is_armv6_macho(src)
+            if not ok:
+                bad.append("%s (Voice Control): %s" % (dest, why))
+            else:
+                lines.append("%s  %s%s" % (sha256_of(src), VC_STAMP_PREFIX, dest))
     if bad:
         raise SystemExit("not stamped:\n  " + "\n  ".join(bad))
     os.makedirs(os.path.dirname(os.path.abspath(args.out)), exist_ok=True)
@@ -752,6 +846,10 @@ def cmd_list(args):
     print("  %s, written by this script" % FB_PLIST)
     print("With --zoom yes, also %s/ (its executable translated from the 3GS's, from build/zoom), and" % ZT_BUNDLE)
     print("  [%s] built with the Zoom row (build/zoom) instead of stage/rootfs's" % AS_EXE)
+    print("With --voice-control yes, also %s/ (Base, iPod and, on the iPhones, VoiceDial; their executables" % VC_PLUGINS)
+    print("  translated from the 3GS's, from build/voicecontrol), %s/RecognitionResources/, [%s] translated" % (VS_FW, VS_EXE))
+    print("  from the 3GS's (build/voicecontrol) instead of stage/rootfs's, and, from vot/voicecontrol/3gs,")
+    print("  %s/<Language>.lproj/Jibbler.strings" % VC_JIBBLER)
 
 
 def touch_typing(args):
@@ -838,6 +936,38 @@ def zoom_option(args):
     return files
 
 
+def vc_option(args):
+    """None without --voice-control yes, else {"files": vc_files(), "plist": where "voice-control" goes,
+    "fw": vot/voicecontrol}. Refuses the iPod touch 1G (no microphone) and a missing or unusable build."""
+    model = args.model or args.device
+    if model not in MODELS:
+        raise SystemExit("--model takes %s" % ", ".join(sorted(MODELS)))
+    if MODELS[model] != args.device:
+        raise SystemExit("--model %s takes the %s payload, not --device %s" % (model, MODELS[model], args.device))
+    if args.voice_control != "yes":
+        return None
+    if model == "iPod1,1":
+        raise SystemExit("--voice-control yes is refused for the iPod touch 1G (iPod1,1): it has no microphone (no "
+                         "\"microphone\" capability in N45AP.plist, no headset microphone input). For an iPod touch 2G "
+                         "(iPod2,1), which takes the same payload, give --model iPod2,1.")
+    files = vc_files(args.root, model)
+    bad = []
+    for dest, src in sorted(files.items()):
+        if not os.path.isfile(src):
+            bad.append("%s is missing" % src)
+            continue
+        ok, why = is_armv6_macho(src)
+        if not ok:
+            bad.append("%s: %s" % (src, why))
+    if bad:
+        raise SystemExit("--voice-control yes, but the Voice Control build is not usable: " + "; ".join(bad) +
+                         ". Build it with scripts/vot2g/build_voicecontrol.sh (bootstrap.sh --voice-control yes does;"
+                         " VoiceDial, for the iPhones, needs scripts/vot2g/firmware.sh --voicedial first).")
+    plist = N72AP if model == "iPod2,1" else TARGET["plist"]
+    return {"files": files, "plist": plist, "fw": args.vc_firmware or os.path.join(args.root, "vot", "voicecontrol"),
+            "model": model}
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("command", choices=["list", "report", "stage", "tar", "stamp"])
@@ -866,6 +996,10 @@ def main():
                     help="first boot: VoiceOver already on (adds the first-boot job)")
     ap.add_argument("--zoom", choices=["yes", "no"], default="no",
                     help="EXPERIMENTAL: add Zoom (ZoomTouch.bundle and the Zoom row in Settings; build/zoom)")
+    ap.add_argument("--voice-control", choices=["yes", "no"], default="no",
+                    help="EXPERIMENTAL: add Voice Control (the 3GS VoiceServices and plug-ins; build/voicecontrol)")
+    ap.add_argument("--model", help="the device itself (Voice Control): iPhone1,1, iPhone1,2, iPod1,1 or iPod2,1")
+    ap.add_argument("--vc-firmware", help="Voice Control's firmware parts (default <root>/vot/voicecontrol)")
     ap.add_argument("--mtime", default=os.environ.get("SOURCE_DATE_EPOCH", "1261180800"),
                     help="mtime for every tar entry (default 2009-12-19, so the tar is reproducible)")
     ap.add_argument("--allow-missing", action="store_true", help="report: show sizes even if sources are missing")
@@ -896,8 +1030,9 @@ def main():
     if args.triple_click == "yes" or args.voiceover_on == "yes":
         firstboot = (firstboot_exe(args.root), args.triple_click == "yes", args.voiceover_on == "yes")
     zoom = zoom_option(args)
+    vc = vc_option(args)
     entries, missing = plan(args.rootfs, args.stage, lproj_keep, tts_keep, need_rootfs=need, tt=tt, sc_sound=sc_sound,
-                            firstboot=firstboot, zoom=zoom)
+                            firstboot=firstboot, zoom=zoom, vc=vc)
     if missing:
         print("WARNING: %d sources missing (sizes below leave them out):" % len(missing))
         for m in missing:
@@ -918,6 +1053,12 @@ def main():
                                                                        ("VoiceOver on", firstboot[2])) if on))
         if zoom is not None:   # (likewise: nothing printed without it)
             print("Zoom: on (EXPERIMENTAL; ZoomTouch translated from the 3GS's, the Zoom row shown; from build/zoom)")
+        if vc is not None:     # (likewise)
+            rec = [e for e in entries if e.dest.startswith(VS_FW + "/RecognitionResources/")]
+            print("Voice Control: on for %s (EXPERIMENTAL; the 3GS VoiceServices and plug-ins %s translated, from "
+                  "build/voicecontrol; \"voice-control\" in %s); recognition data %d files, %d bytes"
+                  % (vc["model"], ", ".join(os.path.basename(d) for d in sorted(vc["files"]) if d != VS_EXE),
+                     os.path.basename(vc["plist"]), len(rec), sum(e.size() for e in rec)))
         cmd_report(args, entries)
     elif args.command == "stage":
         cmd_stage(args, entries)
