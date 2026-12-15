@@ -1,0 +1,56 @@
+{
+  "format": "vot2g-known-good-1",
+  "branch": "BSI-Legacy",
+  "commit": "71bf4b967137d377dbb3436df5733dad5b258fc0",
+  "device": "iPhone1,2",
+  "os": "3.1.3",
+  "bootstrap": "bootstrap.sh",
+  "bootstrap_options": [
+    "--device",
+    "iPhone1,2",
+    "--touch-typing",
+    "yes",
+    "--secure-character",
+    "yes",
+    "--direct-touch-typing",
+    "yes",
+    "--braille-screen-input",
+    "yes",
+    "--zoom",
+    "yes",
+    "--voice-control",
+    "yes",
+    "--triple-click",
+    "yes",
+    "--voiceover-on",
+    "yes",
+    "--english-only"
+  ],
+  "firmware_sha1": {
+    "3gs": [
+      "8cb3775e62c6f72059a962bf891b4e145b965052"
+    ],
+    "2g": [
+      "eab23a7f8d2a17cb71046c50fc5f67ec390a3c2b"
+    ],
+    "ipad": [
+      "172e8297af74b91971a802e6ad137c891f553099",
+      "68b613f78581d36eab96aa5a007001dff142baa3"
+    ],
+    "target": [
+      "f5950afca546f93e281ba3cdb08bc0cfed7f0896"
+    ]
+  },
+  "payload_sha1": "5417efd77509cb10ff1290ad4a05ad95ccb7823c",
+  "binaries_sha1": {},
+  "checks": {
+    "summary": "the build and the decompilation (the 3.1.3 bootstrap has no emulator test)",
+    "static": [],
+    "emulator_test": false,
+    "emulator_test_counts": {},
+    "emulator_test_commit": ""
+  },
+  "verified_on": "2026-12-15",
+  "emulator_test_on": "",
+  "tools": "os=macOS 26.6.2 (arm64); python=Python 3.14.8; clang=Homebrew clang version 23.1.7; ld=@(#)PROGRAM:ld PROJECT:ld-1267; ldid=none; ghidra=12.1.4 (pinned)"
+}
