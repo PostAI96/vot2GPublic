@@ -39,7 +39,17 @@
 #                          then on-top), restore (erases the device; always asks, even with --yes),
 #                          ipsw (only builds the custom IPSW with VOT2G in it, to restore this or other
 #                          devices of the same model and version from later; needs no device
-#                          connected), or none
+#                          connected), or none. With languages besides English (every language is the
+#                          default), restore and ipsw have two stages: the custom IPSW gets the English
+#                          payload, with every binary, launchd job and option chosen, and after a
+#                          restore setup adds the other languages over SSH once the device answers;
+#                          for an IPSW, or when that does not work, it prints the one command that adds
+#                          them later (--add-languages). Before Legacy iOS Kit puts the device into
+#                          recovery or DFU mode, setup works out whether the payload that goes into the
+#                          IPSW fits the root filesystem's first grow, and stops if it does not
+#   --add-languages FILE   with --device and --os: only add the other languages of a two-stage restore
+#                          (FILE is the vot2g-languages-<hash>.tar setup named) to the device, started,
+#                          connected and answering over SSH. Nothing is built or asked about features
 #   --stash                install on top with live_install.sh's EXPERIMENTAL --stash, which keeps most
 #                          of VOT2G on the data partition, for a system partition too full for an
 #                          ordinary install on top. Without it, when the device answers over SSH,
@@ -85,6 +95,11 @@
 # worktrees/vot2g-piezo), and the IPSWs are kept once for all of them in firmware/ in this clone, so
 # several devices can be set up from one clone, one after the other.
 #
+# Logging in over SSH (the install on top, the checks after a restore, the languages): setup asks for
+# the device's root password once, hidden (Return means alpine, the jailbreak's default), and keeps the one
+# the device took in memory for the rest of the run, never on disk; a refused password is asked again, three
+# tries in all. VOT2G_SSH_PASSWORD=<password> gives it without the question.
+#
 # For tests: VOT2G_FAKE_DEVICE=<folder with ideviceinfo.txt and/or irecovery.txt> replaces device
 # detection, VOT2G_FAKE_SSH=yes|no replaces the SSH check (setup/test_setup.sh uses both).
 set -uo pipefail
@@ -94,7 +109,7 @@ SETUP_HOME="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$SETUP_HOME/setup/lib.sh"
 
 DEVICE=""; OS=""; VOICEOVER=""; DTT=""; BSI=""; PIEZO=""; ZOOM=""; VC=""; TRIPLE=""; VOON=""; INSTALL=""; NO_DETECT=0; PORT="${VOT2G_PHONE_PORT:-2222}"; STASH=0; REBUILD=0; UPLOAD=0; TESTING_OFF=0
-WORKTREES=""; SETUP_LIK_DIR=""; FW_PATHS=(); PASS=()
+WORKTREES=""; SETUP_LIK_DIR=""; FW_PATHS=(); PASS=(); ADD_LANG=""
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --device) DEVICE="${2:-}"; shift 2 ;;
@@ -109,6 +124,7 @@ while [[ $# -gt 0 ]]; do
         --voiceover-on) VOON="${2:-}"; shift 2 ;;
         --firmwarePath|--firmware-path) FW_PATHS+=("${2:-}"); shift 2 ;;
         --install) INSTALL="${2:-}"; shift 2 ;;
+        --add-languages) ADD_LANG="${2:-}"; shift 2 ;;
         --stash) STASH=1; shift ;;
         --rebuild) REBUILD=1; shift ;;
         --upload-records) UPLOAD=1; shift ;;
@@ -154,7 +170,8 @@ REPO="$(git -C "$SETUP_HOME" rev-parse --show-toplevel 2>/dev/null)" \
 FW_DIR="$REPO/firmware"   # the IPSWs, shared by every worktree (never committed)
 [[ -n $SETUP_LIK_DIR ]] || SETUP_LIK_DIR="$REPO/Legacy-iOS-Kit"
 [[ $SETUP_LIK_DIR == /* ]] || SETUP_LIK_DIR="$PWD/$SETUP_LIK_DIR"
-trap stop_iproxy EXIT
+SETUP_TMP=""   # a dry run's scratch folder (the payload split there, never in the worktree)
+trap 'stop_iproxy; [[ -n $SETUP_TMP ]] && rm -rf "${SETUP_TMP:?}"' EXIT
 
 say "VOT2G setup$([[ $SETUP_DRY_RUN == 1 ]] && echo ', dry run: nothing will be changed')."
 say "Answer each question by typing a number, or yes or no, then pressing Return."
@@ -170,6 +187,37 @@ get_lik() {
         || die "could not download Legacy iOS Kit (git clone failed); check the internet connection and run setup again"
     setup_record_path "$SETUP_LIK_DIR"
 }
+
+# ---------------------------------------------------------------- --add-languages: the second stage, later
+# Only the languages of a two-stage restore, on top, with the live_install.sh of the branch that made them
+# (the worktree the file is in). live_install.sh itself checks the model and version before it changes anything.
+if [[ -n $ADD_LANG ]]; then
+    [[ -n $DEVICE && -n $OS ]] || die "--add-languages needs --device and --os as well; setup printed the whole command when it made $ADD_LANG"
+    [[ -z $INSTALL ]] || die "--add-languages only adds the languages, so it does not take --install"
+    [[ $ADD_LANG == /* ]] || ADD_LANG="$PWD/$ADD_LANG"
+    [[ -s $ADD_LANG ]] || die "there is no languages file at $ADD_LANG"
+    case "$(basename "$ADD_LANG")" in vot2g-languages-*.tar) ;; *) die "$ADD_LANG is not a languages file setup made (those are named vot2g-languages-<hash>.tar)" ;; esac
+    LANG_WT="$(cd "$(dirname "$ADD_LANG")/../.." && pwd)"; LANG_LIVE="$LANG_WT/scripts/vot2g/live_install.sh"
+    [[ -f $LANG_LIVE ]] || die "$ADD_LANG is not in a build branch's build/ipsw folder, so setup cannot find the live_install.sh that installs it"
+    grep -q -e '^ *--device)' -e '^ *--device|' "$LANG_LIVE" || die "the live_install.sh next to $ADD_LANG installs on the iPhone 2G only"
+    say "Adding the other languages to the $(dev_name "$DEVICE") on iOS $OS, from $ADD_LANG."
+    if [[ $SETUP_DRY_RUN == 1 ]]; then
+        note "[dry-run] check that the $(dev_name "$DEVICE") answers over SSH, then: $(lik_bin_dir "$SETUP_LIK_DIR")/sshpass -e bash $LANG_LIVE --tar $ADD_LANG --device $DEVICE --os $OS --port $PORT --respring"
+        exit 0
+    fi
+    get_lik
+    if (( ! NO_DETECT )); then
+        detect_device
+        if [[ $DET_MODE == Normal && ( $DET_TYPE != "$DEVICE" || $DET_VERS != "$OS" ) ]]; then
+            die "the connected device is the $(dev_name "$DET_TYPE") on iOS ${DET_VERS:-unknown}, not the $(dev_name "$DEVICE") on iOS $OS these languages are for, so nothing was changed"
+        fi
+    fi
+    ssh_reachable "$PORT" || die "the $(dev_name "$DEVICE") does not answer over SSH on port $PORT. Connect it by USB, start it and unlock it, then run the same command again. Nothing was changed."
+    install_languages "$ADD_LANG" "$LANG_LIVE" "$DEVICE" "$OS" "$PORT" \
+        || die "the languages were not added (see above). The $(dev_name "$DEVICE") still works in English; once the problem is solved, run the same command again."
+    say "The other languages are on the $(dev_name "$DEVICE") now. Choose one in Settings, General, International."
+    exit 0
+fi
 
 # ---------------------------------------------------------------- 1. which device
 describe_detected() { # one sentence about what detect_device found
@@ -768,7 +816,7 @@ install_later() {
 # command) or unchecked (a dry run, or a live_install.sh without --check-space or --stash). The stash
 # room is checked as well whenever the branch has --stash, as setup offers the stash install too,
 # except after an ordinary check that failed or when --install on-top chose the ordinary install.
-ROOM=unchecked; STASH_ROOM=unchecked; ROOM_CHECKED=0; STASH_FITS=0; ON_TOP=""
+ROOM=unchecked; STASH_ROOM=unchecked; ROOM_CHECKED=0; STASH_FITS=0; ON_TOP=""; LOGIN_REFUSED=0
 live_check() { # [--stash]: live_install.sh --check-space, its output indented; returns its exit status
     VOT2G_SSH_WRAP="$(lik_bin_dir "$SETUP_LIK_DIR")/sshpass -e" SSHPASS="$VOT2G_SSH_PASSWORD" \
         bash "$WT/scripts/vot2g/live_install.sh" --check-space --tar "$TAR" --device "$DEVICE" --os "$OS" --port "$PORT" "$@" 2>&1 | sed 's/^/    /'
@@ -783,8 +831,9 @@ check_room() {
         return 0
     fi
     has_flag "$text" --check-space || return 0   # an older live_install.sh checks the room itself when it installs
-    ssh_password
     ssh_reachable "$PORT" > /dev/null || true    # keeps iproxy running
+    ssh_login "$PORT" "$(dev_name "$DEVICE")"
+    if [[ $? == 5 ]]; then ROOM=error; LOGIN_REFUSED=1; return 0; fi
     if (( ! STASH )); then
         say "Checking the $(dev_name "$DEVICE") over SSH, and the room on its system partition for an install on top."
         live_check; rc=$?
@@ -803,6 +852,10 @@ check_room() {
 # ordinary install fits and the stash install does too, so setup asks about it, with no as the default.
 room_choice() {
     ON_TOP=""; STASH_FITS=0
+    if (( LOGIN_REFUSED )); then
+        say "Setup could not log in to the $(dev_name "$DEVICE") over SSH, because it refused the root password, so setup does not offer the install on top now."
+        return 0
+    fi
     if [[ $ROOM == error || ( $STASH_ROOM == error && $ROOM != yes ) ]]; then
         say "live_install.sh could not check the $(dev_name "$DEVICE") over SSH (its message is above), so setup does not offer the install on top now."
         return 0
@@ -888,9 +941,81 @@ on_top_choice() { # -> ON_TOP: on-top, stash or nothing, after checking the room
         INSTALL=none ;;
 esac
 
+# ---------------------------------------------------------------- the payload in the custom IPSW
+# A restore and --install ipsw build a custom IPSW. When the payload has languages besides English, they
+# have two stages (since 2026-12-14, after an iPhone 3G restore to 3.1.3 with every language
+# and every option stopped at the 512 MiB first grow): the IPSW gets the English part, which still has every
+# binary, launchd job and option chosen (the branch's payload.py split; only the other languages' strings,
+# voices and recognition data are left out), and after the restore, once the device answers over SSH, setup
+# adds the other languages on top with live_install.sh, so the device ends up with the files a one-stage
+# restore would give it. Legacy iOS Kit's restore hook grows the system partition (-S) by the languages' MiB,
+# so its size is that of a one-stage restore too. The languages are kept in the worktree as
+# build/ipsw/vot2g-languages-<first 8 hex of the English part's SHA-1, as in the IPSW's name>.tar, for
+# ./setup.sh --add-languages. Then, before Legacy iOS Kit puts the device into recovery or DFU mode, the
+# branch's first_grow.sh works out the first grow of what goes into the IPSW, and setup stops if it does not fit.
+IPSW_TAR="$TAR"; LANG_TAR=""; IPSW_SHOWN="$TAR"
+split_payload() {
+    local pay="$WT/scripts/vot2g/payload.py" en="$WT/build/ipsw/vot2g-english.tar" la="$WT/build/ipsw/vot2g-languages.tar" rc sha8
+    # (the 4.2.1 payload has no languages to choose: one English voice)
+    if ! branch_file "$BRANCH" scripts/vot2g/payload.py | grep -q '"split"'; then
+        [[ $OS == 4.2.1 ]] || say "Branch $BRANCH cannot split its payload into English and the other languages yet, so the custom IPSW gets the whole payload, in one stage."
+        return 0
+    fi
+    if [[ $SETUP_DRY_RUN == 1 ]]; then
+        if [[ ! -s $TAR ]]; then
+            note "[dry-run] python3 -I -B $pay split --tar $TAR --english-out $en --languages-out $la"
+            case " ${PASS[*]-} " in
+                *" --english-only "*) say "In a real run the payload has English only (--english-only), so the custom IPSW gets all of it, in one stage." ;;
+                *) say "In a real run, when the payload has languages besides English, the custom IPSW gets the English part, with every binary, launchd job and option, and setup adds the other languages after the restore. Below, XXXXXXXX stands for the first 8 hex digits of the English part's SHA-1."
+                   IPSW_TAR="$en"; IPSW_SHOWN="$en"; LANG_TAR="$WT/build/ipsw/vot2g-languages-XXXXXXXX.tar" ;;
+            esac
+            return 0
+        fi
+        SETUP_TMP="$(mktemp -d "${TMPDIR:-/tmp}/vot2g-setup.XXXXXX")" || die "could not make a scratch folder for the dry run"
+        en="$SETUP_TMP/vot2g-english.tar"; la="$SETUP_TMP/vot2g-languages.tar"
+    fi
+    have python3 || die "python3 is needed to split the payload into English and the other languages, and this computer has none"
+    say "Splitting the payload into English, with every binary, launchd job and option, and the other languages."
+    python3 -I -B "$pay" split --tar "$TAR" --english-out "$en" --languages-out "$la" 2>&1 | sed 's/^/    /'
+    rc="${PIPESTATUS[0]}"
+    [[ $rc == 0 ]] || die "splitting the payload failed (see above), so nothing was restored or built"
+    if [[ ! -s $la ]]; then
+        say "The payload has English only, so the custom IPSW gets all of it, in one stage."
+        return 0
+    fi
+    sha8="$(sha1_of "$en" | cut -c 1-8)"
+    IPSW_TAR="$en"; LANG_TAR="$WT/build/ipsw/vot2g-languages-$sha8.tar"; IPSW_SHOWN="$WT/build/ipsw/vot2g-english.tar"
+    if [[ $SETUP_DRY_RUN == 1 ]]; then note "[dry-run] keep the other languages as $LANG_TAR"
+    else mv -f "$la" "$LANG_TAR" || die "could not keep the languages as $LANG_TAR"; fi
+    say "The payload has languages besides English, so this has two stages: the custom IPSW gets the English payload, with every binary, launchd job and option you chose, and the other languages are added over SSH once the restored $(dev_name "$DEVICE") has started. They are kept in $LANG_TAR."
+}
+check_first_grow() {
+    local fg="$WT/scripts/vot2g/first_grow.sh" out rc over what="the payload"
+    [[ -n $LANG_TAR ]] && what="even the English payload"
+    if [[ -z "$(branch_file "$BRANCH" scripts/vot2g/first_grow.sh)" ]]; then
+        [[ $OS == 4.2.1 ]] || say "Branch $BRANCH cannot work out the custom IPSW's first grow before the restore yet; Legacy iOS Kit's restore hook checks it when it builds the IPSW."
+        return 0
+    fi
+    if [[ ! -s $IPSW_TAR ]]; then
+        note "[dry-run] bash $fg --lik $SETUP_LIK_DIR --device $DEVICE --os $OS --tar $IPSW_SHOWN (stops setup here if it would not fit)"
+        return 0
+    fi
+    say "Working out whether the custom IPSW's root filesystem fits, before Legacy iOS Kit $([[ $INSTALL == ipsw ]] && echo 'builds it' || echo "puts the $(dev_name "$DEVICE") into recovery or DFU mode")."
+    out="$(bash "$fg" --lik "$SETUP_LIK_DIR" --device "$DEVICE" --os "$OS" --tar "$IPSW_TAR" 2>&1)"; rc=$?
+    printf '%s\n' "$out" | sed 's/^/    /'
+    case "$rc" in
+        0) ;;
+        3) over="$(sed -n 's/^TOO BIG: .* is \([0-9]*\) MiB over the \([0-9]*\) MiB.*/\1 MiB over the \2 MiB/p' <<< "$out")"
+           die "$what is too big for the custom IPSW: ${over:-over the limit} that the $(dev_name "$DEVICE")'s iOS $OS root filesystem can grow to in one step (the numbers are above). Nothing was changed, and the $(dev_name "$DEVICE") was not put into recovery or DFU mode. Run setup again and leave out an option, such as Voice Control or Zoom." ;;
+        *) say "Setup could not work out whether it fits (see above). Legacy iOS Kit's restore hook checks it again when it builds the IPSW, before anything is written to the $(dev_name "$DEVICE")." ;;
+    esac
+}
 hand_off_tar() { # the payload and what it is for, where Legacy iOS Kit's restore.sh --vot2g looks
     run mkdir -p "$SETUP_LIK_DIR/build/ipsw"
-    run cp -f "$TAR" "$SETUP_LIK_DIR/build/ipsw/vot2g.tar"
+    run cp -f "$IPSW_SHOWN" "$SETUP_LIK_DIR/build/ipsw/vot2g.tar"
+    # the restore hook grows -S by the languages' MiB when they wait there; never stale ones of another payload
+    if [[ -n $LANG_TAR ]]; then run cp -f "$LANG_TAR" "$SETUP_LIK_DIR/build/ipsw/vot2g-languages.tar"
+    else run rm -f "$SETUP_LIK_DIR/build/ipsw/vot2g-languages.tar"; fi
     if [[ $SETUP_DRY_RUN == 1 ]]; then note "[dry-run] write \"$DEVICE $OS\" to $SETUP_LIK_DIR/build/ipsw/vot2g.target"
     else echo "$DEVICE $OS" > "$SETUP_LIK_DIR/build/ipsw/vot2g.target"; fi
 }
@@ -943,8 +1068,10 @@ install_on_top() {
         ask_yn "Install VOT2G on top on the $(dev_name "$DEVICE"), keeping apps and data, after backing up every file it replaces?" yes \
             || { say "Not installed."; install_later; return 0; }
     fi
-    ssh_password
     ssh_reachable "$PORT" > /dev/null || true   # keeps iproxy running for the install
+    ssh_login "$PORT" "$(dev_name "$DEVICE")"
+    [[ $? == 5 ]] && die "the $(dev_name "$DEVICE") refused the root password, so VOT2G was not installed and nothing was changed. Run setup again and type the password the device has (alpine unless it was changed), or give it as VOT2G_SSH_PASSWORD=<the password>."
+    ssh_password
     if (( STASH )); then
         VOT2G_SSH_WRAP="$(lik_bin_dir "$SETUP_LIK_DIR")/sshpass -e" SSHPASS="$VOT2G_SSH_PASSWORD" \
             run bash "$live" --tar "$TAR" --device "$DEVICE" --os "$OS" --port "$PORT" --respring --stash \
@@ -970,6 +1097,8 @@ build_ipsw() {
     local item="$OS" found
     # The menu lists a device's last version as "Latest iOS (<version>)", the others by number.
     [[ $OS == "$(dev_oses "$DEVICE" | awk '{print $NF}')" ]] && item="Latest iOS ($OS)"
+    split_payload
+    check_first_grow
     hand_off_tar
     say "Legacy iOS Kit opens next, with numbered menus. It is started without a device, so none needs to be connected, and with its jailbreak option already on, which VOT2G needs."
     say "Choose Misc Utilities, then Create Custom IPSW, then $item, then Create IPSW."
@@ -980,15 +1109,18 @@ build_ipsw() {
     if [[ $SETUP_DRY_RUN == 1 ]]; then
         note "[dry-run] look for the custom IPSW: $SETUP_LIK_DIR/$(custom_ipsw_glob "$DEVICE" "$OS" "<first 8 hex of the payload's SHA-1>")"
     else
-        found="$(find_custom_ipsw "$SETUP_LIK_DIR" "$DEVICE" "$OS" "$TAR")"
+        found="$(find_custom_ipsw "$SETUP_LIK_DIR" "$DEVICE" "$OS" "$IPSW_TAR")"
         if [[ -z $found ]]; then
-            say "Setup found no custom IPSW for this payload in $SETUP_LIK_DIR (it looked for $(custom_ipsw_glob "$DEVICE" "$OS" "$(sha1_of "$TAR" | cut -c 1-8)")). If Legacy iOS Kit closed before Create IPSW, run setup again with --install ipsw."
+            say "Setup found no custom IPSW for this payload in $SETUP_LIK_DIR (it looked for $(custom_ipsw_glob "$DEVICE" "$OS" "$(sha1_of "$IPSW_TAR" | cut -c 1-8)")). If Legacy iOS Kit closed before Create IPSW, run setup again with --install ipsw."
             return 0
         fi
         describe_custom_ipsw "$found" "$DEVICE" "$OS"
     fi
     (( ${#FB_ARGS[@]} )) && say "Every device restored from it sets up what you chose for the first boot by itself, at its first start."
-    say "To restore $(article "$(dev_name "$DEVICE")") $(dev_name "$DEVICE") from it, connect the device and run ./setup.sh --device $DEVICE --os $OS --install restore: when the payload and your answers to Legacy iOS Kit are the same, Legacy iOS Kit says Found existing Custom IPSW, Skipping IPSW creation, and restores from this one."
+    say "To restore $(article "$(dev_name "$DEVICE")") $(dev_name "$DEVICE") from it, connect the device and run ./setup.sh --device $DEVICE --os $OS --install restore: when the payload and your answers to Legacy iOS Kit are the same, Legacy iOS Kit says Found existing Custom IPSW, Skipping IPSW creation, and restores from this one$([[ -n $LANG_TAR ]] && echo ', and setup adds the other languages afterwards')."
+    if [[ -n $LANG_TAR ]]; then
+        say "It has the English payload: a device restored from it some other way starts in English. To add the other languages then, with that $(dev_name "$DEVICE") started, connected and answering over SSH, run: $(languages_command "$DEVICE" "$OS" "$LANG_TAR")"
+    fi
 }
 case "$INSTALL" in
     none) say "VOT2G was not installed."; install_later ;;
@@ -1007,6 +1139,8 @@ case "$INSTALL" in
         fi ;;
     restore)
         [[ -n $UNTESTED ]] && say "$UNTESTED"
+        split_payload
+        check_first_grow
         if ! ask_erase "A clean restore erases everything on the $(dev_name "$DEVICE") and puts iOS $OS with VOT2G on it."; then
             say "Not restored."; install_later
         else
@@ -1015,8 +1149,10 @@ case "$INSTALL" in
             run bash "$WT/scripts/vot2g/run_restore.sh" --lik "$SETUP_LIK_DIR" --old-menu --jailbreak \
                 || die "Legacy iOS Kit's restore stopped with an error (see above)"
             # An install on top (and so the jailbreak route) runs the first-boot job itself
-            # (live_install.sh); after a restore, setup checks it.
-            (( ${#FB_ARGS[@]} )) && firstboot_after_restore "$DEVICE" "$PORT" "${FB_ARGS[@]}"
+            # (live_install.sh); after a restore, setup checks it, and adds the languages of a two-stage restore.
+            if (( ${#FB_ARGS[@]} )) || [[ -n $LANG_TAR ]]; then
+                after_restore "$DEVICE" "$PORT" "$OS" "$LANG_TAR" "$WT/scripts/vot2g/live_install.sh" ${FB_ARGS[@]+"${FB_ARGS[@]}"}
+            fi
         fi ;;
 esac
 

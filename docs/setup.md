@@ -202,6 +202,58 @@ iPod touch on 4.2.1 when run by hand.
    An install on top (and so the jailbreak route, which ends with one) does not get this step, because
    `live_install.sh` runs the job itself.
 
+   Two stages, for a restore or `--install ipsw` whose payload has languages besides English (every
+   language is the default; since 2026-12-14, after an iPhone 3G restore to 3.1.3 with
+   every language and every option stopped at the 512 MiB first grow, below). Before anything else in
+   the restore, setup runs the branch's `scripts/vot2g/payload.py split --tar build/ipsw/vot2g.tar
+   --english-out build/ipsw/vot2g-english.tar --languages-out build/ipsw/vot2g-languages.tar`. The English
+   part has every binary, launchd job, preference and option the payload has; only the other languages'
+   `.lproj` folders, voices and Voice Control recognition data are left out, and `split` checks that the
+   two parts together are the payload, file for file and byte for byte, with nothing in both. The custom
+   IPSW gets the English part (its SHA-1 is in the IPSW's name), and setup keeps the other languages as
+   `build/ipsw/vot2g-languages-<the same 8 hex digits>.tar` and hands them to Legacy iOS Kit as
+   `build/ipsw/vot2g-languages.tar`, where the restore hook adds their MiB to the system partition (`-S`),
+   so the partition ends up the size a one-stage restore would give it. After the restore, setup waits up
+   to five minutes for the device to answer over SSH, as above, runs the first-boot job if there is one,
+   then installs the languages on top with the branch's `live_install.sh --tar <languages> --device
+   <model> --os <version> --port 2222 --respring` (its checks, its backup, which finds nothing to replace,
+   and a respring). The device then has the same files a one-stage restore would have put there. If the
+   device never answers, the password is refused, or the install fails, setup says that the device works
+   in English and prints the one command that adds the languages later:
+   `<clone>/setup.sh --device <model> --os <version> --add-languages <worktree>/build/ipsw/vot2g-languages-<hash>.tar`.
+   `--install ipsw` makes the IPSW with the English payload and prints that command too, for devices
+   restored from it. A payload with English only (`-- --english-only`) is restored in one stage as
+   before, and so is every 4.2.1 payload, which has no languages to choose (one English voice). A dry run
+   says what it would do; when the payload is already built, it splits it in a scratch folder, never in
+   the worktree.
+
+   The first grow, before recovery or DFU mode. Legacy iOS Kit's ipsw tool first grows the stock root
+   filesystem to its size plus every tar it adds, each rounded up to MiB, in one step; the iPhone 2G and
+   iPhone 3G 3.1.3 images cannot grow past 512 MiB that way. Legacy iOS Kit asks the device into DFU mode
+   before it builds the IPSW, so setup now works this out first, before the erase question: the branch's
+   `scripts/vot2g/first_grow.sh --lik <dir> --device <model> --os <version> --tar <what goes into the
+   IPSW>` reads Legacy iOS Kit's own `restore.sh` and `resources/jailbreak` folder for the stock size
+   (420 MiB for the iPhone 2G, iPhone 3G and iPod touch 1st generation on iOS 3, 450 MiB for the iPod touch
+   2nd generation) and the tars it adds for that device and version (fstab_old, freeze, melder, nostash,
+   cydiasubstrate5, sshdeb, openssh and openssl, 43 MiB with Legacy iOS Kit v26.12.27, plus greenpois0n's
+   for the iPod touch 2nd generation, and the largest saved activation or baseband tar of that model,
+   which it may add for one device), and prints the sum. Where it cannot be sure of a tar it counts it
+   and says so, so it errs on the high side. When the sum is over the limit setup stops with "<the
+   payload> is too big for the custom IPSW: N MiB over the 512 MiB ..." before anything is erased and
+   before the device is put into recovery or DFU mode; when it cannot tell, it says so and goes on, and
+   the restore hook checks again when it builds the IPSW. Only the 512 MiB of the iPhone 2G and iPhone 3G
+   on 3.1.3 are enforced; for the other devices and versions the sum is printed and nothing is refused.
+
+   Logging in over SSH: setup asks for the root password once (hidden; Return is alpine), before the
+   first step that logs in, and keeps the one the device took in memory for the rest of the run, so a
+   two-stage restore does not ask again; it is handed to `sshpass` in its environment and never written
+   to a file, a log or the screen. Keys typed while setup waited (for the device to start, say) are thrown
+   away before the question, so they cannot run into the password, and a carriage return at its end is
+   not part of it. Each step first logs in once without running anything; when the device refuses the
+   password (`sshpass` exit status 5) setup says so and asks again, three tries in all, at the keyboard;
+   with `--yes`, `VOT2G_SSH_PASSWORD` or no keyboard it does not ask again, and the step reports the
+   refused password as before. A refused password is no longer kept for the later steps.
+
    Build a custom IPSW only (`--install ipsw`): for restoring several devices of one model from the
    same firmware, with VOT2G in it from the restore. Setup copies the payload and `vot2g.target` to Legacy
    iOS Kit as for a restore, then runs `scripts/vot2g/run_restore.sh --lik <dir> --old-menu --jailbreak
@@ -317,8 +369,11 @@ Both are optional, and need only Python 3 (sharing also needs the GitHub command
   instead, keeping most of VOT2G on the data partition?" (Return is yes)
 - "Type the root password of the device for SSH, or press Return for alpine, the default:" (hidden)
 - The erase question above (only the word yes continues)
-- After a restore with a first-boot setting answered yes, once the device answers over SSH: the root
-  password question above (hidden; Return is alpine; not asked with `--yes` or `VOT2G_SSH_PASSWORD`)
+- After a restore with a first-boot setting answered yes, or with languages to add, once the device
+  answers over SSH: the root password question above (hidden; Return is alpine; not asked with `--yes` or
+  `VOT2G_SSH_PASSWORD`, or when the device already took a password in this run)
+- After a refused password: "The <device> refused that password. Please type it again; this is try 2 of
+  3." (then 3 of 3), and the password question again (not with `--yes` or `VOT2G_SSH_PASSWORD`)
 
 Every answer is read back ("You chose 2, iPhone 3G.", "You answered no."). A wrong answer is asked again
 up to five times. When input ends, a question with a default takes it and one without stops setup.
@@ -336,6 +391,11 @@ up to five times. When input ends, a question with a default takes it and one wi
 - `--install on-top|stash|jailbreak|restore|ipsw|none` (refused if the device's state does not allow it,
   for example `on-top` when the system partition is too full, where the message lists `stash`; `ipsw`
   is always allowed and needs no device; `stash` is `on-top` with `--stash`)
+- `--add-languages FILE`, with `--device` and `--os`: only add the other languages of a two-stage
+  restore, over SSH, to the device, which must be started, connected and answering; FILE is the
+  `vot2g-languages-<hash>.tar` setup named, in a build branch's `build/ipsw/` folder, whose
+  `live_install.sh` installs it. Nothing is built and no feature question is asked. It refuses another
+  connected model or version, a device that does not answer over SSH, and any other file
 - `--stash`: the experimental stash install for an install on top (with `--install on-top`, `stash` or
   `jailbreak`, or chosen in the install question); refused with `--install restore`, `ipsw` or `none`
 - `--rebuild`: run the bootstrap in full even when a verified build could be reused (step 7)
@@ -349,7 +409,7 @@ up to five times. When input ends, a question with a default takes it and one wi
 - `--no-detect`, `--worktrees DIR`, `--lik-dir DIR`, `--port N`, `-h`/`--help`
 - Environment: `VOT2G_BRANCH_313`, `VOT2G_BRANCH_421`, `VOT2G_BRANCH_BSI` and `VOT2G_BRANCH_PIEZO` (other branch names; the private repository and
   the tests use them), `VOT2G_SSH_PASSWORD`, `VOT2G_PHONE_PORT`; for tests `VOT2G_FAKE_DEVICE`,
-  `VOT2G_FAKE_SSH`, `VOT2G_TEST_NO_HARDWARE`, `VOT2G_RECHECK_SLEEP`.
+  `VOT2G_FAKE_SSH`, `VOT2G_TEST_NO_HARDWARE`, `VOT2G_RECHECK_SLEEP`, `VOT2G_TEST_TTY` (the input counts as a keyboard for the password question).
 
 Setup is written for bash 3.2 (macOS's own) and uses no colours or full-screen menus.
 
@@ -378,10 +438,17 @@ way to make the 4.2.1 build's inputs.
   device has every command the install runs there; nothing it runs on the device uses `wc`, which some
   jailbroken devices lack (before, the backup step printed a harmless "sh: wc: command not found" on
   them).
-- `scripts/vot2g/restore_hooks.sh` (hooks version 4): `--vot2g` applies to a jailbroken restore of exactly
+- `scripts/vot2g/restore_hooks.sh` (hooks version 6 on the 3.1.3 branches, 7 on `421`): `--vot2g` applies to a jailbroken restore of exactly
   the device and version in `vot2g.target` (any of the four on 3.1.3, iPhone 3G and iPod touch 2G on
   4.2.1), and to the iPhone 2G on 3.1.3 when there is no `vot2g.target`, as before. The 512 MiB first-grow
-  limit was measured for the iPhone 2G 3.1.3 image only, so it is enforced only there. Legacy iOS Kit
+  limit was measured on the iPhone 2G 3.1.3 image and then hit on an iPhone 3G restore to 3.1.3 on
+  2026-12-14 (Legacy iOS Kit v26.12.27: stock root filesystem 420 MiB + tars 98 MiB = 518 MiB, "Growing
+  root to minimum: 518", then "rawfile.c:233: allocate"), so it is enforced for both iPhones on 3.1.3; the
+  iPod touch images are not measured. With `vot2g-languages.tar` next to `vot2g.tar` (a two-stage restore)
+  the hook adds its MiB to `-S`. `scripts/vot2g/first_grow.sh` (new) works out the first grow before a
+  restore, and `scripts/vot2g/payload.py split` (new) splits a payload into English and the other
+  languages; both are described in step 8. The bootstraps remove a stale `vot2g-languages.tar` when they
+  hand a payload to Legacy iOS Kit. Legacy iOS Kit
   builds all these restores through `ipsw_prepare_jailbreak` (the S5L8900 devices via
   `ipsw_prepare_s5l8900`, the iPod touch 2G via `ipsw_prepare_custom`), where the hooks sit.
 - `scripts/armv6_421/bootstrap_421.sh` (new): dependencies plus `.venv-armv6`, Legacy iOS Kit with the
@@ -512,6 +579,29 @@ packages, folders setup recorded, and what you say yes to.
 Each is made from a branch of the private repository by `scripts/vot2g/make_public_export.sh`.
 
 ## What is tested
+
+- Two stages, the first grow and logging in (2026-12-14; `setup/test_setup.sh` 210 cases, 184 before, all
+  with macOS's bash 3.2). A stub branch `313ts` whose `payload.py` split and `first_grow.sh` are stubs:
+  dry runs of a restore with every language (the split, the first-grow check before the erase question,
+  the English payload and the languages handed to Legacy iOS Kit, the after-restore step), with `--
+  --english-only` (one stage), `--install ipsw` (the later command printed), 4.2.1 (one stage, nothing
+  said), and with a built payload (the split in a scratch folder, the worktree unchanged); real runs up to
+  the erase question (the languages kept as `vot2g-languages-<hash>.tar`), the payload too big (setup
+  stops before the erase question and Legacy iOS Kit), English only too big, first_grow.sh unable to
+  tell, a failed split. `after_restore` run directly: the first-boot job then the languages, with the
+  password asked once; only the languages; the install failing, the device never answering and the
+  password refused (each says the device works in English and prints the later command); the command
+  with a space in its path. `--add-languages`: the install, the wrong device, no SSH, a failed install,
+  and the files it refuses. The password: refused twice then right (asked three times, the job runs,
+  the password in no output and no file under the test folder), refused three times, Return and a
+  carriage return, no keyboard (not asked again), an SSH failure that is not the password (not asked
+  again), and, in a pseudo-terminal, keys typed before the question (thrown away; without the flush they
+  became the start of the password); the install on top with a refused password. The build branches'
+  `scripts/vot2g/test_two_stage.sh` (new) tests `payload.py split` (the parts disjoint, their union the
+  payload byte for byte, English-only payloads, refusals) and `first_grow.sh` against a stand-in Legacy
+  iOS Kit (the 518 MiB of that restore reproduced) and, with real firmware, that the English part of a real
+  payload is byte-identical to the same payload built with `--english-only`; `test_restore_hooks.sh`
+  covers the iPhone 3G limit and the two-stage `-S`.
 
 - `--testing-off` and cleanup (2026-12-14; `setup/test_setup.sh` 184 cases, 177 before;
   `setup/test_cleanup.sh` 22 cases): a verified build with the same answers is still reused; otherwise
@@ -654,6 +744,10 @@ Each is made from a branch of the private repository by `scripts/vot2g/make_publ
 - Full non-dry runs of the bootstraps with `--device` other than the iPhone 2G, and of `bootstrap_421.sh`
   (download, decompile about 17 minutes, build about 5, verify); the decompile, build and checks were
   not rerun from the new extraction.
-- Whether the 512 MiB first-grow limit, or another, applies to the other devices' images.
+- Whether the 512 MiB first-grow limit, or another, applies to the iPod touch images. Their 3.1.3 root
+  filesystems are full, with a 512 MiB allocation bitmap like the iPhones' (read from the volume
+  headers), so it probably does; setup prints their first grow but refuses nothing.
+- A two-stage restore on a device: the second stage's `live_install.sh` run right after a restore, and
+  `--add-languages`.
 - Whether iOS 4.2.1's Settings on the iPhone 3G and iPod touch 2G shows VoiceOver once installed
   (docs/armv6-421.md, "What only hardware can tell").

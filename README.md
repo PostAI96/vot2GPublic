@@ -40,6 +40,15 @@ After a restore, if you chose Triple-click Home or VoiceOver on at the first boo
 device to start and makes sure of them over SSH. With `--install ipsw` (also offered in the install
 question) setup only builds the custom IPSW with VOT2G in it, with no device connected, so you can
 restore several devices of the same model and iOS version from it later.
+On iOS 3.1.3, a restore with more languages than English has two stages, because the custom IPSW's root
+filesystem can only grow so far in one step (an iPhone 3G restore with every language and every option
+stopped there on 14 December 2026): the IPSW gets the English payload, with every program, job and option
+you chose, and once the restored device has started, setup adds the other languages over SSH. If that
+does not work, the device works in English, and setup prints the one command that adds the languages
+later (`./setup.sh --device <model> --os <version> --add-languages <file>`). Before Legacy iOS Kit puts
+the device into recovery or DFU mode, setup also works out whether what goes into the IPSW fits, and
+stops if it does not. The device's root password for SSH is asked once and kept in memory for the rest
+of the run, never on disk; if the device refuses it, setup asks again, three tries in all.
 
 iTunes and Finder don't offer Configure Universal Access, the button for the accessibility options, on
 these four devices, so turn VoiceOver and Triple-click Home on with setup's questions, or on the device in

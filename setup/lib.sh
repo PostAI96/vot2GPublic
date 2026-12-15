@@ -488,38 +488,113 @@ describe_custom_ipsw() {
     return 0
 }
 
-# ---------------------------------------------------------------- the first-boot settings, after a restore
-# The phone's own first-boot job (VOT2G's launch daemon, built in when --triple-click or --voiceover-on
-# is yes) applies them at its first start. After a restore, setup checks that once more over SSH with
-# "vot2g-firstboot --now": it sets only what is not set yet (never --force), prints what it did, and
-# exits 0 when done, 1 on a failure, 2 for a bad argument (127: the shell found no such file). A restore
-# gives the device a new SSH host key, so the key is neither checked nor kept.
-# The job's status comes back as a last line "VOT2G_FB_RC=<status>" that the device's shell prints after
-# it, because the status of the login itself would not tell them apart: sshpass exits 1 to 6 for its own
-# reasons (5: the password was refused) and ssh 255.
-SETUP_FIRSTBOOT=/System/Library/VOT2G/vot2g-firstboot
+# ---------------------------------------------------------------- logging in over SSH
+# The device's root password: asked once, kept in this shell's memory (VOT2G_SSH_PASSWORD) for the rest
+# of the run and handed to Legacy iOS Kit's sshpass in its environment (SSHPASS), never written to a file,
+# a log or the screen. A restore gives the device a new SSH host key, so the key is neither checked nor kept.
 SETUP_SSH_OPTS=(-o HostKeyAlgorithms=+ssh-rsa -o PubkeyAcceptedAlgorithms=+ssh-rsa
     -o KexAlgorithms=+diffie-hellman-group14-sha1,diffie-hellman-group1-sha1
     -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR -o ConnectTimeout=15)
+SETUP_SSH_OK=0   # 1 once the device took the password in this run
+# For tests, VOT2G_TEST_TTY=1 treats the input as a keyboard for the password question (only that one).
+at_keyboard() { [[ -t 0 || ${VOT2G_TEST_TTY:-0} == 1 ]]; }
+# flush_typeahead: throws away keys typed at the terminal before a question (while setup waited for the
+# device, say), so they cannot run into the answer. A real terminal only.
+flush_typeahead() {
+    [[ -t 0 ]] || return 0
+    local saved
+    saved="$(stty -g 2>/dev/null)" || return 0
+    stty -icanon min 0 time 0 2>/dev/null && dd bs=4096 count=64 of=/dev/null 2>/dev/null
+    stty "$saved" 2>/dev/null
+    return 0
+}
+# ssh_password: into VOT2G_SSH_PASSWORD, that variable if set, else asked (hidden) at a terminal without
+# --yes, else alpine, the default.
+ssh_password() {
+    [[ -n ${VOT2G_SSH_PASSWORD:-} ]] && return 0
+    if at_keyboard && [[ $SETUP_ASSUME_YES != 1 ]]; then
+        flush_typeahead
+        printf 'Type the root password of the device for SSH, or press Return for alpine, the default: '
+        IFS= read -r -s VOT2G_SSH_PASSWORD; echo
+        VOT2G_SSH_PASSWORD="${VOT2G_SSH_PASSWORD%$'\r'}"
+    fi
+    [[ -n ${VOT2G_SSH_PASSWORD:-} ]] || VOT2G_SSH_PASSWORD=alpine
+}
+setup_sshpass() { # Legacy iOS Kit's sshpass, else one on the PATH, or nothing
+    local sp; sp="$(lik_bin_dir "$SETUP_LIK_DIR")/sshpass"
+    [[ -x $sp ]] || sp="$(command -v sshpass || true)"
+    [[ -n $sp ]] && echo "$sp"
+    return 0
+}
+# ssh_login <port> <device name>: makes sure the device takes the root password before a step that logs
+# in: one login that runs nothing, through sshpass, its messages kept off the screen. When the password is
+# refused (sshpass exit status 5), setup says so and, at the keyboard, asks again, three tries in all,
+# instead of ending the step; the password that worked is kept, so the steps after it do not ask again.
+# Returns 0 when the device took it, 5 when it refused it every time (or there was no one to ask again;
+# the caller then says the password was refused),
+# and any other status as sshpass or ssh gave it: that is not about the password, and the step's own login
+# then says what went wrong.
+ssh_login() {
+    local port="$1" name="$2" sp try rc
+    (( SETUP_SSH_OK )) && return 0
+    ssh_password
+    [[ $SETUP_DRY_RUN == 1 ]] && return 0
+    sp="$(setup_sshpass)"
+    [[ -n $sp ]] || return 1
+    for try in 1 2 3; do
+        ssh_password
+        SSHPASS="$VOT2G_SSH_PASSWORD" "$sp" -e ssh "${SETUP_SSH_OPTS[@]}" -p "$port" root@127.0.0.1 true < /dev/null > /dev/null 2>&1
+        rc=$?
+        (( rc == 0 )) && { SETUP_SSH_OK=1; return 0; }
+        (( rc == 5 )) || return "$rc"
+        at_keyboard && [[ $SETUP_ASSUME_YES != 1 ]] || return 5   # no one to ask again; the caller says so
+        VOT2G_SSH_PASSWORD=""
+        (( try < 3 )) && say "The $name refused that password. Please type it again; this is try $((try + 1)) of 3."
+    done
+    return 5
+}
 
-# firstboot_after_restore <device> <port> <first-boot options...>: wait up to five minutes (30 checks,
-# VOT2G_RECHECK_SLEEP seconds apart, default 10) for the device in normal mode with SSH answering, then
-# run the first-boot job at once as root and print its report. Never stops setup: when the device does
-# not answer, or the job is missing or fails, it prints the command to run by hand.
+# ---------------------------------------------------------------- after a restore: the first-boot settings and the languages
+# The phone's own first-boot job (VOT2G's launch daemon, built in when --triple-click or --voiceover-on
+# is yes) applies the first-boot settings at its first start. After a restore, setup checks that once
+# more over SSH with "vot2g-firstboot --now": it sets only what is not set yet (never --force), prints
+# what it did, and exits 0 when done, 1 on a failure, 2 for a bad argument (127: the shell found no such
+# file). The job's status comes back as a last line "VOT2G_FB_RC=<status>" that the device's shell prints
+# after it, because the status of the login itself would not tell them apart: sshpass exits 1 to 6 for
+# its own reasons (5: the password was refused) and ssh 255.
+# A two-stage restore (setup.sh, "the payload in the custom IPSW") then adds the other languages, with
+# the branch's live_install.sh, as an install on top.
+SETUP_FIRSTBOOT=/System/Library/VOT2G/vot2g-firstboot
+
+# firstboot_after_restore <device> <port> <first-boot options...>: after_restore without languages.
 firstboot_after_restore() {
     local dev="$1" port="$2"; shift 2
-    local name cmd manual bin sp i reached=0 out rc jobrc what="" a
-    name="$(dev_name "$dev")"; cmd="$SETUP_FIRSTBOOT --now $*"; bin="$(lik_bin_dir "$SETUP_LIK_DIR")"
-    manual="ssh -p $port ${SETUP_SSH_OPTS[*]} root@127.0.0.1 $cmd"
+    after_restore "$dev" "$port" "" "" "" "$@"
+}
+# after_restore <device> <port> <version> <languages tar or ""> <live_install.sh> [first-boot options...]:
+# wait up to five minutes (30 checks, VOT2G_RECHECK_SLEEP seconds apart, default 10) for the device in
+# normal mode with SSH answering, then run the first-boot job at once as root and print its report, then
+# install the languages. Never stops setup: when the device does not answer, or a step fails, it says so
+# and prints the command that does it by hand.
+after_restore() {
+    local dev="$1" port="$2" os="$3" lang="$4" live="$5"; shift 5
+    local name bin i reached=0 what="" a fbpart="" langpart="" later=""
+    name="$(dev_name "$dev")"; bin="$(lik_bin_dir "$SETUP_LIK_DIR")"
     for a in "$@"; do
         case "$a" in
             --triple-click) what+="${what:+ and }Triple-click Home set to VoiceOver" ;;
             --voiceover-on) what+="${what:+ and }VoiceOver on" ;;
         esac
     done
-    say "After the restore, setup waits up to five minutes for the $name to start and answer over SSH, then makes sure of $what with VOT2G's first-boot job, which changes only what is not set yet."
+    (( $# )) && fbpart="makes sure of $what with VOT2G's first-boot job, which changes only what is not set yet"
+    if [[ -n $lang ]]; then
+        langpart="adds the other languages over SSH"
+        later="$(languages_command "$dev" "$os" "$lang")"
+    fi
+    say "After the restore, setup waits up to five minutes for the $name to start and answer over SSH, then $fbpart${fbpart:+${langpart:+, and then }}$langpart."
     if [[ $SETUP_DRY_RUN == 1 ]]; then
-        note "[dry-run] wait up to five minutes for the $name to answer over SSH, then: $bin/sshpass -e $manual"
+        (( $# )) && note "[dry-run] wait up to five minutes for the $name to answer over SSH, then: $bin/sshpass -e ssh -p $port ${SETUP_SSH_OPTS[*]} root@127.0.0.1 $SETUP_FIRSTBOOT --now $*"
+        [[ -n $lang ]] && note "[dry-run] then: $bin/sshpass -e bash $live --tar $lang --device $dev --os $os --port $port --respring"
         return 0
     fi
     for ((i = 1; i <= 30; i++)); do
@@ -530,17 +605,42 @@ firstboot_after_restore() {
         if (( i % 6 == 0 && i < 30 )); then say "Still waiting for the $name, $((i / 6)) of five minutes."; fi
     done
     if (( ! reached )); then
-        say "The $name did not answer over SSH within five minutes, so setup could not check the first-boot settings. The $name's own first-boot job applies them when it starts."
-        firstboot_by_hand "$bin" "$port" "$manual"
+        if (( $# )); then
+            say "The $name did not answer over SSH within five minutes, so setup could not check the first-boot settings. The $name's own first-boot job applies them when it starts."
+            firstboot_by_hand "$bin" "$port" "ssh -p $port ${SETUP_SSH_OPTS[*]} root@127.0.0.1 $SETUP_FIRSTBOOT --now $*"
+        fi
+        [[ -n $lang ]] && languages_later "$name" "$later" "it did not answer over SSH within five minutes"
         return 0
     fi
-    sp="$bin/sshpass"; [[ -x $sp ]] || sp="$(command -v sshpass || true)"
+    (( $# )) && firstboot_job "$dev" "$port" "$@"
+    if [[ -n $lang ]]; then
+        if install_languages "$lang" "$live" "$dev" "$os" "$port"; then
+            say "The other languages are on the $name now, as a one-stage restore would have put them there. Choose one in Settings, General, International."
+        else
+            languages_later "$name" "$later" "adding them did not work (see above)"
+        fi
+    fi
+    stop_iproxy
+    return 0
+}
+# firstboot_job <device> <port> <first-boot options...>: the device answers over SSH; log in and run the job.
+firstboot_job() {
+    local dev="$1" port="$2"; shift 2
+    local name cmd manual bin sp out rc jobrc
+    name="$(dev_name "$dev")"; cmd="$SETUP_FIRSTBOOT --now $*"; bin="$(lik_bin_dir "$SETUP_LIK_DIR")"
+    manual="ssh -p $port ${SETUP_SSH_OPTS[*]} root@127.0.0.1 $cmd"
+    sp="$(setup_sshpass)"
     if [[ -z $sp ]]; then
         say "Legacy iOS Kit's sshpass was not found, so setup cannot log in to the $name."
         firstboot_by_hand "$bin" "$port" "$manual"
         return 0
     fi
-    ssh_password
+    ssh_login "$port" "$name"; rc=$?
+    if (( rc == 5 )); then
+        say "The $name refused the root password, so setup could not log in to run the first-boot job (sshpass exit status 5). The password is alpine unless it was changed on the $name; run setup with VOT2G_SSH_PASSWORD=<the password>, or type it when asked."
+        firstboot_by_hand "$bin" "$port" "$manual"
+        return 0
+    fi
     say "The $name answers over SSH. Running the first-boot job on it."
     out="$(SSHPASS="$VOT2G_SSH_PASSWORD" "$sp" -e ssh "${SETUP_SSH_OPTS[@]}" -p "$port" root@127.0.0.1 "$cmd; echo VOT2G_FB_RC=\$?" 2>&1)"; rc=$?
     stop_iproxy
@@ -571,17 +671,31 @@ firstboot_after_restore() {
     firstboot_by_hand "$bin" "$port" "$manual"
     return 0
 }
-# ssh_password: the device's root password for SSH, into VOT2G_SSH_PASSWORD: that variable if set, else
-# asked (hidden) at a terminal without --yes, else alpine, the default.
-ssh_password() {
-    [[ -n ${VOT2G_SSH_PASSWORD:-} ]] && return 0
-    if [[ -t 0 && $SETUP_ASSUME_YES != 1 ]]; then
-        printf 'Type the root password of the device for SSH, or press Return for alpine, the default: '
-        IFS= read -r -s VOT2G_SSH_PASSWORD; echo
-    fi
-    [[ -n ${VOT2G_SSH_PASSWORD:-} ]] || VOT2G_SSH_PASSWORD=alpine
-}
 firstboot_by_hand() { # <Legacy iOS Kit bin dir> <port> <ssh command>
     say "To apply the first-boot settings by hand, with the device started and connected, run $1/iproxy $2 22 in one terminal, then in another: $3"
     say "The root password is alpine unless you changed it. Setup goes on; nothing else depends on this."
 }
+# install_languages <languages tar> <live_install.sh> <device> <version> <port>: the second stage of a
+# two-stage restore, and ./setup.sh --add-languages: the languages on top, over SSH, with the branch's
+# live_install.sh (its checks of the model, version and room, its backup, the unpacking, a respring), with
+# the password that worked. The languages replace nothing the restore put there. Returns its status.
+install_languages() {
+    local tar="$1" live="$2" dev="$3" os="$4" port="$5" name sp rc
+    name="$(dev_name "$dev")"; sp="$(setup_sshpass)"
+    if [[ -z $sp ]]; then say "Legacy iOS Kit's sshpass was not found, so setup cannot log in to the $name."; return 1; fi
+    ssh_login "$port" "$name"; rc=$?
+    if (( rc == 5 )); then say "The $name refused the root password, so setup could not log in to add the languages."; return 5; fi
+    ssh_reachable "$port" > /dev/null || true   # keeps iproxy running for the install
+    say "Adding the other languages to the $name over SSH, on top of the restore."
+    VOT2G_SSH_WRAP="$sp -e" SSHPASS="$VOT2G_SSH_PASSWORD" VOT2G_LIK_DIR="$SETUP_LIK_DIR" \
+        bash "$live" --tar "$tar" --device "$dev" --os "$os" --port "$port" --respring
+}
+# languages_later <device name> <command> <why>: the second stage did not happen; the device works in English.
+languages_later() {
+    say "The $1 works in English, but setup could not add the other languages, because $3. To add them later, with the $1 started and connected, run: $2"
+}
+# languages_command <device> <version> <languages tar>: the one command that adds them later.
+languages_command() {
+    printf '%s --device %s --os %s --add-languages %s' "$(shell_word "${SETUP_HOME:-.}/setup.sh")" "$1" "$2" "$(shell_word "$3")"
+}
+shell_word() { if [[ $1 =~ ^[A-Za-z0-9_./,:=@+-]+$ ]]; then printf '%s' "$1"; else printf '%q' "$1"; fi; }

@@ -11,10 +11,13 @@
 # whose live_install.sh has no --check-space or --stash (its stub answers --check-space with TEST_ROOM_RC, or
 # TEST_STASH_ROOM_RC with --stash: 0 room, 3 no room, 1 failed), 313fb and 421fb
 # 313 and 421 with the first-boot options --triple-click and --voiceover-on, 313zv 313fb plus --zoom and
-# --voice-control, 421vc 421fb plus --voice-control). Legacy iOS Kit is a stub too, with
-# an sshpass stub that records how it was called and answers with TEST_FB_OUT and exit status TEST_FB_RC
-# (it never runs ssh); with TEST_FB_JOB_RC it answers as the device's shell does after running the
-# first-boot job, with the status line "VOT2G_FB_RC=<TEST_FB_JOB_RC>". Device detection always comes from
+# --voice-control, 421vc 421fb plus --voice-control, 313ts 313fb whose payload.py can split the payload
+# into English and the other languages (its stub: TEST_SPLIT langs, english or fail) and with a first_grow.sh
+# (its stub answers with exit status TEST_GROW_RC: 0 fits, 3 too big, 1 cannot tell)). Legacy iOS Kit is a
+# stub too, with an sshpass stub that records how it was called and answers with TEST_FB_OUT and exit status
+# TEST_FB_RC (it never runs ssh); with TEST_FB_JOB_RC it answers as the device's shell does after running the
+# first-boot job, with the status line "VOT2G_FB_RC=<TEST_FB_JOB_RC>"; with TEST_GOOD_PASSWORD it refuses
+# any other password as sshpass does (exit status 5). Device detection always comes from
 # setup/fixtures (VOT2G_FAKE_DEVICE) and the SSH check from VOT2G_FAKE_SSH; VOT2G_TEST_NO_HARDWARE=1
 # makes setup refuse to touch real tools if either is ever missing. Nothing outside the temporary
 # folder is changed.
@@ -89,6 +92,37 @@ echo "RESTORE $*" >> "$TEST_CALLS"
 EOF
     chmod +x "$1/scripts/vot2g/"*.sh
 }
+stub_twostage() { # <worktree root>: payload.py with split, and first_grow.sh, as stubs that record their calls
+    cat > "$1/scripts/vot2g/payload.py" <<'EOF'
+# test stub: records its call; split writes the parts as TEST_SPLIT says (langs, english or fail)
+import os, sys
+a = sys.argv[1:]
+open(os.environ["TEST_CALLS"], "a").write("PAYLOAD " + " ".join(a) + "\n")
+if a and a[0] == "split":
+    d = dict(zip(a[1::2], a[2::2]))
+    if os.path.exists(d["--languages-out"]):
+        os.remove(d["--languages-out"])
+    mode = os.environ.get("TEST_SPLIT", "langs")
+    if mode == "fail":
+        print("split went wrong (test)"); sys.exit(1)
+    if mode == "english":
+        print("%s has English only (test)" % d["--tar"]); sys.exit(0)
+    open(d["--english-out"], "w").write("english part\n")
+    open(d["--languages-out"], "w").write("languages part\n")
+    print("split (test): English and the other languages")
+EOF
+    cat > "$1/scripts/vot2g/first_grow.sh" <<'EOF'
+#!/usr/bin/env bash
+# test stub
+echo "FIRSTGROW $*" >> "$TEST_CALLS"
+case "${TEST_GROW_RC:-0}" in
+    3) echo "First grow for the iPhone 3G on 3.1.3: stock root filesystem 420 MiB + Legacy iOS Kit's tars 43 MiB + VOT2G's payload 55 MiB = 518 MiB."
+       echo "TOO BIG: 518 MiB is 6 MiB over the 512 MiB the iPhone 3G's 3.1.3 image allows."; exit 3 ;;
+    1) echo "CANNOT TELL: there is no resources/jailbreak folder (test)"; exit 1 ;;
+esac
+echo "First grow (test): 476 MiB. It fits the 512 MiB, with 36 MiB to spare."
+EOF
+}
 make_origin() {
     local w="$T/work"
     git init -q "$w"
@@ -139,6 +173,11 @@ make_origin() {
         --ipsw-3gs --ipsw-2g --ipsw-ipad --ipsw-target --ipsw-dir --triple-click --voiceover-on --zoom --voice-control
     stub_scripts "$w" 1
     git -C "$w" add -A && git -C "$w" commit -qm 313zv
+    git -C "$w" checkout -q --orphan 313ts && git -C "$w" rm -rqf .
+    stub_boot "$w/bootstrap.sh" --lik-dir --device --touch-typing --secure-character --direct-touch-typing \
+        --ipsw-3gs --ipsw-2g --ipsw-ipad --ipsw-target --ipsw-dir --triple-click --voiceover-on --zoom --voice-control
+    stub_scripts "$w" 1; stub_twostage "$w"
+    git -C "$w" add -A && git -C "$w" commit -qm 313ts
     git -C "$w" checkout -q --orphan 421vc && git -C "$w" rm -rqf .
     stub_boot "$w/bootstrap.sh" --lik-dir --touch-typing --direct-touch-typing
     stub_boot "$w/scripts/armv6_421/bootstrap_421.sh" --lik-dir --device --ipsw --ipsw-dir --triple-click --voiceover-on --voice-control
@@ -164,6 +203,7 @@ make_origin() {
         cat > "$T/lik/bin/$b/sshpass" <<'EOF'
 #!/usr/bin/env bash
 echo "SSHPASS PASS=${SSHPASS:+set} $*" >> "$TEST_CALLS"
+if [[ -n ${TEST_GOOD_PASSWORD:-} && ${SSHPASS:-} != "$TEST_GOOD_PASSWORD" ]]; then echo "Permission denied, please try again." >&2; exit 5; fi
 [[ -n ${TEST_FB_OUT:-} ]] && printf '%s\n' "$TEST_FB_OUT"
 [[ -n ${TEST_FB_JOB_RC:-} ]] && echo "VOT2G_FB_RC=$TEST_FB_JOB_RC"
 exit "${TEST_FB_RC:-0}"
@@ -1124,7 +1164,7 @@ lib_run() {
     local fixt="$1" ssh="$2" code="$3"
     local fdir="$T/fixture"; rm -rf "${fdir:?}"; mkdir -p "$fdir"; cp "$FIX/$fixt"/* "$fdir/" 2>/dev/null
     OUT="$(env VOT2G_FAKE_DEVICE="$fdir" VOT2G_FAKE_SSH="$ssh" VOT2G_TEST_NO_HARDWARE=1 VOT2G_RECHECK_SLEEP=0 \
-        VOT2G_SSH_PASSWORD=alpine SETUP_LIK_DIR="$T/lik" "$BASH_BIN" -c 'source "$1"; eval "$2"' _ "$SRC/setup/lib.sh" "$code" 2>&1 < /dev/null)"
+        VOT2G_SSH_PASSWORD=alpine SETUP_LIK_DIR="$T/lik" SETUP_HOME="$CLONE" "$BASH_BIN" -c 'source "$1"; eval "$2"' _ "$SRC/setup/lib.sh" "$code" 2>&1 < /dev/null)"
     RC=$?
 }
 FBCALL="SSHPASS PASS=set -e ssh $SSHOPTS -p 2222 root@127.0.0.1 /System/Library/VOT2G/vot2g-firstboot --now"
@@ -1151,8 +1191,7 @@ for case_rc in "1:The first-boot job reported a failure (exit status 1)" "2:The 
 done
 
 # No status line: the job never ran, and the exit status is sshpass's (1 to 6) or ssh's (255).
-for case_rc in "5:The iPhone 2G refused the root password, so setup could not log in to run the first-boot job (sshpass exit status 5). The password is alpine unless it was changed on the iPhone 2G; run setup with VOT2G_SSH_PASSWORD=<the password>, or type it when asked." \
-               "6:ssh did not accept the iPhone 2G's SSH host key, so setup could not log in (sshpass exit status 6)." \
+for case_rc in "6:ssh did not accept the iPhone 2G's SSH host key, so setup could not log in (sshpass exit status 6)." \
                "255:ssh could not connect to the iPhone 2G or log in (exit status 255)" \
                "3:sshpass, which types the password for ssh, failed while logging in to the iPhone 2G (sshpass exit status 3)." \
                "4:ssh answered in a way sshpass did not recognise, so setup could not log in to the iPhone 2G (sshpass exit status 4)." \
@@ -1166,6 +1205,13 @@ for case_rc in "5:The iPhone 2G refused the root password, so setup could not lo
     has "The root password is alpine unless you changed it."
     end
 done
+
+begin "first-boot check: the password refused (sshpass exit status 5) is found by the login check, and the job is not tried"
+TEST_FB_RC=5 lib_run normal-iPhone1,1-3.1.3 yes 'firstboot_after_restore iPhone1,1 2222 --triple-click; echo "AFTER rc=$?"'
+rc 0; has "AFTER rc=0"; called "SSHPASS PASS=set -e ssh $SSHOPTS -p 2222 root@127.0.0.1 true"; notcalled "vot2g-firstboot --now"
+has "The iPhone 2G refused the root password, so setup could not log in to run the first-boot job (sshpass exit status 5). The password is alpine unless it was changed on the iPhone 2G; run setup with VOT2G_SSH_PASSWORD=<the password>, or type it when asked."
+has "then in another: $MANUAL --triple-click"; hasnt "type it again"
+end
 
 begin "iproxy: started for the SSH check, stopped without bash's \"Terminated\" notice, and gone"
 # A stand-in iproxy (greets like an SSH server on its port) in a Legacy iOS Kit bin folder of its own.
@@ -1582,6 +1628,270 @@ begin "testing-off: setup's own folders go into the install record for cleanup.s
 RECF="$(git -C "$CLONE" rev-parse --git-common-dir)/vot2g/installed.txt"; [[ $RECF == /* ]] || RECF="$CLONE/$RECF"
 grep -q "$(printf '\tpath\t')$CLONE/worktrees/421v$" "$RECF" || fail "the record lacks the 421v worktree"
 grep -q "$(printf '\tpath\t')$CLONE/firmware$" "$RECF" || fail "the record lacks firmware/"
+end
+
+# ---------------------------------------------------------------- logging in: the password asked again, and kept
+# lib_tty <fixture> <ssh yes|no> <typed text, printf %b> <bash code>: as lib_run, with no password given and
+# the input treated as the keyboard (VOT2G_TEST_TTY=1), so the password question is asked and read from it.
+lib_tty() {
+    local fixt="$1" ssh="$2" input="$3" code="$4"
+    local fdir="$T/fixture"; rm -rf "${fdir:?}"; mkdir -p "$fdir"; cp "$FIX/$fixt"/* "$fdir/" 2>/dev/null
+    OUT="$(printf '%b' "$input" | env -u VOT2G_SSH_PASSWORD VOT2G_TEST_TTY=1 VOT2G_FAKE_DEVICE="$fdir" VOT2G_FAKE_SSH="$ssh" \
+        VOT2G_TEST_NO_HARDWARE=1 VOT2G_RECHECK_SLEEP=0 SETUP_LIK_DIR="$T/lik" SETUP_HOME="$CLONE" \
+        "$BASH_BIN" -c 'source "$1"; eval "$2"' _ "$SRC/setup/lib.sh" "$code" 2>&1)"
+    RC=$?
+}
+STUBWT="$T/stubwt"; stub_scripts "$STUBWT" 1; mkdir -p "$STUBWT/build/ipsw"
+LANGT="$STUBWT/build/ipsw/vot2g-languages-1234abcd.tar"; echo languages > "$LANGT"
+LATER="$CLONE/setup.sh --device iPhone1,2 --os 3.1.3 --add-languages $LANGT"
+LIVECALL="LIVE --tar $LANGT --device iPhone1,2 --os 3.1.3 --port 2222 --respring WRAP=$LIKBIN/sshpass -e PASS=set"
+PROMPT="Type the root password of the device for SSH, or press Return for alpine, the default: "
+
+begin "password: refused twice, asked again each time, the third works; the job runs, and the password is nowhere on disk"
+TEST_GOOD_PASSWORD=zebra-secret-17 TEST_FB_JOB_RC=0 lib_tty normal-iPhone1,1-3.1.3 yes 'wrong1\nwrong2\nzebra-secret-17\n' \
+    'firstboot_after_restore iPhone1,1 2222 --triple-click; echo "AFTER rc=$?"'
+rc 0; has "AFTER rc=0"
+has "The iPhone 2G refused that password. Please type it again; this is try 2 of 3."
+has "The iPhone 2G refused that password. Please type it again; this is try 3 of 3."
+[[ $(grep -o "$PROMPT" <<< "$OUT" | wc -l | tr -d ' ') == 3 ]] || fail "the password was not asked three times"
+called "$FBCALL --triple-click$FBMARK"; has "The first-boot settings are applied"
+hasnt "zebra-secret-17"; hasnt "wrong1"; hasnt "Permission denied"
+grep -rqs "zebra-secret-17" "$T" && fail "the password was written to a file under the test folder"
+end
+
+begin "password: refused three times, setup says so and does not run the job"
+TEST_GOOD_PASSWORD=zebra-secret-17 lib_tty normal-iPhone1,1-3.1.3 yes 'a\nb\nc\nzebra-secret-17\n' \
+    'firstboot_after_restore iPhone1,1 2222 --voiceover-on; echo "AFTER rc=$?"'
+rc 0; has "AFTER rc=0"; has "this is try 3 of 3."; notcalled "vot2g-firstboot --now"
+has "The iPhone 2G refused the root password, so setup could not log in to run the first-boot job"
+[[ $(grep -o "$PROMPT" <<< "$OUT" | wc -l | tr -d ' ') == 3 ]] || fail "the password was not asked exactly three times"
+end
+
+begin "password: keys typed while setup waited do not run into the password (a real terminal)"
+# What a fast typist at the 2026-12-14 restore may have met: keys typed before the question sat in the
+# terminal and became the start of the password. In a pseudo-terminal: keys typed early, then the answer.
+if command -v python3 > /dev/null; then
+    cat > "$T/pty_typeahead.py" <<'EOF'
+import os, pty, select, sys, time
+lib, flush = sys.argv[1], sys.argv[2] == "1"
+code = 'source "%s"; sleep 1; %s IFS= read -r -s X; echo "GOT[$X]"' % (lib, "flush_typeahead;" if flush else "")
+pid, fd = pty.fork()
+if pid == 0:
+    os.execvp(sys.argv[3], [sys.argv[3], "-c", code])
+os.write(fd, b"early-keys")
+time.sleep(2.0)
+os.write(fd, b"alpine\n")
+out, end = b"", time.time() + 8
+while time.time() < end and not (b"GOT[" in out and out.rstrip().endswith(b"]")):
+    if select.select([fd], [], [], 0.2)[0]:
+        try:
+            d = os.read(fd, 4096)
+        except OSError:
+            break
+        if not d:
+            break
+        out += d
+os.waitpid(pid, 0)
+print("GOT" + out.decode(errors="replace").split("GOT")[-1].strip())
+EOF
+    OUT="$(python3 -I "$T/pty_typeahead.py" "$SRC/setup/lib.sh" 1 "$BASH_BIN" 2>&1)"
+    has "GOT[alpine]"
+    OUT="$(python3 -I "$T/pty_typeahead.py" "$SRC/setup/lib.sh" 0 "$BASH_BIN" 2>&1)"
+    has "GOT[early-keysalpine]"   # without the flush: what the password used to become
+else
+    echo "  (python3 not installed: the pseudo-terminal case is skipped)"
+fi
+end
+
+begin "password: Return means alpine, a carriage return is not part of the password"
+TEST_GOOD_PASSWORD=alpine lib_tty normal-iPhone1,1-3.1.3 yes '\n' 'ssh_login 2222 "iPhone 2G"; echo "LOGIN rc=$? ok=$SETUP_SSH_OK"'
+has "LOGIN rc=0 ok=1"; hasnt "refused"
+TEST_GOOD_PASSWORD=alpine lib_tty normal-iPhone1,1-3.1.3 yes 'alpine\r\n' 'ssh_login 2222 "iPhone 2G"; echo "LOGIN rc=$? ok=$SETUP_SSH_OK"'
+has "LOGIN rc=0 ok=1"; hasnt "refused"
+end
+
+begin "password: without a keyboard a refused password is not asked again"
+TEST_GOOD_PASSWORD=zebra-secret-17 lib_run normal-iPhone1,1-3.1.3 yes 'ssh_login 2222 "iPhone 2G"; echo "LOGIN rc=$?"'
+has "LOGIN rc=5"; hasnt "Type the root password"; hasnt "type it again"
+end
+
+begin "password: an SSH failure that is not the password is passed on, without asking again"
+TEST_FB_RC=255 lib_tty normal-iPhone1,1-3.1.3 yes 'alpine\n' 'ssh_login 2222 "iPhone 2G"; echo "LOGIN rc=$?"'
+has "LOGIN rc=255"; hasnt "type it again"
+end
+
+# ---------------------------------------------------------------- two stages: after the restore
+begin "two stages: the device answers; the first-boot job, then the languages with the same password, asked once"
+TEST_GOOD_PASSWORD=zebra-secret-17 TEST_FB_JOB_RC=0 lib_tty normal-iPhone1,2-3.1.3 yes 'zebra-secret-17\n' \
+    "after_restore iPhone1,2 2222 3.1.3 '$LANGT' '$STUBWT/scripts/vot2g/live_install.sh' --triple-click; echo \"AFTER rc=\$?\""
+rc 0; has "AFTER rc=0"
+has "After the restore, setup waits up to five minutes for the iPhone 3G to start and answer over SSH, then makes sure of Triple-click Home set to VoiceOver with VOT2G's first-boot job, which changes only what is not set yet, and then adds the other languages over SSH."
+called "vot2g-firstboot --now --triple-click"; called "$LIVECALL"
+[[ $(grep -o "$PROMPT" <<< "$OUT" | wc -l | tr -d ' ') == 1 ]] || fail "the password was asked more than once"
+has "Adding the other languages to the iPhone 3G over SSH, on top of the restore."
+has "The other languages are on the iPhone 3G now, as a one-stage restore would have put them there."
+hasnt "works in English"; hasnt "zebra-secret-17"
+[[ "$(grep -n 'vot2g-firstboot --now' "$T/calls.log" | head -1 | cut -d: -f1)" -lt "$(grep -n '^LIVE ' "$T/calls.log" | head -1 | cut -d: -f1)" ]] \
+    || fail "the languages were installed before the first-boot job"
+end
+
+begin "two stages without first-boot options: only the languages"
+lib_run normal-iPhone1,2-3.1.3 yes "after_restore iPhone1,2 2222 3.1.3 '$LANGT' '$STUBWT/scripts/vot2g/live_install.sh'; echo \"AFTER rc=\$?\""
+rc 0; has "AFTER rc=0"; has "start and answer over SSH, then adds the other languages over SSH."
+hasnt "first-boot job"; called "$LIVECALL"; notcalled "vot2g-firstboot"
+end
+
+begin "two stages: the languages install fails; the device works in English, and the one command to add them later"
+TEST_LIVE_FAIL=1 lib_run normal-iPhone1,2-3.1.3 yes "after_restore iPhone1,2 2222 3.1.3 '$LANGT' '$STUBWT/scripts/vot2g/live_install.sh'; echo \"AFTER rc=\$?\""
+rc 0; has "AFTER rc=0"; called "$LIVECALL"
+has "The iPhone 3G works in English, but setup could not add the other languages, because adding them did not work (see above). To add them later, with the iPhone 3G started and connected, run: $LATER"
+end
+
+begin "two stages: the device never answers; it works in English, and the command to add them later"
+lib_run normal-iPhone1,2-3.1.3 no "after_restore iPhone1,2 2222 3.1.3 '$LANGT' '$STUBWT/scripts/vot2g/live_install.sh' --voiceover-on; echo \"AFTER rc=\$?\""
+rc 0; has "AFTER rc=0"; notcalled "LIVE"; notcalled "SSHPASS"
+has "could not check the first-boot settings"
+has "The iPhone 3G works in English, but setup could not add the other languages, because it did not answer over SSH within five minutes. To add them later, with the iPhone 3G started and connected, run: $LATER"
+end
+
+begin "two stages: the password refused (no keyboard); the languages are not tried, and the command to add them later"
+TEST_GOOD_PASSWORD=zebra-secret-17 lib_run normal-iPhone1,2-3.1.3 yes "after_restore iPhone1,2 2222 3.1.3 '$LANGT' '$STUBWT/scripts/vot2g/live_install.sh'"
+rc 0; notcalled "LIVE"; has "The iPhone 3G refused the root password, so setup could not log in to add the languages."
+has "To add them later, with the iPhone 3G started and connected, run: $LATER"
+end
+
+begin "two stages: the command to add the languages later quotes a path with a space"
+lib_run none no "SETUP_HOME='/a b/clone'; languages_command iPhone1,2 3.1.3 '/a b/clone/worktrees/313/build/ipsw/vot2g-languages-1234abcd.tar'"
+has '/a\ b/clone/setup.sh --device iPhone1,2 --os 3.1.3 --add-languages /a\ b/clone/worktrees/313/build/ipsw/vot2g-languages-1234abcd.tar'
+end
+
+# ---------------------------------------------------------------- two stages: setup.sh (dry runs, and the real parts a test can reach)
+# tsx_run <fixture> <ssh> <stdin> <setup args...>: with 313ts as the 3.1.3 branch
+tsx_run() {
+    local fx="$1" ssh="$2" input="$3"; shift 3
+    OUT="$(VOT2G_BRANCH_313=313ts VOT2G_BRANCH_BSI=nosuchbranch; export VOT2G_BRANCH_313 VOT2G_BRANCH_BSI
+           setup_run "$fx" "$ssh" "$input" "$@"; echo "$OUT"; echo "RC=$RC")"
+    RC="$(sed -n 's/^RC=//p' <<< "$OUT" | tail -1)"
+}
+TSW="$CLONE/worktrees/313ts"
+begin "two stages, dry run: a restore with every language puts the English payload in the IPSW and adds the languages afterwards"
+tsx_run recovery-s5l8900 no 'yes\n' --dry-run --yes --device iPhone1,2 --os 3.1.3 --install restore --triple-click yes
+rc 0; has "[dry-run] python3 -I -B $TSW/scripts/vot2g/payload.py split --tar $TSW/build/ipsw/vot2g.tar --english-out $TSW/build/ipsw/vot2g-english.tar --languages-out $TSW/build/ipsw/vot2g-languages.tar"
+has "In a real run, when the payload has languages besides English, the custom IPSW gets the English part, with every binary, launchd job and option, and setup adds the other languages after the restore. Below, XXXXXXXX stands for the first 8 hex digits of the English part's SHA-1."
+has "[dry-run] bash $TSW/scripts/vot2g/first_grow.sh --lik $T/lik --device iPhone1,2 --os 3.1.3 --tar $TSW/build/ipsw/vot2g-english.tar (stops setup here if it would not fit)"
+has "[dry-run] cp -f $TSW/build/ipsw/vot2g-english.tar $T/lik/build/ipsw/vot2g.tar"
+has "[dry-run] cp -f $TSW/build/ipsw/vot2g-languages-XXXXXXXX.tar $T/lik/build/ipsw/vot2g-languages.tar"
+has "then makes sure of Triple-click Home set to VoiceOver with VOT2G's first-boot job, which changes only what is not set yet, and then adds the other languages over SSH."
+has "--tar $TSW/build/ipsw/vot2g-languages-XXXXXXXX.tar --device iPhone1,2 --os 3.1.3 --port 2222 --respring"
+[[ "$(grep -n 'first_grow.sh' <<< "$OUT" | head -1 | cut -d: -f1)" -lt "$(grep -n 'erases everything' <<< "$OUT" | head -1 | cut -d: -f1)" ]] \
+    || fail "the first grow is not worked out before the erase question"
+end
+
+begin "two stages, dry run: -- --english-only is one stage, the whole payload in the IPSW"
+tsx_run recovery-s5l8900 no 'yes\n' --dry-run --yes --device iPhone1,2 --os 3.1.3 --install restore -- --english-only
+rc 0; has "In a real run the payload has English only (--english-only), so the custom IPSW gets all of it, in one stage."
+has "[dry-run] cp -f $TSW/build/ipsw/vot2g.tar $T/lik/build/ipsw/vot2g.tar"; has "[dry-run] rm -f $T/lik/build/ipsw/vot2g-languages.tar"
+hasnt "adds the other languages"
+end
+
+begin "two stages, dry run: --install ipsw prints the command that adds the languages after a restore from it"
+tsx_run none no '' --dry-run --yes --device iPhone1,2 --os 3.1.3 --install ipsw
+rc 0; has "[dry-run] cp -f $TSW/build/ipsw/vot2g-english.tar $T/lik/build/ipsw/vot2g.tar"
+has "Legacy iOS Kit says Found existing Custom IPSW, Skipping IPSW creation, and restores from this one, and setup adds the other languages afterwards."
+has "It has the English payload: a device restored from it some other way starts in English. To add the other languages then, with that iPhone 3G started, connected and answering over SSH, run: $CLONE/setup.sh --device iPhone1,2 --os 3.1.3 --add-languages"
+end
+
+begin "two stages, dry run: a 4.2.1 restore stays one stage, without a word about splitting"
+tsx_run dfu-iPod2,1 no '\nyes\n' --dry-run --device iPod2,1 --os 4.2.1 --install restore
+rc 0; hasnt "split"; hasnt "other languages"; has "[dry-run] rm -f $T/lik/build/ipsw/vot2g-languages.tar"
+end
+
+begin "two stages, real run: the build, then the split keeps the languages in the worktree before the erase question"
+tsx_run none no '' --yes --device iPhone1,2 --os 3.1.3
+rc 0; [[ -f $TSW/.git ]] || fail "no 313ts worktree"
+tsx_run recovery-s5l8900 no 'yes\n' --yes --device iPhone1,2 --os 3.1.3 --install restore
+rc 0; called "PAYLOAD split --tar $TSW/build/ipsw/vot2g.tar --english-out $TSW/build/ipsw/vot2g-english.tar --languages-out $TSW/build/ipsw/vot2g-languages.tar"
+S8="$(shasum -a 1 "$TSW/build/ipsw/vot2g-english.tar" 2>/dev/null | cut -c 1-8)"; [[ -n $S8 ]] || S8="$(sha1sum "$TSW/build/ipsw/vot2g-english.tar" | cut -c 1-8)"
+[[ -s $TSW/build/ipsw/vot2g-languages-$S8.tar && ! -e $TSW/build/ipsw/vot2g-languages.tar ]] || fail "the languages are not kept as vot2g-languages-$S8.tar"
+has "this has two stages: the custom IPSW gets the English payload, with every binary, launchd job and option you chose, and the other languages are added over SSH once the restored iPhone 3G has started. They are kept in $TSW/build/ipsw/vot2g-languages-$S8.tar."
+called "FIRSTGROW --lik $T/lik --device iPhone1,2 --os 3.1.3 --tar $TSW/build/ipsw/vot2g-english.tar"
+has "    First grow (test): 476 MiB. It fits the 512 MiB, with 36 MiB to spare."
+has "has to be answered at the keyboard"; has "Not restored."; notcalled "RESTORE"
+end
+
+begin "two stages, real run: even the English payload too big stops setup before the device is put into recovery or DFU mode"
+TEST_GROW_RC=3 tsx_run recovery-s5l8900 no 'yes\n' --yes --device iPhone1,2 --os 3.1.3 --install restore
+rc 1; has "STOPPED: even the English payload is too big for the custom IPSW: 6 MiB over the 512 MiB that the iPhone 3G's iOS 3.1.3 root filesystem can grow to in one step (the numbers are above). Nothing was changed, and the iPhone 3G was not put into recovery or DFU mode."
+hasnt "erases everything"; notcalled "RESTORE"; notcalled "LIK"
+end
+
+begin "two stages, real run: an English-only payload is one stage, and its size is checked as it is"
+TEST_SPLIT=english TEST_GROW_RC=3 tsx_run recovery-s5l8900 no 'yes\n' --yes --device iPhone1,2 --os 3.1.3 --install restore
+rc 1; has "The payload has English only, so the custom IPSW gets all of it, in one stage."
+called "FIRSTGROW --lik $T/lik --device iPhone1,2 --os 3.1.3 --tar $TSW/build/ipsw/vot2g.tar"
+has "STOPPED: the payload is too big for the custom IPSW: 6 MiB over"
+end
+
+begin "two stages, real run: first_grow.sh cannot tell; setup says so and goes on"
+TEST_GROW_RC=1 tsx_run recovery-s5l8900 no 'yes\n' --yes --device iPhone1,2 --os 3.1.3 --install restore
+rc 0; has "    CANNOT TELL: there is no resources/jailbreak folder (test)"
+has "Setup could not work out whether it fits (see above). Legacy iOS Kit's restore hook checks it again when it builds the IPSW"
+has "Not restored."
+end
+
+begin "two stages, real run: a failed split stops setup"
+TEST_SPLIT=fail tsx_run recovery-s5l8900 no 'yes\n' --yes --device iPhone1,2 --os 3.1.3 --install restore
+rc 1; has "STOPPED: splitting the payload failed (see above), so nothing was restored or built"; notcalled "FIRSTGROW"
+end
+
+begin "two stages, dry run with a built payload: the split is tried in a scratch folder and nothing is kept"
+before="$(ls "$TSW/build/ipsw" | LC_ALL=C sort)"
+tsx_run none no '' --dry-run --yes --device iPhone1,2 --os 3.1.3 --install ipsw
+rc 0; called "PAYLOAD split --tar $TSW/build/ipsw/vot2g.tar --english-out"; has "[dry-run] keep the other languages as $TSW/build/ipsw/vot2g-languages-"
+[[ "$(ls "$TSW/build/ipsw" | LC_ALL=C sort)" == "$before" ]] || fail "a dry run changed $TSW/build/ipsw"
+grep -o "english-out [^ ]*" "$T/calls.log" | grep -q "$TSW" && fail "the dry run split into the worktree"
+end
+
+# ---------------------------------------------------------------- --add-languages
+LKEPT="$(ls "$TSW"/build/ipsw/vot2g-languages-*.tar | head -1)"
+begin "--add-languages: the languages on top, on the device that answers over SSH"
+tsx_run normal-iPhone1,2-3.1.3 yes '' --device iPhone1,2 --os 3.1.3 --add-languages "$LKEPT"
+rc 0; has "Adding the other languages to the iPhone 3G on iOS 3.1.3, from $LKEPT."
+called "LIVE --tar $LKEPT --device iPhone1,2 --os 3.1.3 --port 2222 --respring WRAP=$LIKBIN/sshpass -e PASS=set"
+has "The other languages are on the iPhone 3G now. Choose one in Settings, General, International."
+hasnt "Which device?"; hasnt "Continue?"; notcalled "bootstrap"
+end
+
+begin "--add-languages: the wrong device, no SSH, a failed install"
+tsx_run normal-iPod2,1-3.1.3 yes '' --device iPhone1,2 --os 3.1.3 --add-languages "$LKEPT"
+rc 1; has "STOPPED: the connected device is the iPod touch 2nd generation on iOS 3.1.3, not the iPhone 3G on iOS 3.1.3 these languages are for, so nothing was changed"; notcalled "LIVE"
+tsx_run normal-iPhone1,2-3.1.3 no '' --device iPhone1,2 --os 3.1.3 --add-languages "$LKEPT"
+rc 1; has "STOPPED: the iPhone 3G does not answer over SSH on port 2222."; notcalled "LIVE"
+TEST_LIVE_FAIL=1 tsx_run normal-iPhone1,2-3.1.3 yes '' --device iPhone1,2 --os 3.1.3 --add-languages "$LKEPT"
+rc 1; has "STOPPED: the languages were not added (see above). The iPhone 3G still works in English; once the problem is solved, run the same command again."
+end
+
+begin "--add-languages: what it needs"
+tsx_run none no '' --device iPhone1,2 --add-languages "$LKEPT"
+rc 1; has "STOPPED: --add-languages needs --device and --os as well"
+tsx_run none no '' --device iPhone1,2 --os 3.1.3 --add-languages "$T/nothing.tar"
+rc 1; has "STOPPED: there is no languages file at $T/nothing.tar"
+tsx_run none no '' --device iPhone1,2 --os 3.1.3 --add-languages "$TSW/build/ipsw/vot2g.tar"
+rc 1; has "is not a languages file setup made"
+mkdir -p "$T/loose"; cp "$LKEPT" "$T/loose/"
+tsx_run none no '' --device iPhone1,2 --os 3.1.3 --add-languages "$T/loose/$(basename "$LKEPT")"
+rc 1; has "is not in a build branch's build/ipsw folder"
+tsx_run none no '' --dry-run --device iPhone1,2 --os 3.1.3 --add-languages "$LKEPT"
+rc 0; has "[dry-run] check that the iPhone 3G answers over SSH, then: $LIKBIN/sshpass -e bash $TSW/scripts/vot2g/live_install.sh --tar $LKEPT --device iPhone1,2 --os 3.1.3 --port 2222 --respring"
+end
+
+# ---------------------------------------------------------------- the install on top: a refused password
+begin "install on top: the password refused without a keyboard; nothing installed, the install on top not offered"
+VOT2G_SSH_PASSWORD=alpine TEST_GOOD_PASSWORD=zebra-secret-17 setup_run normal-iPhone1,1-3.1.3 yes 'yes\n\n\n\n\n\n'
+rc 0; has "Setup could not log in to the iPhone 2G over SSH, because it refused the root password, so setup does not offer the install on top now."
+notcalled "LIVECHECK"; notcalled "LIVE "; has "VOT2G was not installed."
+VOT2G_SSH_PASSWORD=alpine TEST_GOOD_PASSWORD=zebra-secret-17 setup_run normal-iPhone1,1-3.1.3 yes '' --yes --device iPhone1,1 --install on-top
+rc 1; has "--install on-top is not possible"; notcalled "LIVE "
 end
 
 echo "setup tests: $PASSED passed, $FAILED failed"
