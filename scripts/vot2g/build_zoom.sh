@@ -11,15 +11,19 @@
 #   2. AccessibilitySettings.bundle/AccessibilitySettings: scripts/build_accessibility_settings.sh with
 #      -DVO2G_HIDE_ZOOM=0, so Settings > General > Accessibility shows the Zoom row (hidden otherwise:
 #      without ZoomTouch the switch would do nothing).
-#   3. scripts/vot2g/zoom_verify.py: the static checks, the adr check and (when unicorn is installed) the
-#      differential emulation test; with the 2G dyld cache (tmp_rootfs/2g_dyld_shared_cache_armv6), also
-#      the link check against it and VOT2G's own libraries. Any failure stops here.
+#   3. scripts/vot2g/zoom_verify.py: the static checks, the adr check and the differential emulation
+#      test; with the 2G dyld cache (tmp_rootfs/2g_dyld_shared_cache_armv6), also the link check against
+#      it and VOT2G's own libraries. Any failure stops here. The adr check and the emulation test both
+#      run the code in Unicorn, so without unicorn in VOT2G_PYTHON (scripts/vot2g/deps.sh installs it by
+#      default; --no-emu leaves it out) both are skipped, with a warning, and the static and link checks
+#      still run. If the checker stops without its summary line (a Python error, say), the end of
+#      build/zoom/verify.log is shown. VOT2G_TESTING_OFF=1 (bootstrap.sh --testing-off) skips this step.
 #   4. when a build stamp exists (scripts/vot2g/build_all.sh), it is renewed so it lists these two too.
 #
 #   scripts/vot2g/build_zoom.sh [--dry-run]
 #
-# Needs: the firmware step (vot/3gs_3.1.3), VOT2G_PYTHON with capstone and lief (unicorn for the
-# emulation test), ldid (LDID), llvm-objdump, and the armv6 toolchain build_local.sh uses.
+# Needs: the firmware step (vot/3gs_3.1.3), VOT2G_PYTHON with capstone and lief (and unicorn for the
+# adr check and the emulation test), ldid (LDID), llvm-objdump, and the armv6 toolchain build_local.sh uses.
 # Log of the translation: build/zoom/translate.log.
 set -uo pipefail
 # shellcheck source=scripts/vot2g/lib.sh
@@ -70,17 +74,30 @@ else
 fi
 
 step "Zoom 3/3: checks (scripts/vot2g/zoom_verify.py)"
-vargs=()
-"$PY" -c 'import unicorn' 2>/dev/null || { vargs+=(--skip-difftest); [[ $VOT2G_DRY_RUN == 1 ]] || warn "no unicorn in $PY: the emulation test is skipped (scripts/vot2g/deps.sh --with-emu installs it)"; }
-CACHE_2G="$R/tmp_rootfs/2g_dyld_shared_cache_armv6"
-[[ -f $CACHE_2G ]] && vargs+=(--target "iPhone1,1 cache=-,$CACHE_2G")
-if [[ $VOT2G_DRY_RUN == 1 ]]; then
-    run "$PY" -B "$R/scripts/vot2g/zoom_verify.py" ${vargs[@]+"${vargs[@]}"}
+if [[ ${VOT2G_TESTING_OFF:-0} == 1 ]]; then
+    warn "the Zoom checks are skipped (--testing-off): nothing has checked this ZoomTouch translation"
 else
-    "$PY" -B "$R/scripts/vot2g/zoom_verify.py" ${vargs[@]+"${vargs[@]}"} > "$OUT/verify.log" 2>&1
-    rc=$?
-    grep -E '^(OK|FAIL|INFO|zoom_verify)' "$OUT/verify.log" | sed 's/^/    /'
-    [[ $rc == 0 ]] || die "the Zoom checks failed (build/zoom/verify.log)"
+    vargs=()
+    if ! "$PY" -c 'import unicorn' 2>/dev/null; then
+        # Both the adr check and the emulation test run the code in Unicorn.
+        vargs+=(--skip-adr --skip-difftest)
+        [[ $VOT2G_DRY_RUN == 1 ]] || warn "no unicorn in $PY, so the adr check and the emulation test are skipped; the static and link checks still run (scripts/vot2g/deps.sh installs unicorn)"
+    fi
+    CACHE_2G="$R/tmp_rootfs/2g_dyld_shared_cache_armv6"
+    [[ -f $CACHE_2G ]] && vargs+=(--target "iPhone1,1 cache=-,$CACHE_2G")
+    if [[ $VOT2G_DRY_RUN == 1 ]]; then
+        run "$PY" -B "$R/scripts/vot2g/zoom_verify.py" ${vargs[@]+"${vargs[@]}"}
+    else
+        "$PY" -B "$R/scripts/vot2g/zoom_verify.py" ${vargs[@]+"${vargs[@]}"} > "$OUT/verify.log" 2>&1
+        rc=$?
+        grep -E '^(OK|FAIL|INFO|zoom_verify)' "$OUT/verify.log" | sed 's/^/    /'
+        if [[ $rc != 0 ]] && ! grep -q '^zoom_verify: ' "$OUT/verify.log"; then
+            # It stopped before its summary (a Python error, say): show why.
+            echo "    ---- the checker stopped without its summary; the last lines of build/zoom/verify.log:"
+            tail -20 "$OUT/verify.log" | sed 's/^/    /'
+        fi
+        [[ $rc == 0 ]] || die "the Zoom checks failed (build/zoom/verify.log)"
+    fi
 fi
 
 STAMP="$R/build/vot2g-build-stamp.txt"; START_MARK="$R/build/bootstrap/.build-start"

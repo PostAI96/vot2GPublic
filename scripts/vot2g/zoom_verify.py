@@ -30,8 +30,12 @@ Checks (each prints OK or FAIL; exit status 1 on any FAIL):
             the translation (ARM1176) with the same random inputs, compared (calls, registers, memory).
 
 Usage: zoom_verify.py [--root DIR] [--zoom-dir DIR] [--target NAME=ROOTFS[,CACHE] ...]
-                      [--ref-cache FILE] [--ref-springboard FILE] [--trials N] [--skip-difftest]
+                      [--ref-cache FILE] [--ref-springboard FILE] [--trials N] [--skip-adr] [--skip-difftest]
                       [--only static,adr,target,difftest] [--out FILE]
+
+The adr check and the difftest run code in Unicorn (pip unicorn, which scripts/vot2g/deps.sh installs by
+default). Without it, --skip-adr --skip-difftest leave them out (scripts/vot2g/build_zoom.sh does so, with a
+warning); asked for anyway, each fails with a sentence saying so, and the summary line is still printed.
 """
 import argparse
 import hashlib
@@ -202,9 +206,16 @@ lief = None
 # ------------------------------------------------------------------ adr sites
 def check_adr(a, log):
     import capstone
-    import difftest as D
-    from unicorn import UC_ARCH_ARM, UC_MODE_ARM, Uc
-    from unicorn import arm_const as A
+    try:
+        import difftest as D
+        from unicorn import UC_ARCH_ARM, UC_MODE_ARM, Uc
+        from unicorn import arm_const as A
+    except ImportError as e:
+        # Unicorn runs every address computation; without it the check cannot run, which is a failure
+        # unless it was left out on purpose (--skip-adr, as build_zoom.sh does without unicorn).
+        log(False, "adr: cannot run without unicorn (%s); scripts/vot2g/deps.sh installs it, or leave the "
+                   "check out with --skip-adr" % e)
+        return
     rep = json.load(open(a.report))
     m = {int(k, 16): int(v, 16) for k, v in rep["map"].items()}
     ob = segments(a.orig)
@@ -493,7 +504,8 @@ def main():
     ap.add_argument("--trials", type=int, default=8)
     ap.add_argument("--seed", type=int, default=313)
     ap.add_argument("--only", default="static,adr,target,difftest")
-    ap.add_argument("--skip-difftest", action="store_true")
+    ap.add_argument("--skip-adr", action="store_true", help="leave out the adr check (it needs unicorn)")
+    ap.add_argument("--skip-difftest", action="store_true", help="leave out the difftest (it needs unicorn)")
     ap.add_argument("--out", help="also write the results here (default <zoom-dir>/verify.txt)")
     ap.add_argument("--test-drop", action="append", default=[], metavar="CLASS:SELECTOR",
                     help="testing only (scripts/vot2g/test_zoom.sh): treat this method as missing on every target")
@@ -512,12 +524,20 @@ def main():
     a.ref_cache = a.ref_cache or os.path.join(a.root, "tmp_rootfs", "3gs_dyld_shared_cache_armv7")
     a.drop = {tuple(x.split(":", 1)) for x in a.test_drop}
     only = set(a.only.split(","))
+    if a.skip_adr:
+        only.discard("adr")
+        log_skipped = ["adr"]
+    else:
+        log_skipped = []
     if a.skip_difftest:
         only.discard("difftest")
+        log_skipped.append("difftest")
     for p in (a.orig, a.zt, a.report):
         if not os.path.isfile(p):
             raise SystemExit("missing %s (scripts/vot2g/build_zoom.sh makes build/zoom)" % p)
     log = Log()
+    if log_skipped:
+        log(None, "left out on purpose: %s" % ", ".join(log_skipped))
     if "static" in only:
         check_static(a, log)
     if "adr" in only:

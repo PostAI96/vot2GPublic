@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Builds the VOT2G Milestone 5 vot for armv6:
 #   stage/rootfs/System/Library/CoreServices/VoiceOverTouch.app/vot (+ Info.plist) and build/m5/test_m4
-#   (the Milestone 4 regression test rebuilt with the M5 sources), then runs scripts/m5/check_vot.sh.
+#   (the Milestone 4 regression test rebuilt with the M5 sources), then runs scripts/m5/check_vot.sh
+#   unless VOT2G_NO_CHECK=1.
 # votctl is not rebuilt here (scripts/build_m4.sh owns it and it did not change).
 # Same environment overrides as build_local.sh (VO2G_ROOT, CLANG, LD_CLASSIC, LDID, VO2G_SKIP_SIGN).
 # Info.plist: Stephen's 3GS copy under vot/3gs_3.1.3 when present (Apple's file), else the
@@ -90,4 +91,6 @@ else
 fi
 chmod 644 "$STAGE/$APP_REL/Info.plist"
 
-"$ROOT/scripts/m5/check_vot.sh"
+if [[ "${VOT2G_NO_CHECK:-0}" != "1" ]]; then
+  "$ROOT/scripts/m5/check_vot.sh"
+fi

@@ -11,6 +11,10 @@
 #   * the translation is reproducible (a second run gives the same bytes), and scripts/vot2g/zoom_verify.py
 #     passes (static checks, every adr site, the emulation difftest, and with tmp_rootfs/2g_dyld_shared_cache_armv6
 #     the link and Objective-C checks against the 2G cache and VOT2G's own libraries);
+#   * without unicorn (a sitecustomize blocks the import): zoom_verify.py's adr check fails with a sentence and
+#     the summary line is still printed; --skip-adr --skip-difftest pass; build_zoom.sh passes with a warning
+#     and runs the static checks; a checker that dies before its summary stops build_zoom.sh, which shows the
+#     end of verify.log; VOT2G_TESTING_OFF=1 skips the checks and builds the same ZoomTouch;
 #   * the checks have teeth: a translation with three immediates changed fails the difftest, one with a
 #     broken trampoline fails the static check, and a method taken away from CAWindowServer, from VOT2G's
 #     SCRCGestureEvent or from SpringBoard fails the Objective-C checks;
@@ -58,6 +62,47 @@ check "the translation is reproducible (a second run, byte-identical)" cmp -s "$
 check "the translated ZoomTouch is a signed armv6 bundle (payload.py's own test)" \
     python3 -I -B -c "import sys; sys.path.insert(0, '$HERE'); import payload; sys.exit(0 if payload.is_armv6_macho('$ZT')[0] else 1)"
 check "zoom_verify.py: static, adr and difftest pass" "$PY" -B "$HERE/zoom_verify.py" --only static,adr,difftest --out "$T/v1.txt"
+
+# ------------------------------------------------------------------ without unicorn
+# A sitecustomize on PYTHONPATH makes "import unicorn" fail, as in a .venv-vot2g made without it; another one
+# makes importing difftest raise a RuntimeError, so the checker dies before its summary line.
+mkdir -p "$T/nounicorn" "$T/crash"
+cat > "$T/nounicorn/sitecustomize.py" <<'PYEOF'
+import sys
+class _NoUnicorn:
+    def find_spec(self, name, path=None, target=None):
+        if name == "unicorn" or name.startswith("unicorn."):
+            raise ImportError("No module named 'unicorn' (blocked by test_zoom.sh)")
+        return None
+sys.meta_path.insert(0, _NoUnicorn())
+PYEOF
+cat > "$T/crash/sitecustomize.py" <<'PYEOF'
+import sys
+class _Crash:
+    def find_spec(self, name, path=None, target=None):
+        if name == "difftest":
+            raise RuntimeError("test_zoom.sh: a checker crash")
+        return None
+sys.meta_path.insert(0, _Crash())
+PYEOF
+PYTHONPATH="$T/nounicorn" "$PY" -c 'import unicorn' > /dev/null 2>&1 && fail "the sitecustomize does not block unicorn" || pass "the sitecustomize blocks unicorn"
+PYTHONPATH="$T/nounicorn" "$PY" -B "$HERE/zoom_verify.py" --only static,adr --out "$T/nu1.txt" > "$T/nu1.out" 2>&1; rc=$?
+check "without unicorn, the adr check fails with a sentence, not a traceback, and the summary line is printed" \
+    bash -c "[[ $rc == 1 ]] && grep -q 'FAIL adr: cannot run without unicorn' '$T/nu1.out' && grep -q '^zoom_verify: 1 checks failed' '$T/nu1.out' && ! grep -q Traceback '$T/nu1.out'"
+PYTHONPATH="$T/nounicorn" "$PY" -B "$HERE/zoom_verify.py" --skip-adr --skip-difftest --out "$T/nu2.txt" > "$T/nu2.out" 2>&1; rc=$?
+check "without unicorn, --skip-adr --skip-difftest pass and say what was left out" \
+    bash -c "[[ $rc == 0 ]] && grep -q 'INFO left out on purpose: adr, difftest' '$T/nu2.out' && grep -q '^OK   input ' '$T/nu2.out' && ! grep -q -E 'PC-relative address computations|difftest \\(seed' '$T/nu2.out'"
+PYTHONPATH="$T/nounicorn" bash "$HERE/build_zoom.sh" > "$T/nu3.out" 2>&1; rc=$?
+check "build_zoom.sh without unicorn: passes, warns that the adr check and the emulation test are skipped, runs the static checks" \
+    bash -c "[[ $rc == 0 ]] && grep -q 'no unicorn in .*adr check and the emulation test are skipped' '$T/nu3.out' && grep -q 'OK   input ' '$T/nu3.out' && grep -q 'zoom_verify: all checks passed' '$T/nu3.out'"
+PYTHONPATH="$T/crash" bash "$HERE/build_zoom.sh" > "$T/cr.out" 2>&1; rc=$?
+check "build_zoom.sh: a checker that dies without its summary stops the build and shows the end of verify.log" \
+    bash -c "[[ $rc != 0 ]] && grep -q 'the checker stopped without its summary' '$T/cr.out' && grep -q 'RuntimeError: test_zoom.sh: a checker crash' '$T/cr.out' && grep -q 'the Zoom checks failed' '$T/cr.out'"
+VOT2G_TESTING_OFF=1 PYTHONPATH="$T/crash" bash "$HERE/build_zoom.sh" > "$T/to.out" 2>&1; rc=$?
+check "build_zoom.sh with VOT2G_TESTING_OFF=1: builds, skips the checks (even a crashing checker) and says so" \
+    bash -c "[[ $rc == 0 ]] && grep -q 'the Zoom checks are skipped (--testing-off)' '$T/to.out' && ! grep -q -E '^zoom_verify: |^(OK|FAIL) |the checker stopped' '$T/to.out'"
+check "after the --testing-off build, the binaries are the same as the checked build's" cmp -s "$ZT" "$T/again/ZoomTouch"
+bash "$HERE/build_zoom.sh" > /dev/null 2>&1 || fail "build_zoom.sh did not pass again after the no-unicorn cases"
 if [[ -f $CACHE_2G ]]; then
     TG=(--target "iPhone1,1 cache=-,$CACHE_2G")
     check "zoom_verify.py: link and Objective-C checks pass against the 2G cache and VOT2G's own libraries" \
