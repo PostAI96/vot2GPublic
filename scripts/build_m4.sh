@@ -6,6 +6,7 @@
 # Info.plist: Stephen's 3GS copy under vot/3gs_3.1.3 when present (Apple's file), else the
 # VOT2G-authored src/VoiceOverTouch/Info.plist (same keys, CFBundleExecutable spelled out).
 # The rest of VoiceOverTouch.app (sounds, plists, .lproj) is Apple's: scripts/stage_m4_resources.sh.
+# VOT2G_TESTING_OFF=1 (bootstrap.sh --testing-off) builds the same and skips the static checks.
 set -euo pipefail
 
 ROOT="${VO2G_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
@@ -55,4 +56,8 @@ else
 fi
 chmod 644 "$STAGE/$APP_REL/Info.plist"
 
-"$ROOT/scripts/m4_static_checks.sh"
+if [[ ${VOT2G_TESTING_OFF:-0} == 1 ]]; then
+  echo "== m4 static checks: skipped (VOT2G_TESTING_OFF=1, bootstrap.sh --testing-off)"
+else
+  "$ROOT/scripts/m4_static_checks.sh"
+fi

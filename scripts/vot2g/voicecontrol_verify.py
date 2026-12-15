@@ -207,9 +207,15 @@ def check_static(a, log, im):
 # ------------------------------------------------------------------ adr
 def check_adr(a, log, im):
     import capstone
-    import difftest as D
-    from unicorn import UC_ARCH_ARM, UC_MODE_ARM, Uc
-    from unicorn import arm_const as A
+    try:
+        import difftest as D
+        from unicorn import UC_ARCH_ARM, UC_MODE_ARM, Uc
+        from unicorn import arm_const as A
+    except ImportError as e:
+        # Without unicorn this check cannot run: a failure, unless left out with --skip-emulation.
+        log(False, "%s: adr: cannot run without unicorn (%s); scripts/vot2g/deps.sh installs it, or leave the "
+                   "emulation checks out with --skip-emulation" % (im["name"], e))
+        return
     rep = json.load(open(im["report"]))
     m = {int(k, 16): int(v, 16) for k, v in rep["map"].items()}
     ob = Z.segments(im["orig"])
