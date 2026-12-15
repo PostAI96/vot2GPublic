@@ -85,7 +85,9 @@ class Runner:
         if self.changed:
             lo = min(self.changed)
             hi = max(self.changed) + 1
-            self.uc.hook_add(UC_HOOK_MEM_READ, self._on_read, begin=lo, end=hi)
+            # (from lo - 3: an unaligned read that starts just before the first changed byte overlaps it too,
+            # e.g. a word read at the Mach-O header's offset 6, which takes in the CPU subtype at 8)
+            self.uc.hook_add(UC_HOOK_MEM_READ, self._on_read, begin=max(0, lo - 3), end=hi)
         self.data = [(a, sz) for n, a, sz in self.regions if n == "__DATA"]
         # Restore every image page before each run: random pointers can write anywhere, and Unicorn
         # maps the image writable, so state must not leak from one run into the next.
