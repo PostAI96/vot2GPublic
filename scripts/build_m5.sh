@@ -7,6 +7,7 @@
 #   build/m5/test_m5 (the phone test) and build/m5/votctl,
 # and stages the bundles' 3GS resources (scripts/stage_m5_resources.sh; Apple's files, gitignored).
 # Same environment overrides as build_local.sh (VO2G_ROOT, CLANG, LD_CLASSIC, LDID, VO2G_SKIP_SIGN).
+# VOT2G_TESTING_OFF=1 (bootstrap.sh --testing-off) builds the same and skips the static checks.
 set -euo pipefail
 
 ROOT="${VO2G_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
@@ -33,4 +34,8 @@ echo "== votctl"
 echo "== 3GS resources of the two bundles"
 "$ROOT/scripts/stage_m5_resources.sh"
 
-"$ROOT/scripts/m5_static_checks.sh"
+if [[ ${VOT2G_TESTING_OFF:-0} == 1 ]]; then
+  echo "== m5 static checks: skipped (VOT2G_TESTING_OFF=1, bootstrap.sh --testing-off)"
+else
+  "$ROOT/scripts/m5_static_checks.sh"
+fi

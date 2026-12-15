@@ -40,6 +40,12 @@
 #   --ipsw-dir DIR         where downloaded IPSWs go (default: vot/ipsw)
 #   --force-firmware       decrypt and extract again
 #   --skip-decompile       skip step 5 (it needs Ghidra and takes a while)
+#   --testing-off          build without any of the checks, for a faster build: no decompilation of the 49 3GS
+#                          binaries (step 5, and the build's own copy for its checks), no 3GS headers, no parity
+#                          or static checks after each build script. What the build itself needs still runs (the
+#                          voiced decompilation that seeds its translation, every compile, link and translation),
+#                          so the payload is the same as a full build's. The checks are what stop a broken build from going onto a
+#                          device; setup.sh never records such a build as verified
 #   --decompile-jobs N     parallel Ghidra workers (default 4)
 #   --english-only         payload with English only (about 9 MiB instead of 48 MiB)
 #   --lproj LIST / --tts LIST   choose languages: .lproj names (English,French,...) and voices (en-US,fr-FR,...)
@@ -69,7 +75,7 @@ source "$HERE/scripts/vot2g/lib.sh"
 
 DEVICE=iPhone1,1; IPSW_TARGET=""; LIK_DIR="$HERE/Legacy-iOS-Kit"; UPDATE_LIK=1; IPSW_3GS=""; IPSW_2G=""; IPSW_IPAD=""; IPSW_DIR="$HERE/vot/ipsw"; FORCE_FW=0
 DECOMPILE=1; JOBS=4; PAYLOAD_ARGS=(); TOUCH_TYPING=""; DIRECT_TOUCH_TYPING=""; MEASURE=0; SKIP_DEPS=0
-TRIPLE_CLICK=no; VOICEOVER_ON=no
+TRIPLE_CLICK=no; VOICEOVER_ON=no; TESTING_OFF=0
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --device) DEVICE="$2"; shift 2 ;;
@@ -81,6 +87,7 @@ while [[ $# -gt 0 ]]; do
         --ipsw-dir) IPSW_DIR="$2"; shift 2 ;;
         --force-firmware) FORCE_FW=1; shift ;;
         --skip-decompile) DECOMPILE=0; shift ;;
+        --testing-off) TESTING_OFF=1; DECOMPILE=0; shift ;;
         --decompile-jobs) JOBS="$2"; shift 2 ;;
         --english-only) PAYLOAD_ARGS+=(--english-only); shift ;;
         --lproj) PAYLOAD_ARGS+=(--lproj "$2"); shift 2 ;;
@@ -120,6 +127,7 @@ echo "VOT2G bootstrap on $VOT2G_OS $VOT2G_ARCH$([[ $VOT2G_WSL == 1 ]] && echo ' 
 echo "  VOT2G repo:     $HERE ($(git -C "$HERE" log --oneline -1 2>/dev/null || echo 'not a git checkout'))"
 echo "  Legacy iOS Kit: $LIK_DIR"
 echo "  Device:         $DEVICE$([[ $BUILD_DEVICE != "$DEVICE" ]] && echo " (takes the $BUILD_DEVICE build)")"
+(( TESTING_OFF )) && warn "--testing-off: the build runs without any of its checks, and the checks are what stop a broken build from going onto a device"
 
 # A step's log goes to build/bootstrap/<name>.log; on failure the end of it is shown.
 logged() { # <name> <cmd...>
@@ -233,6 +241,8 @@ step "4/8 VOT2G's armv6 binaries"
 export LDID VOT2G_PYTHON="${VOT2G_PYTHON:-$HERE/.venv-vot2g/bin/python}" VOT2G_DECOMPILE_JOBS="$JOBS"
 if [[ $TOUCH_TYPING == yes ]]; then export VOT2G_TOUCH_TYPING=1; else unset VOT2G_TOUCH_TYPING; fi
 if [[ $DIRECT_TOUCH_TYPING == yes ]]; then export VOT2G_DIRECT_TOUCH_TYPING=1; else unset VOT2G_DIRECT_TOUCH_TYPING; fi
+# --testing-off: build_all.sh and the build scripts skip their checks.
+if (( TESTING_OFF )); then export VOT2G_TESTING_OFF=1; else unset VOT2G_TESTING_OFF; fi
 MODE=source
 if [[ $MODE == source ]]; then
     if [[ $VOT2G_DRY_RUN == 1 ]]; then
@@ -244,7 +254,9 @@ fi
 
 # ---------------------------------------------------------------- 5. decompilation
 step "5/8 Decompilation (Ghidra headless)"
-if (( ! DECOMPILE )); then
+if (( TESTING_OFF )); then
+    info "skipped (--testing-off: only the checks read it)"
+elif (( ! DECOMPILE )); then
     info "skipped (--skip-decompile)"
 elif [[ $VOT2G_DRY_RUN != 1 && -s $HERE/build/ghidra/INDEX.txt && $FORCE_FW == 0 ]]; then
     ok "already done: build/ghidra/INDEX.txt ($(sed -n 's/^Targets succeeded: *//p' "$HERE/build/ghidra/INDEX.txt") targets)"
@@ -312,6 +324,7 @@ if (( MEASURE )); then
 fi
 echo
 echo "BOOTSTRAP DONE in $(( $(date +%s) - START )) s. Next, with the $DEVICE connected (setup.sh offers both):"
+(( TESTING_OFF )) && echo "  Built with --testing-off: none of the checks ran, so nothing has checked this payload before it goes onto a device."
 echo "  IPSW route (restores the phone, erasing it):"
 echo "      scripts/vot2g/run_restore.sh"
 echo "    then in Legacy iOS Kit: Restore/Downgrade, iOS 3.1.3, and answer Y to the jailbreak option."

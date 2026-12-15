@@ -6,7 +6,8 @@
 #
 #   scripts/armv6_421/bootstrap_421.sh --device iPhone1,2|iPod2,1 [options]
 #
-#   1. dependencies    scripts/vot2g/deps.sh (git, Python, LLVM, JDK 21, Ghidra), then .venv-armv6 with
+#   1. dependencies    scripts/vot2g/deps.sh (git, Python, LLVM, JDK 21, Ghidra; what it installs is
+#                      recorded for the main branch's cleanup.sh), then .venv-armv6 with
 #                      the translator's pinned Python packages (capstone 5.0.7, lief, unicorn 2.1.4,
 #                      cryptography)
 #   2. Legacy iOS Kit  clone it if needed and add the VOT2G restore hooks (as bootstrap.sh does)
@@ -32,6 +33,11 @@
 #   --no-update-lik    do not git pull an existing Legacy iOS Kit checkout
 #   --decompile-jobs N parallel Ghidra workers (default 2)
 #   --quick            skip the differential emulation test in step 6 (the static checks still run)
+#   --testing-off      skip step 6 entirely: none of verify_421.py's checks run (static, link, Voice Control and
+#                      the differential emulation test). Every step that makes the payload still runs, the
+#                      decompilation in step 4 included (the translator needs its function starts), so the
+#                      payload is the same as a full build's. The checks are what stop a broken build from going
+#                      onto a device; setup.sh never records such a build as verified
 #   --reuse-build      step 5 keeps every binary an earlier run already translated (build_421.py
 #                      --skip-existing) and only translates what is missing; the install tree is still
 #                      staged again (with the device plist that shows Settings > General >
@@ -65,7 +71,7 @@ source "$HERE/scripts/vot2g/lib.sh"
 # shellcheck source=scripts/vot2g/firmware.conf
 source "$HERE/scripts/vot2g/firmware.conf"
 
-DEVICE=""; FW_ARGS=(); IPSW_DIR="$HERE/vot/ipsw"; LIK_DIR="$HERE/Legacy-iOS-Kit"; UPDATE_LIK=1; JOBS=2; QUICK=0; REUSE=0
+DEVICE=""; FW_ARGS=(); IPSW_DIR="$HERE/vot/ipsw"; LIK_DIR="$HERE/Legacy-iOS-Kit"; UPDATE_LIK=1; JOBS=2; QUICK=0; REUSE=0; TESTING_OFF=0
 FORCE_FW=0; SKIP_DEPS=0; USER_IPSWS=(); TRIPLE_CLICK=no; VOICEOVER_ON=no; VOICE_CONTROL=no
 while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -76,6 +82,7 @@ while [[ $# -gt 0 ]]; do
         --no-update-lik) UPDATE_LIK=0; shift ;;
         --decompile-jobs) JOBS="$2"; shift 2 ;;
         --quick) QUICK=1; shift ;;
+        --testing-off) TESTING_OFF=1; shift ;;
         --reuse-build) REUSE=1; shift ;;
         --force-firmware) FORCE_FW=1; shift ;;
         --triple-click) TRIPLE_CLICK="$2"; shift 2 ;;
@@ -109,6 +116,7 @@ START=$(date +%s)
 echo "VOT2G 4.2.1 bootstrap for $DEVICE on $VOT2G_OS $VOT2G_ARCH, $(date)$([[ $VOT2G_DRY_RUN == 1 ]] && echo ', DRY RUN: nothing will change')"
 echo "  VOT2G repo:     $HERE ($(git -C "$HERE" log --oneline -1 2>/dev/null || echo 'not a git checkout'))"
 echo "  Legacy iOS Kit: $LIK_DIR"
+(( TESTING_OFF )) && warn "--testing-off: the build runs without any of its checks, and the checks are what stop a broken build from going onto a device"
 
 logged() { # <name> <cmd...>: output to build/bootstrap/<name>.log; on failure its end is shown
     local name="$1"; shift
@@ -190,11 +198,18 @@ step "5/8 Translating 4.2.1 VoiceOver to ARMv6 for $DEVICE (build_421.py$( (( RE
 b=(); (( REUSE )) && b+=(--skip-existing)
 [[ $VOICE_CONTROL == yes ]] && b+=(--voice-control yes)
 logged build_421 "$VENV/bin/python" -B "$HERE/scripts/armv6_421/build_421.py" ${b[@]+"${b[@]}"} || die "the 4.2.1 build failed"
-step "6/8 Checking the build (verify_421.py$( (( QUICK )) && echo ', static checks only'))"
-v=(); (( QUICK )) && v+=(--skip-difftest)
-logged verify_421 "$VENV/bin/python" -B "$HERE/scripts/armv6_421/verify_421.py" ${v[@]+"${v[@]}"} \
-    || die "the checks failed; nothing is packed. See build/bootstrap/verify_421.log and build/armv6_421/verify_$DEVICE.txt"
-[[ $VOT2G_DRY_RUN == 1 ]] || grep -h '^RESULT' "$LOGS/verify_421.log" | sed 's/^/    /'
+if (( TESTING_OFF )); then
+    step "6/8 Checking the build: skipped (--testing-off)"
+    warn "none of verify_421.py's checks ran, so nothing has checked these translated binaries"
+    # A verify_421.log from an earlier run would describe other binaries.
+    run rm -f "$LOGS/verify_421.log"
+else
+    step "6/8 Checking the build (verify_421.py$( (( QUICK )) && echo ', static checks only'))"
+    v=(); (( QUICK )) && v+=(--skip-difftest)
+    logged verify_421 "$VENV/bin/python" -B "$HERE/scripts/armv6_421/verify_421.py" ${v[@]+"${v[@]}"} \
+        || die "the checks failed; nothing is packed. See build/bootstrap/verify_421.log and build/armv6_421/verify_$DEVICE.txt"
+    [[ $VOT2G_DRY_RUN == 1 ]] || grep -h '^RESULT' "$LOGS/verify_421.log" | sed 's/^/    /'
+fi
 
 # ---------------------------------------------------------------- 7. payload
 step "7/8 Payload tar"
@@ -283,5 +298,6 @@ fi
 ok "payload at $LIK_DIR/build/ipsw/vot2g.tar, for $DEVICE on 4.2.1"
 echo
 echo "4.2.1 BOOTSTRAP DONE in $(( $(date +%s) - START )) s. Install with setup.sh, or by hand:"
+(( TESTING_OFF )) && echo "  Built with --testing-off: none of the checks ran, so nothing has checked this payload before it goes onto a device."
 echo "  restore (erases the device): scripts/vot2g/run_restore.sh, then Restore/Downgrade, the latest iOS (4.2.1), jailbreak on"
 echo "  on top (jailbroken, OpenSSH): iproxy 2222 22 &   then   scripts/vot2g/live_install.sh --device $DEVICE --os 4.2.1 --respring"

@@ -25,6 +25,13 @@
 #    which payload.py tar requires.
 # Logs: build/bootstrap/build_*.log. Needs the firmware step first (vot/3gs_3.1.3) and a Python
 # with capstone and lief (VOT2G_PYTHON, default .venv-vot2g/bin/python).
+#
+# VOT2G_TESTING_OFF=1 (bootstrap.sh --testing-off) builds exactly the same binaries without any check:
+# no 3GS headers and no decompilation of the 49 3GS binaries (only the checks read them), no static or
+# parity checks after scripts/build_*.sh (VOT2G_TESTING_OFF and VOT2G_NO_CHECK are passed on).
+# Everything the build itself needs still runs: the 2G link stubs, the
+# voiced decompilation that seeds its translation, every compile, link and translation, and the build
+# stamp. The checks are what stop a broken build from going onto a device.
 set -uo pipefail
 # shellcheck source=scripts/vot2g/lib.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
@@ -108,6 +115,11 @@ if [[ $VOT2G_DRY_RUN != 1 ]]; then
         || die "the 3GS firmware is not extracted (run scripts/vot2g/firmware.sh first)"
 fi
 unset VOT2G_SKIP_VOICED
+TESTING_OFF=0; [[ ${VOT2G_TESTING_OFF:-0} == 1 ]] && TESTING_OFF=1
+if (( TESTING_OFF )); then
+    warn "VOT2G_TESTING_OFF=1 (--testing-off): the binaries are built without any of their checks"
+    export VOT2G_TESTING_OFF=1 VOT2G_NO_CHECK=1
+fi
 
 if [[ ! -f "$VOT2G_REPO/sdk/tbd/usr/lib/libSystem.B.tbd" ]]; then
     step "Generating the 2G link stubs (sdk/tbd) from the 2G dyld cache"
@@ -116,11 +128,13 @@ if [[ ! -f "$VOT2G_REPO/sdk/tbd/usr/lib/libSystem.B.tbd" ]]; then
     run py "$VOT2G_REPO/scripts/gen_2g_tbds.py" > /dev/null || die "scripts/gen_2g_tbds.py failed"
     ok "sdk/tbd generated"
 fi
-if [[ ! -f "$VOT2G_REPO/analysis/headers_3gs/vot.h" ]]; then
+if (( TESTING_OFF )); then
+    info "3GS headers and the decompilation of the 49 3GS binaries: skipped (--testing-off; only the checks read them)"
+elif [[ ! -f "$VOT2G_REPO/analysis/headers_3gs/vot.h" ]]; then
     step "Generating the 3GS class-dump headers for the parity checks (analysis/headers_3gs)"
     run bash "$VOT2G_REPO/scripts/vot2g/gen_headers_3gs.sh" || die "generating the headers failed"
 fi
-if [[ ! -d "$VOT2G_REPO/analysis/ghidra/axbundles_tierA" && ! -s "$VOT2G_REPO/build/ghidra/INDEX.txt" ]]; then
+if (( ! TESTING_OFF )) && [[ ! -d "$VOT2G_REPO/analysis/ghidra/axbundles_tierA" && ! -s "$VOT2G_REPO/build/ghidra/INDEX.txt" ]]; then
     step "Decompiling the 49 3GS binaries with Ghidra into build/ghidra (the checks need it; this takes a while)"
     if [[ $VOT2G_DRY_RUN == 1 ]]; then
         run py "$VOT2G_REPO/scripts/decompile_all.py" "${VOT2G_DECOMPILE_JOBS:-4}"

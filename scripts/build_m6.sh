@@ -5,6 +5,7 @@
 #   (the Tier A app and framework bundles and the Tier B app bundles), build/m6/test_m6 and
 #   build/m6/m6_profile, and the 3GS resources of every staged bundle (scripts/stage_m6_resources.sh).
 # Same environment overrides as build_local.sh (VO2G_ROOT, CLANG, LD_CLASSIC, LDID, VO2G_SKIP_SIGN).
+# VOT2G_TESTING_OFF=1 (bootstrap.sh --testing-off) builds the same and skips the static checks.
 set -euo pipefail
 ROOT="${VO2G_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 export VO2G_ROOT="$ROOT"
@@ -30,4 +31,8 @@ source "$(dirname "${BASH_SOURCE[0]}")/tool_paths.sh"   # LDID and the other too
 [[ -x "$LDID" ]] && "$LDID" "-S$ROOT/src/tests/m6_profile.entitlements" "$OUT/m6_profile"
 echo "== 3GS resources of every staged bundle"
 "$ROOT/scripts/stage_m6_resources.sh"
-"$ROOT/scripts/m6_static_checks.sh"
+if [[ ${VOT2G_TESTING_OFF:-0} == 1 ]]; then
+  echo "== m6 static checks: skipped (VOT2G_TESTING_OFF=1, bootstrap.sh --testing-off)"
+else
+  "$ROOT/scripts/m6_static_checks.sh"
+fi

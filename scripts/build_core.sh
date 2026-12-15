@@ -18,6 +18,7 @@
 # analysis/emu/voiced.c), LLVM_OBJDUMP and VOT2G_PYTHON (a Python with capstone and lief, for translate_voiced.py;
 # the bootstrap makes one in .venv-vot2g). VOT2G_SKIP_VOICED=1 leaves the current voiced alone (a
 # developer shortcut; scripts/vot2g/build_all.sh never sets it, so the payload is always rebuilt).
+# VOT2G_TESTING_OFF=1 (bootstrap.sh --testing-off) builds the same and skips the checks.
 set -euo pipefail
 ROOT="${VO2G_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 export VO2G_ROOT="$ROOT"
@@ -81,6 +82,10 @@ else
   exit 1
 fi
 
+if [[ ${VOT2G_TESTING_OFF:-0} == 1 ]]; then
+  echo "== checks: skipped (VOT2G_TESTING_OFF=1, bootstrap.sh --testing-off)"
+  exit 0
+fi
 echo "== checks"
 fails=0
 DEC="$ROOT/vot/3gs_3.1.3_decached"
