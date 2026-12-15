@@ -106,6 +106,7 @@ run_case() { # <name> <env assignments...>; prints the transcript
     # shellcheck disable=SC1090
     source "$W/functions.sh"
     declare -F vot2g_hook_preferences >/dev/null && vot2g_hook_preferences
+    declare -F vot2g_hook_stash_note >/dev/null && vot2g_hook_stash_note
     ipsw_custom_set; echo "NAME: $ipsw_custom"
     ipsw_prepare_jailbreak; echo "RC: $?"
   ) < /dev/null 2>&1 | sed "s|^|  [$name] |"
@@ -138,6 +139,45 @@ out="$(run_case firstgrow VOTARG=--vot2g)"; echo "$out"
 grep -q 'ERROR: VOT2G: the ipsw tool would have to grow the stock root filesystem to [0-9]* MiB in one step' <<< "$out" \
   && pass "a first grow above 512 MiB (the stock image's bitmap) is refused" || fail "first-grow limit not enforced"
 grep -q 'FAKE-IPSW' <<< "$out" && fail "ipsw ran despite the size error" || pass "ipsw not run after the size error"
+
+# The iPhone 3G's 3.1.3 image has the same measured limit (Legacy iOS Kit v26.12.27, 2026-12-14: 420 + 98 = 518
+# MiB stopped with "rawfile.c: allocate"). Sized from the stock run, so it holds for any Legacy iOS Kit's tars.
+echo "iPhone1,2 3.1.3" > "$W/lik/build/ipsw/vot2g.target"
+mk "$W/lik/build/ipsw/vot2g.tar" $(( (518 - smin) * 1048576 ))
+out="$(run_case iphone3g-518 VOTARG=--vot2g DT=iPhone1,2)"; echo "$out"
+grep -q 'ERROR: VOT2G: the ipsw tool would have to grow the stock root filesystem to 518 MiB in one step, 6 MiB over the 512 MiB that the iPhone1,2 3.1.3 image allows' <<< "$out" \
+  && pass "iPhone1,2 3.1.3: a 518 MiB first grow (the restore of 2026-12-14) is refused, 6 MiB over" || fail "iPhone1,2 3.1.3: 518 MiB not refused"
+grep -q 'setup.sh restores with the English payload and adds the other languages afterwards' <<< "$out" \
+  && pass "the refusal names setup.sh's two-stage restore" || fail "the refusal does not name the two-stage restore"
+grep -q 'FAKE-IPSW' <<< "$out" && fail "iPhone1,2 3.1.3: ipsw ran despite the size error" || pass "iPhone1,2 3.1.3: ipsw not run after the size error"
+mk "$W/lik/build/ipsw/vot2g.tar" $(( (512 - smin) * 1048576 ))
+out="$(run_case iphone3g-512 VOTARG=--vot2g DT=iPhone1,2)"; echo "$out"
+grep -q '= 512 MiB first grow (limit 512)' <<< "$out" && grep -q 'tar vot2g.tar' <<< "$out" && ! grep -q 'ERROR' <<< "$out" \
+  && pass "iPhone1,2 3.1.3: exactly 512 MiB fits" || fail "iPhone1,2 3.1.3: 512 MiB refused"
+
+# A two-stage restore (setup.sh): the English payload goes in, and -S grows by the languages' MiB, which
+# are added after the restore, so the partition is what the whole payload would make; the first grow is not.
+mk "$W/lik/build/ipsw/vot2g.tar" 13631488; mk "$W/lik/build/ipsw/vot2g-languages.tar" 41943040   # 13 and 40 MiB
+out="$(run_case twostage VOTARG=--vot2g DT=iPhone1,2)"; echo "$out"
+read -r tmin tpart <<< "$(sizes "$out")"
+grep -q 'temp.ipsw  -S 540 ' <<< "$out" && [[ ${tmin:-} == $(( smin + 13 )) && ${tpart:-} == $(( smin + 13 + 540 )) ]] \
+  && pass "two-stage: -S 540 (500 + the 40 MiB of languages); first grow $tmin MiB without them, partition $tpart MiB" || fail "two-stage sizing (got ${tmin:-?} / ${tpart:-?})"
+grep -q 'two-stage restore: the payload is the English one' <<< "$out" && grep -q 'and by the 40 MiB of the other languages' <<< "$out" \
+  && pass "two-stage: says so, and the stash note counts the languages" || fail "two-stage: not said"
+grep -q 'FAKE-IPSW: tar .*vot2g-languages' <<< "$out" && fail "two-stage: the languages went into the IPSW" || pass "two-stage: the languages are not merged into the IPSW"
+mk "$W/lik/build/ipsw/vot2g.tar" $(( (512 - smin) * 1048576 ))
+out="$(run_case twostage-512 VOTARG=--vot2g DT=iPhone1,2)"; echo "$out"
+! grep -q 'ERROR' <<< "$out" && grep -q 'temp.ipsw  -S 540 ' <<< "$out" \
+  && pass "two-stage: the languages' MiB do not count against the 512 MiB first grow" || fail "two-stage: the languages counted against the first grow"
+out="$(run_case twostage-notjb VOTARG=--vot2g DT=iPhone1,2 JB=0)"; echo "$out"
+grep -q 'temp.ipsw  -S 500 ' <<< "$out" && ! grep -q 'two-stage' <<< "$out" \
+  && pass "two-stage: without the payload (no jailbreak), -S stays Legacy iOS Kit's own" || fail "two-stage: -S changed without the payload"
+rm -f "${W:?}/lik/build/ipsw/vot2g-languages.tar"
+
+lim="$( ( source "$ROOT/scripts/vot2g/restore_hooks.sh"; for c in "iPhone1,1 3.1.3" "iPhone1,2 3.1.3" "iPod1,1 3.1.3" "iPod2,1 3.1.3" "iPhone1,2 4.2.1" "iPod2,1 4.2.1"; do
+          printf '%s=%s;' "$c" "$(vot2g_measured_limit $c)"; done ) )"
+[[ $lim == "iPhone1,1 3.1.3=512;iPhone1,2 3.1.3=512;iPod1,1 3.1.3=;iPod2,1 3.1.3=;iPhone1,2 4.2.1=;iPod2,1 4.2.1=;" ]] \
+  && pass "measured limits: 512 MiB for the iPhone 2G and iPhone 3G on 3.1.3, none for the rest" || fail "measured limits: $lim"
 
 mk "$W/lik/build/ipsw/vot2g.tar" 10485760   # a 10 MiB payload, for the target checks
 echo "iPod1,1 3.1.3" > "$W/lik/build/ipsw/vot2g.target"
