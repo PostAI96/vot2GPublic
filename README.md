@@ -88,6 +88,8 @@ Every step writes a log to `build/bootstrap/`.
 - `--braille-screen-input yes|no`: answer the Braille Screen Input question in advance (it needs no extra firmware).
 - `--triple-click yes|no`: set Triple-click Home to toggle VoiceOver from the first boot (default no; see "Triple-click Home and VoiceOver at the first boot" below).
 - `--voiceover-on yes|no`: have VoiceOver already running at the first boot after the restore or install (default no; same section).
+- `--zoom yes|no`: add Zoom, which magnifies the screen: the 3GS's own ZoomTouch translated to ARMv6, and the Zoom row in Settings, General, Accessibility (default no; experimental, not yet tried on a phone; docs/zoom-313.md).
+- `--voice-control yes|no`: add Voice Control: hold the Home button, then say "play songs", or on an iPhone "call" and a name (default no; experimental, not yet tried on a phone; docs/voicecontrol-313.md). Not for the first generation iPod touch, which has no microphone; the second generation needs a headset with a microphone. It also downloads Apple's iPod touch 3G 3.1.3 IPSW, and for an iPhone the iPhone 3GS 3.1.2 one.
 - `--ipsw-ipad FILE`: for Touch Typing or SecureCharacter, use your own iPad IPSW (`iPad1,1_3.2_7B367_Restore.ipsw`, or `iPad1,1_3.2.2_7B500_Restore.ipsw`) instead of downloading it. Its SHA-1 is checked against Apple's.
 - `--measure`: also measure the free space on the system partition with a real merge (`scripts/vot2g/measure_partition.sh`).
 - `--decompile-jobs N`: how many Ghidra workers run at once (default 4).
