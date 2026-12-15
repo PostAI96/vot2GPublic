@@ -87,6 +87,17 @@ project, to compare builds, is optional: setup offers it (default no), and `pyth
 setup/upload_records.py` shows exactly what it would send, without your paths or names, and asks
 before opening a pull request; `--compare` checks your builds against the shared ones.
 
+`./setup.sh --testing-off` builds without any of the checks, which is much faster on a first build and
+makes the same payload, but the checks are what stop a broken build from going onto a device; setup says
+so, and never records such a build as verified (docs/setup.md, "Building without the checks").
+
+To take it all away again, run `./cleanup.sh`. It removes the worktrees, the Legacy iOS Kit clone, the
+downloaded firmware and the tools the builds installed in the clone, then asks about each system package
+setup installed, one at a time. It knows which those are because the first run saved the list of packages
+that were already there, and it never removes a package that was there before. `--dry-run` shows what it
+would do, `--yes` takes the defaults, and `--all` also deletes the clone (docs/setup.md, "What setup
+installs, and taking it all away again").
+
 ## History: from Slide Rule to ARMv6
 
 Apple first introduced VoiceOver in Mac OS X 10.4 Tiger in April 2005, making a full screen reader a built-in part of a mainstream operating system rather than an expensive add-on. When the original iPhone and first generation iPod touch arrived in 2007, however, their flat, buttonless multi-touch glass screens looked like a step backward for blind users who relied on physical keys and tactile landmarks.

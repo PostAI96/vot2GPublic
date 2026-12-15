@@ -1271,6 +1271,7 @@ case x in
         --ipsw-dir) ;;
         --quick) ;;
         --reuse-build) ;;
+        --testing-off) ;;
 esac
 R="$(cd "$(dirname "$0")" && git rev-parse --show-toplevel)"
 [[ -n ${TEST_BUILD_FAIL:-} ]] && exit 1
@@ -1286,6 +1287,15 @@ EOF
 chmod +x "$W/scripts/armv6_421/bootstrap_421.sh"
 echo 'translator' > "$W/scripts/armv6_421/thumb2_armv6.py"; echo 'notes' > "$W/README.md"
 stub_scripts "$W" 1
+cat > "$W/scripts/vot2g/deps.sh" <<'EOF'
+#!/usr/bin/env bash
+# test stub: records how it was called (setup runs --baseline-only before the bootstrap)
+case x in
+        --baseline-only) ;;
+esac
+echo "DEPS $*" >> "$TEST_CALLS"
+echo "    saved the list of packages that were already installed, for cleanup.sh: (test)"
+EOF
 git -C "$W" add -A && git -C "$W" commit -qm 421v && git -C "$W" push -q "$T/origin.git" 421v
 git -C "$W" checkout -q main
 git -C "$CLONE" fetch -q origin
@@ -1521,6 +1531,57 @@ end
 begin "share: --upload-records in a dry run only says so"
 vrun --dry-run --upload-records --rebuild
 rc 0; has "[dry-run] with a new verified build, run setup/upload_records.py"; notcalled "GH "
+end
+
+# ---------------------------------------------------------------- --testing-off
+begin "testing-off: a verified build with the same answers is still reused"
+vrun --testing-off
+rc 0; has "Reusing the verified build"; has "So --testing-off changes nothing this time"; [[ $(boots) == 0 ]] || fail "the bootstrap ran"
+[[ $(grep -c '^WARNING: --testing-off' <<< "$OUT") == 1 ]] || fail "expected the --testing-off warning once"
+end
+
+begin "testing-off: passed on to the bootstrap, warned once at the start, never recorded or offered for sharing"
+N="$(nrec)"
+irun 'yes\nyes\n' --testing-off --rebuild
+rc 0; [[ $(boots) == 1 ]] || fail "expected one bootstrap run"; called "--testing-off"
+[[ $(grep -c 'WARNING: --testing-off builds without any of the checks, and the checks are what stop a broken build from going onto a device.' <<< "$OUT") == 1 ]] \
+    || fail "the warning is not there exactly once"
+has ", built without any of the checks (--testing-off). Continue?"
+has "The bootstrap runs with --testing-off, so none of its checks run."
+has "The bootstrap ran with --testing-off, which leaves out all of its checks, so this build is not recorded as verified"
+hasnt "Recorded as verified"; hasnt "$SHAREQ"; [[ $(nrec) == "$N" ]] || fail "a --testing-off run changed the records"
+grep -q '^DEPS --baseline-only' "$T/calls.log" || fail "setup did not save the baseline (deps.sh --baseline-only)"
+[[ $(grep -n '^DEPS --baseline-only' "$T/calls.log" | head -1 | cut -d: -f1) -lt $(grep -n '^ARGS ' "$T/calls.log" | head -1 | cut -d: -f1) ]] \
+    || fail "the baseline is not saved before the bootstrap runs"
+end
+
+begin "testing-off: after the payload changed, it builds again without checks, not the static-checks-only run"
+echo "replaced by another build" >> "$CLONE/worktrees/421v/build/ipsw/vot2g.tar"
+vrun --testing-off
+rc 0; [[ $(boots) == 1 ]] || fail "expected one bootstrap run"; hasnt "--quick"; called "--testing-off"
+has "and --testing-off builds without any checks"; hasnt "Recorded as verified"
+end
+
+begin "testing-off: --upload-records has nothing to share"
+vrun --testing-off --rebuild --upload-records
+rc 0; has "A build made with --testing-off is never recorded as verified, so there is nothing to share"; notcalled "GH "
+end
+
+begin "testing-off: the bootstrap's own --testing-off given after -- is not recorded either"
+N="$(nrec)"
+vrun --rebuild -- --testing-off
+rc 0; called "--testing-off"; has "ran with --testing-off, which leaves out all of its checks"; [[ $(nrec) == "$N" ]] || fail "the records changed"
+end
+
+begin "testing-off: a branch whose bootstrap has no --testing-off stops setup"
+setup_run none no '' --yes --device iPhone1,1 --install none --testing-off
+rc 1; has "branch 313's bootstrap has no --testing-off yet, so it cannot build without its checks"; notcalled "ARGS"
+end
+
+begin "testing-off: setup's own folders go into the install record for cleanup.sh"
+RECF="$(git -C "$CLONE" rev-parse --git-common-dir)/vot2g/installed.txt"; [[ $RECF == /* ]] || RECF="$CLONE/$RECF"
+grep -q "$(printf '\tpath\t')$CLONE/worktrees/421v$" "$RECF" || fail "the record lacks the 421v worktree"
+grep -q "$(printf '\tpath\t')$CLONE/firmware$" "$RECF" || fail "the record lacks firmware/"
 end
 
 echo "setup tests: $PASSED passed, $FAILED failed"

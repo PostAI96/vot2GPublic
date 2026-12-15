@@ -107,7 +107,7 @@ iPod touch on 4.2.1 when run by hand.
    - full: no record yet for these answers (the first build of a branch for a device and its answers
      always checks everything), other answers, options or firmware, local changes in the worktree, or
      `--rebuild`.
-   A run with `--quick` or `--skip-decompile` writes no record. A bootstrap that fails removes the
+   A run with `--quick`, `--skip-decompile` or `--testing-off` writes no record. A bootstrap that fails removes the
    records of that commit with those answers; the others still vouch for their own binaries and
    payloads, which every later run checks by SHA-1 before trusting them.
 8. Install, offered after the build according to the device's state now. Whether the device answers
@@ -341,6 +341,9 @@ up to five times. When input ends, a question with a default takes it and one wi
 - `--rebuild`: run the bootstrap in full even when a verified build could be reused (step 7)
 - `--upload-records`: after a run that recorded a new verified build, run the upload script without
   asking first (step 10)
+- `--testing-off`: build without any of the checks (see "Building without the checks" below). Setup
+  warns once at the start, passes `--testing-off` to the branch's bootstrap, never records the build as
+  verified and never offers to share it. It is a flag only; there is no question for it
 - `--yes` (defaults for every question except the erase question), `--dry-run` (prints every action:
   git, the bootstrap command, the install commands; it does read the device and the branch)
 - `--no-detect`, `--worktrees DIR`, `--lik-dir DIR`, `--port N`, `-h`/`--help`
@@ -395,11 +398,104 @@ way to make the 4.2.1 build's inputs.
   pipeline scripts it drives are byte-identical to the copies it used.
 - `scripts/armv6_421/build_421.py`, `verify_421.py`: `VOT421_TARGETS` limits staging and checks to one
   device (default both, unchanged).
+- Since 2026-12-14 on all four branches: `scripts/vot2g/deps.sh` installs unicorn into `.venv-vot2g` by
+  default, so every check runs, the emulation tests included (`--with-emu` is still accepted and does
+  nothing more; `--no-emu` leaves unicorn out); pip runs on every run, so an existing venv gets it too.
+  It installs only what is missing, upgrades a package only when it is below VOT2G's minimum, and keeps
+  the baseline and install record described below (`scripts/vot2g/install_record.sh`, and
+  `--baseline-only` for setup). `bootstrap.sh` and `scripts/armv6_421/bootstrap_421.sh` have
+  `--testing-off`. On the 3.1.3 branches `scripts/vot2g/build_zoom.sh` skips the adr check as well as the
+  emulation test when unicorn is missing (both run in Unicorn; before, the adr check crashed with an
+  ImportError that the build's output hid), and it and `build_voicecontrol.sh` show the end of the
+  checker's log when the checker stops without its summary line.
+
+## Building without the checks (--testing-off)
+
+`./setup.sh --testing-off` passes `--testing-off` to the branch's bootstrap, which then leaves out every
+check and keeps every step that makes the payload:
+
+- On 3.1.3 (`313`, `BSI-Legacy`, `vot2g-piezo`) it leaves out the Ghidra decompilation of the 49 3GS
+  binaries (the bootstrap's step 5 and the build's own copy; only the checks read it, and it is the slow
+  part of a first build), the 3GS class-dump headers the parity checks read, the export, parity and
+  static checks after each build script, the Zoom and Voice Control checks and their emulation tests.
+  It keeps the 2G link stubs, the decompilation of the 3GS voiced (its function addresses seed voiced's
+  translation, so it is a build input), every compile, link and translation, and the build stamp.
+- On 4.2.1 (`421`) it leaves out step 6, `verify_421.py` (the static and link checks, the Voice Control
+  checks and the differential emulation test). It keeps the Ghidra decompile of step 4, because the
+  translator takes its function starts from it.
+
+The payload is byte for byte the one a full build makes; only the checks are missing, and the checks are
+what stop a broken build from going onto a device. So setup says that once, at the start, and a
+`--testing-off` build is never recorded as verified (step 7) and never offered for sharing; a later run
+without `--testing-off` builds and checks it again. A build that already passed every check with the
+same answers, at the same commit and with the payload unchanged, is still reused. A branch whose
+bootstrap has no `--testing-off` stops setup with a sentence saying so.
+
+## What setup installs, and taking it all away again (cleanup.sh)
+
+The build branches' `scripts/vot2g/deps.sh` installs only what is missing. A package that is already
+installed is left as it is, unless its version is below what VOT2G needs (Python older than 3.8), and
+then only that package is upgraded; nothing is upgraded wholesale. At the end it says which packages
+were already there, which it upgraded and which it installed.
+
+It also writes down what it did, in `.git/vot2g/` in this clone (the clone and every worktree share it;
+git never commits it):
+
+- `baseline.txt`, written once, the first time deps.sh runs on this clone, before it installs
+  anything, and never rewritten: the package manager, whether Homebrew was there, and every installed
+  package with its version (`brew list --versions` for formulae and casks, `dpkg-query`, `rpm -qa` or
+  `pacman -Q` on Linux), plus, on Linux, whether Legacy iOS Kit's udev rule was there. If VOT2G had
+  already installed things on this clone before the baseline existed, it says `late yes`. Setup saves it
+  quietly before running the bootstrap (`deps.sh --baseline-only`, one line of output).
+- `installed.txt`, appended to, never rewritten, one tab-separated line per event, the date first:
+  `homebrew <prefix>` (deps.sh installed Homebrew), `pkg <manager> <name> <version>` (newly installed
+  because deps.sh asked for it), `dep <manager> <name> <version>` (came along as a dependency),
+  `upgraded <manager> <name> <old> <new>`, `present <manager> <name> <version>` (already there, left as
+  it was), `path <folder>` (a venv, Ghidra or Gradle under build/tools, cctools-port, a worktree, the
+  Legacy iOS Kit clone, firmware/), and `removed <manager> <name>` (cleanup removed it).
+
+`./cleanup.sh` (next to setup.sh) takes it all away again:
+
+- Always, after saying what it will remove and asking once: the worktrees (with `git worktree remove`,
+  so git stays consistent), with their venvs, build/ and build/tools (Ghidra, Gradle's home,
+  cctools-port), extracted firmware and Ghidra's per-run settings (the decompile scripts point Ghidra's
+  home, settings and caches at a folder inside the worktree, so nothing of Ghidra's is left in your home
+  folder); the Legacy iOS Kit clone, with what it downloaded into its `saved/` folder (on a Mac Legacy
+  iOS Kit keeps everything in its own folder); the IPSWs in `firmware/` (a file of your own there is
+  kept); and any of these folders at the top of the clone. A worktree with changes of your own to its
+  files (outside `stage/`, where builds write) is asked about separately, default no; a worktree outside
+  the clone that setup did not make is left alone. Pip's cache in your home folder is shared with
+  everything else on the computer, so it is left alone.
+- System packages, one question each, read back after you answer. A package can be removed only if it is
+  not in the baseline and is installed now, that is, setup installed it; the record is the second
+  source. One deps.sh asked for defaults to yes; one that came along as a dependency, or one the record
+  does not account for (on Linux, Legacy iOS Kit's own packages), defaults to no. A package that another
+  installed package still needs (`brew uses --installed`, `apt-cache rdepends --installed`,
+  `rpm -q --whatrequires`, `pacman -Qi`) is not offered, and cleanup says which package needs it; if you
+  keep a package that one you chose needs, that one stays too. A package that was there before setup is
+  never removed, even if it was upgraded since; cleanup names those with their old and new versions,
+  because Homebrew cannot reliably go back to an older version. If every system package VOT2G uses was
+  there before, cleanup says "Every system package VOT2G uses was already installed before setup ran, so
+  cleanup leaves them all." and asks nothing about packages.
+- Homebrew itself only if the baseline says it was not there before (or the record says deps.sh
+  installed it): cleanup lists every formula and cask it would take with it, and removes it with
+  Homebrew's own uninstall script only after an explicit yes (the default is no, also with `--yes`).
+- On Linux, Legacy iOS Kit's udev rule (`/etc/udev/rules.d/99-libirecovery.rules`), when the baseline
+  says it was not there, default no.
+- Without a baseline (a computer set up before VOT2G kept one), cleanup cannot tell what was there
+  before: it lists the packages deps.sh installs that are installed now and asks about each, default no.
+
+Options: `--dry-run` shows everything it would do and does nothing; `--yes` takes every default, so a
+package not known to be setup's, and Homebrew, are left alone; `--all` also deletes this clone itself,
+last, after asking (default no). Without `--all` the clone, and its record, stay. Cleanup never removes
+`/`, your home folder or anything that contains it or the clone, and outside the clone it touches only
+packages, folders setup recorded, and what you say yes to.
 
 ## Which files go where
 
-- `main`: only `setup.sh`, `setup/lib.sh`, `setup/test_setup.sh`, `setup/fixtures/` (canned device output,
-  no personal data), `docs/setup.md`, `LICENSE` and `README.md`.
+- `main`: only `setup.sh`, `cleanup.sh`, `setup/lib.sh`, `setup/test_setup.sh`, `setup/test_cleanup.sh`,
+  `setup/upload_records.py` with its test, `setup/fixtures/` (canned device output, no personal data),
+  `docs/setup.md`, `LICENSE` and `README.md`.
 - `313`: the 3.1.3 build: Touch Typing, Direct Touch Typing, the Spotlight crash fix and the secure
   character sound (SecureCharacter, which also builds from the iPad's 3.2 IPSW), the device-aware
   `bootstrap.sh` and `scripts/vot2g/` changes above, and the iPod touch 1st generation support
@@ -416,6 +512,27 @@ way to make the 4.2.1 build's inputs.
 Each is made from a branch of the private repository by `scripts/vot2g/make_public_export.sh`.
 
 ## What is tested
+
+- `--testing-off` and cleanup (2026-12-14; `setup/test_setup.sh` 184 cases, 177 before;
+  `setup/test_cleanup.sh` 22 cases): a verified build with the same answers is still reused; otherwise
+  the bootstrap gets `--testing-off`, the warning is printed exactly once, the read-back says so, nothing
+  is recorded and sharing is not offered; a replaced payload builds again without checks rather than
+  with the static checks only; `--upload-records` has nothing to share; `--testing-off` given to the
+  bootstrap after `--` is not recorded either; a branch without it stops setup; setup saves the baseline
+  before the bootstrap and records its own folders. Cleanup, in a sandbox (a throw-away clone, a fake
+  home folder, stub brew, apt-get, dpkg-query, apt-cache, sudo, curl and uname that only log; the test
+  stops if a real brew or apt-get could be reached): with a baseline, what setup installed goes,
+  dependencies default to no, pre-installed packages are never offered and their upgrades are named,
+  a package another one needs stays, and a no for one package keeps a dependency it needs; Homebrew that
+  setup installed is listed with everything in it and removed only with an explicit yes; no baseline;
+  every package already there (one sentence, only the read-back question); a late baseline; Linux with
+  apt and the udev rule; a worktree with your own changes; build changes under `stage/`; recorded
+  folders outside the clone (and a recorded home folder, refused); `--dry-run`; `--all`; a clone that is
+  the home folder, or holds it; and cleanup's package lists against deps.sh on a build branch. The build
+  branches' `scripts/vot2g/test_install_record.sh` tests deps.sh's side with stub package managers: the
+  baseline written once and never again (also by `--baseline-only` and from a worktree), only missing
+  packages installed, Python below 3.8 upgraded on its own with both versions recorded, dependencies,
+  Homebrew installed when there is none, `late`, unicorn by default and `--no-emu`.
 
 - The first-boot check's status, and iproxy (2026-12-12; 166 cases, 159 before): the job's own exit
   status from its `VOT2G_FB_RC=` line (0, 1, 2, 127 and another), never shown in the report; without that

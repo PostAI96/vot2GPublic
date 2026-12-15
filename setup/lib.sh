@@ -321,7 +321,7 @@ stop_iproxy() {
 # When a branch's bootstrap has passed with every check, setup keeps a record of it in that branch's
 # worktree, in build/setup-verified/ (git ignores build/, so the records stay on this computer), so that
 # a later run (after an install that failed, say) need not build and check everything again. Every
-# check means not --quick, --skip-decompile or a dry run: the decompilation, and on 4.2.1 verify_421.py
+# check means not --quick, --skip-decompile, --testing-off or a dry run: the decompilation, and on 4.2.1 verify_421.py
 # with the differential emulation test (Unicorn); the 3.1.3 bootstrap has no emulator test. A record
 # holds the branch and its commit, the device, version, bootstrap and its arguments (--yes left out: it
 # only answers questions), the firmware by SHA-1, the payload and its SHA-1, when it was recorded, and
@@ -344,6 +344,27 @@ stop_iproxy() {
 # A run without every check writes no record; a run that fails removes the records of this commit with
 # these answers (the others still vouch for their own binaries and payloads).
 SETUP_RECORDS=build/setup-verified
+
+# ---------------------------------------------------------------- what VOT2G installed (cleanup.sh)
+# The build branches' scripts/vot2g/deps.sh writes down, in vot2g/ in the clone's git folder, the packages
+# that were installed before it installed anything (baseline.txt, written once) and what it installed
+# since (installed.txt, appended to); scripts/vot2g/install_record.sh on those branches describes both.
+# Setup adds the folders it makes itself (the worktrees, Legacy iOS Kit, firmware/) to installed.txt as
+# "path" lines, and cleanup.sh reads both files.
+setup_record_dir() { # -> the record folder of the clone REPO
+    local g
+    g="$(git -C "$REPO" rev-parse --git-common-dir 2>/dev/null)" || return 1
+    [[ $g == /* ]] || g="$REPO/$g"
+    echo "$(cd "$g" && pwd -P)/vot2g"
+}
+setup_record_path() { # <path>: one "path" line, once, unless this is a dry run
+    [[ $SETUP_DRY_RUN == 1 ]] && return 0
+    local d f p="$1"
+    d="$(setup_record_dir)" || return 0
+    f="$d/installed.txt"
+    [[ -f $f ]] && awk -F'\t' -v p="$p" '$2 == "path" && $3 == p {found = 1} END {exit !found}' "$f" && return 0
+    mkdir -p "$d" 2>/dev/null && printf '%s\tpath\t%s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$p" >> "$f"
+}
 SETUP_421_BIN=build/armv6_421/bin
 SETUP_421_INPUTS="scripts/armv6_421 scripts/tool_paths.sh"
 
@@ -367,12 +388,15 @@ sha1_str() { # <text>: its SHA-1
 }
 boot_partial_flag() { # <bootstrap args...>: prints the first option that leaves a check out
     local a
-    for a in "$@"; do case "$a" in --quick|--skip-decompile|--dry-run) echo "$a"; return 0 ;; esac; done
+    for a in "$@"; do case "$a" in --testing-off|--quick|--skip-decompile|--dry-run) echo "$a"; return 0 ;; esac; done
     return 1
 }
-boot_args_key() { # <bootstrap args...>: one line, --yes left out
+# boot_args_key <bootstrap args...>: one line, --yes and --testing-off left out (--yes only answers
+# questions; --testing-off changes no byte of the payload, and a build made with it is never recorded,
+# so a record made with every check is found, and reused, with the same answers either way).
+boot_args_key() {
     local a out=""
-    for a in "$@"; do [[ $a == --yes || $a == -y ]] || out+="$(printf '%q' "$a") "; done
+    for a in "$@"; do [[ $a == --yes || $a == -y || $a == --testing-off ]] || out+="$(printf '%q' "$a") "; done
     printf '%s' "${out% }"
 }
 json_esc() { local s="$1"; s="${s//\\/\\\\}"; s="${s//\"/\\\"}"; printf '%s' "$s"; }

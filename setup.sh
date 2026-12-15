@@ -56,6 +56,14 @@
 #                          pull moved the branch, it builds again with the static checks only, and runs
 #                          the emulator test as well only when the translated binaries match no set
 #                          that passed it. docs/setup.md, step 7, has the details
+#   --testing-off          build without any of the checks: the branch's bootstrap gets --testing-off,
+#                          which leaves out the decompilation the checks need (the slow part on 3.1.3),
+#                          the parity and static checks, the Zoom and Voice Control checks and the
+#                          emulation tests, and keeps everything the build itself needs, so the payload
+#                          is the same. The checks are what stop a broken build from going onto a device,
+#                          so setup says so once at the start, and never records such a build as verified
+#                          or offers to share it. A build already verified with the same answers is still
+#                          reused
 #   --upload-records       after a run that recorded a new verified build, run setup/upload_records.py
 #                          for it without asking first (it still shows what it would send and asks before
 #                          sending, unless --yes is given too). Without it, setup asks at the end of such
@@ -68,6 +76,9 @@
 #   --lik-dir DIR          the Legacy iOS Kit checkout to use (default: Legacy-iOS-Kit/ in this clone)
 #   --port N               local port for SSH to the device over USB (default 2222)
 #   -h, --help
+#
+# What setup and the build branches install on this computer is written down in the clone's git folder
+# (.git/vot2g), and ./cleanup.sh takes it away again (docs/setup.md, "What setup installs, and taking it all away again").
 #
 # Every optional addition defaults to no: a run that takes every default builds VoiceOver as it was.
 # Each build branch gets its own worktree (worktrees/313, worktrees/421, worktrees/BSI-Legacy,
@@ -82,7 +93,7 @@ SETUP_HOME="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=setup/lib.sh
 source "$SETUP_HOME/setup/lib.sh"
 
-DEVICE=""; OS=""; VOICEOVER=""; DTT=""; BSI=""; PIEZO=""; ZOOM=""; VC=""; TRIPLE=""; VOON=""; INSTALL=""; NO_DETECT=0; PORT="${VOT2G_PHONE_PORT:-2222}"; STASH=0; REBUILD=0; UPLOAD=0
+DEVICE=""; OS=""; VOICEOVER=""; DTT=""; BSI=""; PIEZO=""; ZOOM=""; VC=""; TRIPLE=""; VOON=""; INSTALL=""; NO_DETECT=0; PORT="${VOT2G_PHONE_PORT:-2222}"; STASH=0; REBUILD=0; UPLOAD=0; TESTING_OFF=0
 WORKTREES=""; SETUP_LIK_DIR=""; FW_PATHS=(); PASS=()
 while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -101,6 +112,7 @@ while [[ $# -gt 0 ]]; do
         --stash) STASH=1; shift ;;
         --rebuild) REBUILD=1; shift ;;
         --upload-records) UPLOAD=1; shift ;;
+        --testing-off) TESTING_OFF=1; shift ;;
         --yes|-y) SETUP_ASSUME_YES=1; shift ;;
         --dry-run) SETUP_DRY_RUN=1; shift ;;
         --no-detect) NO_DETECT=1; shift ;;
@@ -146,6 +158,7 @@ trap stop_iproxy EXIT
 
 say "VOT2G setup$([[ $SETUP_DRY_RUN == 1 ]] && echo ', dry run: nothing will be changed')."
 say "Answer each question by typing a number, or yes or no, then pressing Return."
+(( TESTING_OFF )) && warn "--testing-off builds without any of the checks, and the checks are what stop a broken build from going onto a device. Such a build is never recorded as verified."
 
 # ---------------------------------------------------------------- Legacy iOS Kit
 # Setup reads the connected device with Legacy iOS Kit's own tools, and every build branch uses the
@@ -155,6 +168,7 @@ get_lik() {
     say "Getting Legacy iOS Kit, which VOT2G uses to read the device and to restore it."
     run git clone --filter=blob:none https://github.com/LukeZGD/Legacy-iOS-Kit "$SETUP_LIK_DIR" \
         || die "could not download Legacy iOS Kit (git clone failed); check the internet connection and run setup again"
+    setup_record_path "$SETUP_LIK_DIR"
 }
 
 # ---------------------------------------------------------------- 1. which device
@@ -263,7 +277,8 @@ use_branch() { # <branch>: build from it, in worktrees/<branch>, with the option
     CAP_KNOWN=1; [[ -n $BOOT_TEXT ]] || CAP_KNOWN=0
     if (( CAP_KNOWN )); then
         CAP_DEVICE=0; CAP_TT=0; CAP_SC=0; CAP_DTT=0; CAP_BSI=0; CAP_PIEZO=0; CAP_TARGET_IPSW=0; CAP_IPSW_DIR=0
-        CAP_TRIPLE=0; CAP_VOON=0; CAP_ZOOM=0; CAP_VC=0
+        CAP_TRIPLE=0; CAP_VOON=0; CAP_ZOOM=0; CAP_VC=0; CAP_TESTOFF=0
+        has_flag "$BOOT_TEXT" --testing-off && CAP_TESTOFF=1
         has_flag "$BOOT_TEXT" --device && CAP_DEVICE=1
         has_flag "$BOOT_TEXT" --touch-typing && CAP_TT=1
         has_flag "$BOOT_TEXT" --secure-character && CAP_SC=1
@@ -279,7 +294,7 @@ use_branch() { # <branch>: build from it, in worktrees/<branch>, with the option
     elif [[ $OS == 3.1.3 ]]; then
         # Nothing to read (dry run on a clone without the branch): assume what 3.1.3 builds offer.
         CAP_DEVICE=1; CAP_TT=1; CAP_SC=1; CAP_DTT=1; CAP_BSI=0; CAP_PIEZO=0; CAP_TARGET_IPSW=1; CAP_IPSW_DIR=1
-        CAP_TRIPLE=0; CAP_VOON=0; CAP_ZOOM=0; CAP_VC=0
+        CAP_TRIPLE=0; CAP_VOON=0; CAP_ZOOM=0; CAP_VC=0; CAP_TESTOFF=1
         if [[ $BRANCH == "$(piezo_branch)" ]]; then
             CAP_BSI=1; CAP_PIEZO=1
             say "Setup cannot read branch $BRANCH here, so it assumes Touch Typing, the secure character sound, Direct Touch Typing, Piezo Earcons and Braille Screen Input."
@@ -288,7 +303,7 @@ use_branch() { # <branch>: build from it, in worktrees/<branch>, with the option
         fi
     else
         CAP_DEVICE=1; CAP_TT=0; CAP_SC=0; CAP_DTT=0; CAP_BSI=0; CAP_PIEZO=0; CAP_TARGET_IPSW=0; CAP_IPSW_DIR=1
-        CAP_TRIPLE=0; CAP_VOON=0; CAP_ZOOM=0; CAP_VC=0
+        CAP_TRIPLE=0; CAP_VOON=0; CAP_ZOOM=0; CAP_VC=0; CAP_TESTOFF=1
     fi
     return 0
 }
@@ -400,6 +415,10 @@ if (( CAP_VOON )); then
         if ask_yn "Have VoiceOver already on at the first boot, so the device talks straight away?" no; then VOON=yes; else VOON=no; fi
     fi
 elif [[ $VOON == yes ]]; then die "branch $BRANCH cannot turn VoiceOver on at the first boot yet (its bootstrap has no --voiceover-on)"; fi
+# --testing-off needs the final branch's bootstrap to have it (Braille Screen Input may have moved the build).
+if (( TESTING_OFF && ! CAP_TESTOFF )); then
+    die "branch $BRANCH's bootstrap has no --testing-off yet, so it cannot build without its checks. Run setup again without --testing-off."
+fi
 [[ -z $VOICEOVER ]] && VOICEOVER=3.1.3
 [[ -z $DTT ]] && DTT=no
 [[ -z $PIEZO ]] && PIEZO=no
@@ -469,6 +488,7 @@ fi
 (( CAP_TRIPLE )) && SUMMARY+=", Triple-click Home for VoiceOver $TRIPLE"
 (( CAP_VOON )) && SUMMARY+=", VoiceOver on at the first boot $VOON"
 SUMMARY+=", $FW_SENTENCE"
+(( TESTING_OFF )) && SUMMARY+=", built without any of the checks (--testing-off)"
 if [[ $INSTALL == ipsw ]]; then SUMMARY+=", then build a custom IPSW with VOT2G in it, without installing"
 elif [[ $INSTALL == stash ]]; then SUMMARY+=", then install on top with the experimental --stash"
 elif [[ -n $INSTALL ]]; then SUMMARY+=", then install: $INSTALL$( (( STASH )) && echo ', with the experimental --stash')"
@@ -495,6 +515,7 @@ else
         run git -C "$REPO" worktree add --quiet --track -b "$BRANCH" "$WT" "origin/$BRANCH" \
             || die "git could not check out branch $BRANCH into $WT"
     fi
+    setup_record_path "$WT"
 fi
 # Keep the worktrees and Legacy iOS Kit out of the main branch's git status.
 EXCL="$(git -C "$REPO" rev-parse --git-common-dir 2>/dev/null)/info/exclude"
@@ -523,11 +544,21 @@ fi
 BOOT_ARGS+=(${BOOT_FW[@]+"${BOOT_FW[@]}"})
 # One firmware folder for every worktree, so a second branch or device does not download it again.
 if (( CAP_IPSW_DIR )); then
-    if [[ $SETUP_DRY_RUN == 1 ]]; then note "[dry-run] mkdir -p $FW_DIR"; else mkdir -p "$FW_DIR"; fi
+    if [[ $SETUP_DRY_RUN == 1 ]]; then note "[dry-run] mkdir -p $FW_DIR"; else mkdir -p "$FW_DIR"; setup_record_path "$FW_DIR"; fi
     BOOT_ARGS+=(--ipsw-dir "$FW_DIR")
 fi
 [[ $SETUP_ASSUME_YES == 1 ]] && BOOT_ARGS+=(--yes)
+(( TESTING_OFF )) && BOOT_ARGS+=(--testing-off)
 BOOT_ARGS+=(${PASS[@]+"${PASS[@]}"})
+# The packages already on this computer, saved once before the bootstrap's deps.sh installs anything, so
+# that cleanup.sh removes only what VOT2G installed (a branch whose deps.sh cannot do this is skipped).
+if [[ -f $WT/scripts/vot2g/deps.sh ]] && grep -q -e '--baseline-only)' "$WT/scripts/vot2g/deps.sh"; then
+    if [[ $SETUP_DRY_RUN == 1 ]]; then
+        note "[dry-run] bash $WT/scripts/vot2g/deps.sh --baseline-only (saves the list of packages already installed, once)"
+    else
+        bash "$WT/scripts/vot2g/deps.sh" --baseline-only 2>&1 | grep -v '^$' | sed 's/^ *//' | while IFS= read -r l; do note "$l"; done
+    fi
+fi
 # Whether a verified build can spare the bootstrap, or part of it (see "the verified builds" in
 # setup/lib.sh): TIER reuse, soft or full, and WHY in words.
 TAR="$WT/build/ipsw/vot2g.tar"; RDIR="$WT/$SETUP_RECORDS"
@@ -547,6 +578,7 @@ NEWEST=""; (( ${#RECS[@]} )) && NEWEST="$(ls -t "${RECS[@]}" | head -1)"   # the
 TIER=full; WHY=""; REC_AT=""; NEW_RECORD=""
 if (( REBUILD )); then
     WHY="--rebuild asks for the whole build and every check"
+    (( TESTING_OFF )) && WHY="--rebuild asks for the whole build"
 elif (( ${#RECS[@]} == 0 )); then
     compgen -G "$RDIR/*.json" > /dev/null && WHY="none of the builds verified in this worktree was made with these answers and options, so this is the first for them"
 elif ! worktree_clean "$WT"; then
@@ -568,7 +600,8 @@ else
         if (( ! AT_HEAD )); then WHY="git pull moved branch $BRANCH from ${NC:0:7}, where it was last verified with these answers, to ${HEAD_NOW:0:7}"
         elif (( TAR_OK )); then WHY="Legacy iOS Kit no longer has the VOT2G restore hooks, which the bootstrap adds"
         else WHY="the payload $TAR is not the one verified (another build in this worktree replaced it, or it is missing)"; fi
-        if (( SOFT_OK )); then TIER=soft
+        if (( TESTING_OFF )); then WHY+=", and --testing-off builds without any checks"
+        elif (( SOFT_OK )); then TIER=soft
         else WHY+=", and this branch's bootstrap has no way to run only its static checks"; fi
     fi
 fi
@@ -605,7 +638,8 @@ record_build() {
 }
 case "$TIER" in
     reuse)
-        say "Reusing the verified build from $REC_AT at commit ${HEAD_NOW:0:7}: the branch, your answers and the payload are the same as when it passed every check, so the bootstrap does not run again (./setup.sh --rebuild runs it all again)." ;;
+        say "Reusing the verified build from $REC_AT at commit ${HEAD_NOW:0:7}: the branch, your answers and the payload are the same as when it passed every check, so the bootstrap does not run again (./setup.sh --rebuild runs it all again)."
+        (( TESTING_OFF )) && say "So --testing-off changes nothing this time: this payload already passed every check." ;;
     soft)
         say "Building again with the static checks only, because $WHY; the emulator test runs as well only if the translated binaries come out different from every set that already passed it with these answers."
         SOFT_ARGS=(); DROPPED=0; HAS_REUSE=0; NC="$(record_field "$NEWEST" commit)"
@@ -642,11 +676,20 @@ case "$TIER" in
             fi
         fi ;;
     full)
-        [[ -n $WHY ]] && say "Not reusing a verified build: $WHY. The bootstrap runs in full."
+        if (( TESTING_OFF )); then
+            [[ -n $WHY ]] && say "Not reusing a verified build: $WHY."
+            say "The bootstrap runs with --testing-off, so none of its checks run."
+        else
+            [[ -n $WHY ]] && say "Not reusing a verified build: $WHY. The bootstrap runs in full."
+        fi
         say "Running branch $BRANCH's own bootstrap, which installs the tools, gets the firmware and builds VOT2G. This takes a while; its progress is printed as it goes."
         run bash "$WT/$BOOT_PATH" "${BOOT_ARGS[@]}" || boot_failed
         if partial="$(boot_partial_flag "${BOOT_ARGS[@]}")"; then
-            say "The bootstrap ran with $partial, which leaves out some of its checks, so this build is not recorded as verified."
+            if [[ $partial == --testing-off ]]; then
+                say "The bootstrap ran with --testing-off, which leaves out all of its checks, so this build is not recorded as verified, and setup does not offer to share it."
+            else
+                say "The bootstrap ran with $partial, which leaves out some of its checks, so this build is not recorded as verified."
+            fi
         elif [[ $OS == 4.2.1 ]]; then
             record_build "$NOW" "$HEAD_NOW" "$( [[ $SETUP_DRY_RUN == 1 ]] || binaries_list "$WT")" "static checks and the emulator test" \
                 "$(verify_results "$WT" emulator)"
@@ -982,7 +1025,9 @@ say "Setup finished: $(dev_name "$DEVICE"), iOS $OS, built from branch $BRANCH i
 # ---------------------------------------------------------------- 9. sharing the verified build (opt-in)
 # Only after a run that recorded a new verified build, and only for a record not shared yet. Nothing
 # leaves this computer without the upload script showing it and asking first (or --upload-records --yes).
-if (( UPLOAD )) && [[ $SETUP_DRY_RUN == 1 ]]; then
+if (( UPLOAD && TESTING_OFF )) && [[ -z $NEW_RECORD ]]; then
+    say "A build made with --testing-off is never recorded as verified, so there is nothing to share (--upload-records)."
+elif (( UPLOAD )) && [[ $SETUP_DRY_RUN == 1 ]]; then
     note "[dry-run] with a new verified build, run setup/upload_records.py --only <its record>"
 elif [[ -n $NEW_RECORD && -z $(record_field "$NEW_RECORD" uploaded) ]]; then
     UP_ARGS=(--only "$NEW_RECORD"); [[ $SETUP_ASSUME_YES == 1 ]] && UP_ARGS+=(--yes)
