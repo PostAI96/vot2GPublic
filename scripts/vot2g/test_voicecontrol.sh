@@ -9,6 +9,8 @@
 # llvm-objdump, VOT2G_PYTHON with capstone, lief and unicorn) and a built stage/rootfs. Runs build_voicecontrol.sh
 # first (unless --no-build: then build/voicecontrol must be there). Checks:
 #   * the build passes voicecontrol_verify.py, and a second translation of VoiceServices is byte-identical;
+#   * without unicorn (a sitecustomize blocks the import), --skip-emulation passes, and the adr check fails
+#     with a sentence and the summary line is still printed;
 #   * the checks have teeth: a method taken away from VSSpeechSynthesizer (in the reference) fails the
 #     Objective-C check; three changed immediates in VoiceServices fail the difftest;
 #   * payload.py: with no option and with --voice-control no, the tar is unchanged by build/voicecontrol being
@@ -51,6 +53,23 @@ if [[ $BUILD == 1 ]]; then
     check "build_voicecontrol.sh builds and its checks pass" bash "$HERE/build_voicecontrol.sh"
 fi
 check "the build's verify.txt says every check passed" grep -q 'voicecontrol_verify: all checks passed' "$V/verify.txt"
+# Without unicorn (a sitecustomize on PYTHONPATH blocks the import): --skip-emulation passes, and the adr check
+# asked for anyway fails with a sentence while the summary line is still printed.
+mkdir -p "$T/nounicorn"
+cat > "$T/nounicorn/sitecustomize.py" <<'PYEOF'
+import sys
+class _NoUnicorn:
+    def find_spec(self, name, path=None, target=None):
+        if name == "unicorn" or name.startswith("unicorn."):
+            raise ImportError("No module named 'unicorn' (blocked by test_voicecontrol.sh)")
+        return None
+sys.meta_path.insert(0, _NoUnicorn())
+PYEOF
+PYTHONPATH="$T/nounicorn" "${VER[@]}" --skip-emulation --only static,adr,interface,speech,difftest --out "$T/nu1.txt" > "$T/nu1.out" 2>&1; rc=$?
+check "without unicorn, --skip-emulation passes" bash -c "[[ $rc == 0 ]] && grep -q 'voicecontrol_verify: all checks passed' '$T/nu1.out'"
+PYTHONPATH="$T/nounicorn" "${VER[@]}" --only adr --out "$T/nu2.txt" > "$T/nu2.out" 2>&1; rc=$?
+check "without unicorn, the adr check fails with a sentence, not a traceback, and the summary line is printed" \
+    bash -c "[[ $rc == 1 ]] && grep -q 'adr: cannot run without unicorn' '$T/nu2.out' && grep -q '^voicecontrol_verify: [0-9]* checks failed' '$T/nu2.out' && ! grep -q Traceback '$T/nu2.out'"
 mkdir -p "$T/again"
 "$PY" -B "$REPO/scripts/armv6_421/thumb2_armv6.py" --input "$V/standalone/VoiceServices" --output "$T/again/VoiceServices" \
     --report "$T/again.json" --ldid "$LDID" --llvm-objdump "$LLVM_OBJDUMP" > /dev/null 2>&1

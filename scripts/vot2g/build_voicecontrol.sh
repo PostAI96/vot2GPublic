@@ -24,15 +24,18 @@
 #      iPhone1,2); payload.py packs it for the iPhones and refuses an iPhone payload without it.
 #   5. scripts/vot2g/voicecontrol_verify.py: static checks, address computations, the interface between
 #      the two VoiceServices builds, the speech requests both send to voiced, imports against the 2G cache
-#      and VOT2G's own libraries, and (when unicorn is installed) the differential emulation test. Any
-#      failure stops here.
+#      and VOT2G's own libraries, and the differential emulation test. Any failure stops here. The address,
+#      speech and emulation checks run the code in Unicorn, so without unicorn in VOT2G_PYTHON
+#      (scripts/vot2g/deps.sh installs it by default; --no-emu leaves it out) they are skipped, with a
+#      warning. If the checker stops without its summary line, the end of build/voicecontrol/verify.log
+#      is shown. VOT2G_TESTING_OFF=1 (bootstrap.sh --testing-off) skips this step.
 #   6. when a build stamp exists (scripts/vot2g/build_all.sh), it is renewed so it lists these too.
 #
 #   scripts/vot2g/build_voicecontrol.sh [--dry-run]
 #
 # Needs: the firmware step with --voice-control [--voicedial] (vot/3gs_3.1.3, vot/3gs_3.1.3_decached, the 3GS dyld cache
-# in vot/incoming, vot/voicecontrol), VOT2G_PYTHON with capstone and lief (unicorn for the emulation
-# tests), ldid (LDID) and llvm-objdump. Logs: build/voicecontrol/*.log.
+# in vot/incoming, vot/voicecontrol), VOT2G_PYTHON with capstone and lief (unicorn for the address,
+# speech and emulation checks), ldid (LDID) and llvm-objdump. Logs: build/voicecontrol/*.log.
 set -uo pipefail
 # shellcheck source=scripts/vot2g/lib.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
@@ -128,23 +131,32 @@ else
 fi
 
 step "Voice Control 5/5: checks (scripts/vot2g/voicecontrol_verify.py)"
-vargs=()
-"$PY" -c 'import unicorn' 2>/dev/null || { vargs+=(--skip-emulation); [[ $VOT2G_DRY_RUN == 1 ]] || warn "no unicorn in $PY: the emulation tests are skipped (scripts/vot2g/deps.sh --with-emu installs it)"; }
-# Imports and Objective-C, against each target there is firmware for: the 2G's dyld cache (tmp_rootfs, or the
-# firmware step's vot/incoming), and the iPhone 3G's and iPod touch 2G's own root filesystems (firmware.sh --target).
-for CACHE_2G in "$R/tmp_rootfs/2g_dyld_shared_cache_armv6" "$R/vot/incoming/2g_dyld_shared_cache_armv6"; do
-    [[ -f $CACHE_2G ]] && { vargs+=(--target "iPhone1,1=-,$CACHE_2G"); break; }
-done
-for t in iPhone1,2 iPod2,1; do
-    [[ -f $R/vot/target/${t}_3.1.3/System/Library/CoreServices/SpringBoard.app/SpringBoard ]] && vargs+=(--target "$t=$R/vot/target/${t}_3.1.3")
-done
-if [[ $VOT2G_DRY_RUN == 1 ]]; then
-    run "$PY" -B "$R/scripts/vot2g/voicecontrol_verify.py" ${vargs[@]+"${vargs[@]}"}
+if [[ ${VOT2G_TESTING_OFF:-0} == 1 ]]; then
+    warn "the Voice Control checks are skipped (--testing-off): nothing has checked these translations"
 else
-    "$PY" -B "$R/scripts/vot2g/voicecontrol_verify.py" ${vargs[@]+"${vargs[@]}"} > "$OUT/verify.log" 2>&1
-    rc=$?
-    grep -E '^(OK|FAIL|INFO|voicecontrol_verify)' "$OUT/verify.log" | sed 's/^/    /'
-    [[ $rc == 0 ]] || die "the Voice Control checks failed (build/voicecontrol/verify.log)"
+    vargs=()
+    "$PY" -c 'import unicorn' 2>/dev/null || { vargs+=(--skip-emulation); [[ $VOT2G_DRY_RUN == 1 ]] || warn "no unicorn in $PY, so the adr, speech and emulation checks are skipped; the others still run (scripts/vot2g/deps.sh installs unicorn)"; }
+    # Imports and Objective-C, against each target there is firmware for: the 2G's dyld cache (tmp_rootfs, or the
+    # firmware step's vot/incoming), and the iPhone 3G's and iPod touch 2G's own root filesystems (firmware.sh --target).
+    for CACHE_2G in "$R/tmp_rootfs/2g_dyld_shared_cache_armv6" "$R/vot/incoming/2g_dyld_shared_cache_armv6"; do
+        [[ -f $CACHE_2G ]] && { vargs+=(--target "iPhone1,1=-,$CACHE_2G"); break; }
+    done
+    for t in iPhone1,2 iPod2,1; do
+        [[ -f $R/vot/target/${t}_3.1.3/System/Library/CoreServices/SpringBoard.app/SpringBoard ]] && vargs+=(--target "$t=$R/vot/target/${t}_3.1.3")
+    done
+    if [[ $VOT2G_DRY_RUN == 1 ]]; then
+        run "$PY" -B "$R/scripts/vot2g/voicecontrol_verify.py" ${vargs[@]+"${vargs[@]}"}
+    else
+        "$PY" -B "$R/scripts/vot2g/voicecontrol_verify.py" ${vargs[@]+"${vargs[@]}"} > "$OUT/verify.log" 2>&1
+        rc=$?
+        grep -E '^(OK|FAIL|INFO|voicecontrol_verify)' "$OUT/verify.log" | sed 's/^/    /'
+        if [[ $rc != 0 ]] && ! grep -q '^voicecontrol_verify: ' "$OUT/verify.log"; then
+            # It stopped before its summary (a Python error, say): show why.
+            echo "    ---- the checker stopped without its summary; the last lines of build/voicecontrol/verify.log:"
+            tail -20 "$OUT/verify.log" | sed 's/^/    /'
+        fi
+        [[ $rc == 0 ]] || die "the Voice Control checks failed (build/voicecontrol/verify.log)"
+    fi
 fi
 
 STAMP="$R/build/vot2g-build-stamp.txt"; START_MARK="$R/build/bootstrap/.build-start"

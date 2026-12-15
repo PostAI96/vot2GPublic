@@ -7,6 +7,7 @@
 # Same environment overrides as build_local.sh (VO2G_ROOT, CLANG, LD_CLASSIC, LDID, VO2G_SKIP_SIGN).
 # Info.plists: Stephen's 3GS copies under vot/3gs_3.1.3 are used when present (exact Apple files);
 # otherwise the VOT2G-authored ones in src/<component>/Info.plist (same keys, see projectRules.md).
+# VOT2G_TESTING_OFF=1 (bootstrap.sh --testing-off) builds the same and skips the static checks.
 set -euo pipefail
 
 ROOT="${VO2G_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
@@ -69,4 +70,8 @@ stage_plist "$UIA_REL" src/UIAccessibility
 stage_plist "$LOADER_REL" src/AccessibilitySettingsLoader
 stage_plist "$SETTINGS_REL" src/AccessibilitySettings
 
-"$ROOT/scripts/m3_static_checks.sh"
+if [[ ${VOT2G_TESTING_OFF:-0} == 1 ]]; then
+  echo "== m3 static checks: skipped (VOT2G_TESTING_OFF=1, bootstrap.sh --testing-off)"
+else
+  "$ROOT/scripts/m3_static_checks.sh"
+fi
