@@ -269,6 +269,8 @@ before="$(pref "$FAKE")"
 run_dc status > "$T/dc_status.out" 2>&1; rc=$?
 check "device check status: exit 0, ends with NOTE, says ZoomTouch is installed and SpringBoard runs" \
     bash -c "[[ $rc == 0 ]] && tail -1 '$T/dc_status.out' | grep -q '^NOTE' && grep -q 'ZoomTouch is installed' '$T/dc_status.out' && grep -q 'SpringBoard is running, process 41' '$T/dc_status.out'"
+check "device check status: names the model from uname's board (M68AP: original iPhone), not its last word" \
+    bash -c "grep -q 'The phone is an original iPhone\.' '$T/dc_status.out' && ! grep -q 'Darwin' '$T/dc_status.out'"
 check "device check status changes nothing" bash -c "[[ '$(pref "$FAKE")' == '$before' ]] && ! grep -q -E 'killall|scp .* root@phone:' '$STUB_LOG'"
 run_dc on > "$T/dc_on.out" 2>&1; rc=$?
 check "device check on: PASS when SpringBoard stays up and ZoomTouch logs its start" bash -c "[[ $rc == 0 ]] && tail -1 '$T/dc_on.out' | grep -q '^PASS: Zoom is on, ZoomTouch started'"
