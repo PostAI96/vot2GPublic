@@ -23,7 +23,19 @@ metadata is flagged as already optimised. What this does:
 6. Clears the "optimised by dyld" flags: __objc_imageinfo bit 3, method-list entsize flag bits,
    MH_PREBOUND / SPLIT_SEGS / in-cache header bits.
 
+Stored fixup table (VoiceDial.vsplugin, docs/voice-control-421.md): the result of step 1 for one
+extract, kept as a JSON file of file offsets and fixup kinds (no bytes of the image), so that the
+image can be made standalone from one cache. It applies only to the extract whose SHA-1 it records,
+and only when every location it lists holds a word of the recorded kind; otherwise --table exits 3
+and the caller falls back to diffing two caches.
+
 Usage: standalone_dylib.py --a A.dylib --b B.dylib --cache-a dyld_shared_cache_of_A --out OUT [--report J]
+         two copies; add --write-table T --cache-b CACHE_OF_B --image /path/in/cache --sources NAME_A NAME_B
+         to also write (and self-check) the stored fixup table
+       standalone_dylib.py --table T --a A.dylib --cache-a dyld_shared_cache_of_A --out OUT [--report J]
+         from the stored table (exit 3: it does not apply to A)
+       standalone_dylib.py --table T --check-cache --cache-a dyld_shared_cache_of_A
+         extract the table's image from the cache and only check that the table applies (exit 0 or 3)
 """
 import argparse
 import json
@@ -311,19 +323,125 @@ def node_bytes(n):
     return b
 
 
-def main():
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--a", required=True)
-    ap.add_argument("--b", required=True)
-    ap.add_argument("--cache-a", required=True)
-    ap.add_argument("--out", required=True)
-    ap.add_argument("--report")
-    a = ap.parse_args()
-    A, B = Image(a.a), Image(a.b)
-    assert len(A.raw) == len(B.raw) and [s["name"] for s in A.segs] == ["__TEXT", "__DATA", "__LINKEDIT"]
+# --- Stored fixup tables (the two-copy diff, kept as a file) -----------------------------------------
+# A table records, for one image extracted from one cache, every word the two-copy diff found moved
+# (file offsets in the extract) and what kind of word it is, plus the SHA-1 of the extract it belongs
+# to. With it, the second cache is not needed: the moved words are known without diffing. Offsets and
+# fixup kinds only; no bytes of the image. Kinds:
+#   text_pc_delta            __TEXT word that moved by (DATA shift - TEXT shift): a TEXT->DATA PC delta
+#   ptr_to_TEXT, ptr_to_DATA __DATA word that moved by the TEXT / DATA shift: an in-image pointer
+#   bound_external           a bind target (moved because the other cache prebound it elsewhere)
+#   uniqued_string           a pointer to a selector string the cache builder uniqued into another image
+#   objc_walked              Objective-C metadata handled by the structural walk (not by the diff)
+#   objc_const_unreferenced  dead __objc_const words the cache builder left behind
+#   outside_sections         __DATA padding between sections (never read)
+TABLE_FORMAT = 1
+TABLE_KINDS = ("text_pc_delta", "ptr_to_TEXT", "ptr_to_DATA", "bound_external", "uniqued_string", "objc_walked",
+               "objc_const_unreferenced", "outside_sections")
+EXIT_TABLE_MISMATCH = 3  # --table / --check-cache: the table does not apply (fall back to two caches)
+
+
+class TableMismatch(Exception):
+    pass
+
+
+def git_blob_sha1(path):
+    """What `git hash-object` prints for path (the tool's version, independent of any commit)."""
+    import hashlib
+    data = open(path, "rb").read()
+    return hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest()
+
+
+def sha1_hex(data):
+    import hashlib
+    return hashlib.sha1(data).hexdigest()
+
+
+def scan_ranges(A):
+    """File-offset ranges whose words the two-copy diff compares: __TEXT after the load commands, __DATA."""
+    out = []
+    for segname in ("__TEXT", "__DATA"):
+        S = A.seg[segname]
+        start = S["fo"]
+        if segname == "__TEXT":
+            start = min(c["off"] for c in S["sects"] if c["size"])  # skip header + load commands
+        out.append((segname, start, S["fo"] + S["fsz"] - 3))
+    return out
+
+
+def diff_moved(A, B):
+    """Two-copy diff: {file offset: (B word - A word) mod 2^32} for every word that differs."""
+    moved = {}
+    for _seg, lo, hi in scan_ranges(A):
+        for fo in range(lo, hi, 4):
+            x, y = u32(A.raw, fo), u32(B.raw, fo)
+            if x != y:
+                moved[fo] = (y - x) & 0xFFFFFFFF
+    return moved
+
+
+def moved_from_table(A, table):
+    """The same {file offset: delta} from a stored table. Deltas are known for the kinds the code
+    patches by delta; for the others only the location matters (None never equals a shift)."""
+    dT, dD = int(table["dT"], 16), int(table["dD"], 16)
+    delta = {"text_pc_delta": (dD - dT) & 0xFFFFFFFF, "ptr_to_TEXT": dT, "ptr_to_DATA": dD}
+    kinds, moved = {}, {}
+    ranges = {seg: (lo, hi) for seg, lo, hi in scan_ranges(A)}
+    for kind, offs in table["fixups"].items():
+        if kind not in TABLE_KINDS:
+            raise TableMismatch(f"unknown fixup kind {kind!r}")
+        seg = "__TEXT" if kind == "text_pc_delta" else "__DATA"
+        lo, hi = ranges[seg]
+        for fo in offs:
+            if not (lo <= fo < hi) or (fo - lo) % 4 or fo in kinds:
+                raise TableMismatch(f"{kind} location 0x{fo:x} is not a distinct aligned word of {seg}")
+            kinds[fo] = kind
+            moved[fo] = delta.get(kind)
+    return dT, dD, moved, kinds
+
+
+def validate_table(A, table_kinds, fields, bound_va, local_str, cache_cstr, oc_rng):
+    """Each location a stored table records must hold, in this extract, a word of the kind recorded:
+    the invariants the two-copy diff establishes (standalone() then also re-derives every kind and
+    requires the table's, and requires every in-image pointer in __DATA to be listed)."""
+    T, D = A.seg["__TEXT"], A.seg["__DATA"]
+    t_lo, t_hi = T["vm"], T["vm"] + T["vmsize"]
+    d_lo, d_hi = D["vm"], D["vm"] + D["vmsize"]
+    # A TEXT->DATA PC-relative delta: from somewhere in __TEXT to somewhere in __DATA.
+    delta_lo, delta_hi = (d_lo - t_hi) & 0xFFFFFFFF, (d_hi - t_lo) & 0xFFFFFFFF
+    for fo, kind in sorted(table_kinds.items()):
+        x = u32(A.raw, fo)
+        S = T if kind == "text_pc_delta" else D
+        va = S["vm"] + fo - S["fo"]
+        sec = A.sect_at(va)
+        if kind == "text_pc_delta":
+            ok = delta_lo <= x <= delta_hi
+        elif kind == "ptr_to_TEXT":
+            ok = t_lo <= x < t_hi and va not in fields
+        elif kind == "ptr_to_DATA":
+            ok = d_lo <= x < d_hi and va not in fields
+        elif kind == "bound_external":
+            ok = va in bound_va and va not in fields
+        elif kind == "uniqued_string":
+            ok = (not (t_lo <= x < t_hi or d_lo <= x < d_hi) and va not in bound_va and va not in fields
+                  and cache_cstr(x) in local_str)
+        elif kind == "objc_walked":
+            ok = va in fields
+        elif kind == "objc_const_unreferenced":
+            ok = oc_rng[0] <= va < oc_rng[1] and va not in fields and va not in bound_va
+        else:  # outside_sections
+            ok = sec is None and va not in fields
+        if not ok:
+            raise TableMismatch(f"file offset 0x{fo:x} (0x{va:x}) does not hold a {kind} word (0x{x:08x})")
+
+
+def standalone(A, cache_a, dT, dD, moved, input_name, table_kinds=None):
+    """Make A standalone, given the moved words (diff_moved or moved_from_table).
+    Returns (bytes, report, kinds). With table_kinds (a stored table), every recorded location is first
+    checked against the extract (validate_table) and any disagreement raises TableMismatch."""
+    assert [s["name"] for s in A.segs] == ["__TEXT", "__DATA", "__LINKEDIT"]
     T, D, L = A.seg["__TEXT"], A.seg["__DATA"], A.seg["__LINKEDIT"]
-    dT = (B.seg["__TEXT"]["vm"] - T["vm"]) & 0xFFFFFFFF
-    dD = (B.seg["__DATA"]["vm"] - D["vm"]) & 0xFFFFFFFF
+    assert T["fo"] < D["fo"] < L["fo"]
     newT = 0
     newD = (T["vmsize"] + PAGE - 1) & ~(PAGE - 1)
     newL = newD + ((D["vmsize"] + PAGE - 1) & ~(PAGE - 1))
@@ -331,8 +449,9 @@ def main():
     shD = (newD - D["vm"]) & 0xFFFFFFFF
     ddist = ((newD - newT) - (D["vm"] - T["vm"])) & 0xFFFFFFFF
     raw = bytearray(A.raw)
-    rep = {"input": a.a, "dT": hex(dT), "dD": hex(dD), "newDATA": hex(newD), "counts": {}}
+    rep = {"input": input_name, "dT": hex(dT), "dD": hex(dD), "newDATA": hex(newD), "counts": {}}
     cnt = rep["counts"]
+    kinds = {}  # file offset -> table kind, for every moved word
 
     def bump(k):
         cnt[k] = cnt.get(k, 0) + 1
@@ -359,8 +478,8 @@ def main():
                 if s["name"] == "__objc_methname":
                     local_str[data[p:e]] = s["addr"] + p  # prefer methname
                 p = e + 1
-    dsc = DyldSharedCache(a.cache_a)
-    cf = open(a.cache_a, "rb")
+    dsc = DyldSharedCache(cache_a)
+    cf = open(cache_a, "rb")
 
     def cache_cstr(va):
         o = dsc.vmaddr_to_offset(va)
@@ -480,67 +599,85 @@ def main():
             else:
                 missing.append((hex(va), secn, why.get(va, "diff"), hex(x)))
 
+    if table_kinds is not None:
+        try:
+            validate_table(A, table_kinds, fields, bound_va, local_str, cache_cstr, oc_rng)
+        except (ValueError, IndexError, struct.error) as e:  # e.g. a "string" with no end in the cache
+            raise TableMismatch(f"validation could not read a recorded location: {e!r}")
+
     rebases = []
     missing = []
     for va, kind in sorted(fields.items()):
         if kind == "ptr" and in_data(va):
             fo = A.fo(va)
             classify_value(va, u32(A.raw, fo), fo, (A.sect_at(va) or {"name": "?"})["name"])
-    for segname in ("__TEXT", "__DATA"):
+    for fo in sorted(moved):  # every word that differs between the two caches' copies, in file order
+        x = u32(A.raw, fo)
+        segname = "__TEXT" if fo < D["fo"] else "__DATA"
         S = A.seg[segname]
-        start = S["fo"]
+        va = S["vm"] + fo - S["fo"]
+        if va in fields:
+            kinds[fo] = "objc_walked"
+            continue  # walked ObjC metadata, handled above
+        if oc_rng[0] <= va < oc_rng[1]:
+            bump("objc_const_unwalked_differs")
+        d = moved[fo]
+        sec = A.sect_at(va)
+        secn = sec["name"] if sec else "?"
         if segname == "__TEXT":
-            start = min(c["off"] for c in S["sects"] if c["size"])  # skip header + load commands
-        for fo in range(start, S["fo"] + S["fsz"] - 3, 4):
-            x, y = u32(A.raw, fo), u32(B.raw, fo)
-            if x == y:
-                continue
-            va = S["vm"] + fo - S["fo"]
-            if va in fields:
-                continue  # walked ObjC metadata, handled above
-            if oc_rng[0] <= va < oc_rng[1]:
-                bump("objc_const_unwalked_differs")
-            d = (y - x) & 0xFFFFFFFF
-            sec = A.sect_at(va)
-            secn = sec["name"] if sec else "?"
-            if segname == "__TEXT":
-                assert d == (dD - dT) & 0xFFFFFFFF, f"unexpected TEXT difference at 0x{va:x} ({secn})"
-                struct.pack_into("<I", raw, fo, (x + ddist) & 0xFFFFFFFF)
-                bump("text_pc_delta:" + secn)
-                continue
-            new_loc = (seg_idx["__DATA"], va - D["vm"])
-            if sec is None:
-                bump("data_outside_sections_left_as_is")  # padding between sections: never read
-                continue
-            if d == dT:
-                struct.pack_into("<I", raw, fo, (x + shT) & 0xFFFFFFFF)
+            assert d == (dD - dT) & 0xFFFFFFFF, f"unexpected TEXT difference at 0x{va:x} ({secn})"
+            struct.pack_into("<I", raw, fo, (x + ddist) & 0xFFFFFFFF)
+            bump("text_pc_delta:" + secn)
+            kinds[fo] = "text_pc_delta"
+            continue
+        new_loc = (seg_idx["__DATA"], va - D["vm"])
+        if sec is None:
+            bump("data_outside_sections_left_as_is")  # padding between sections: never read
+            kinds[fo] = "outside_sections"
+            continue
+        if d == dT:
+            struct.pack_into("<I", raw, fo, (x + shT) & 0xFFFFFFFF)
+            rebases.append(new_loc)
+            bump("ptr_to_TEXT")
+            kinds[fo] = "ptr_to_TEXT"
+        elif d == dD:
+            struct.pack_into("<I", raw, fo, (x + shD) & 0xFFFFFFFF)
+            rebases.append(new_loc)
+            bump("ptr_to_DATA")
+            kinds[fo] = "ptr_to_DATA"
+        elif va in bound_va:
+            struct.pack_into("<I", raw, fo, 0)
+            bump("bound_external")
+            kinds[fo] = "bound_external"
+        elif oc_rng[0] <= va < oc_rng[1]:
+            # Not reached by the ObjC walk and not a pointer by the diff: dead words the cache
+            # builder left behind when it rewrote lists (nothing in the image points at them).
+            bump("objc_const_unreferenced_left_as_is")
+            kinds[fo] = "objc_const_unreferenced"
+        else:
+            s = cache_cstr(x)
+            kinds[fo] = "uniqued_string"
+            if s in local_str:
+                struct.pack_into("<I", raw, fo, (local_str[s] + shT) & 0xFFFFFFFF)
                 rebases.append(new_loc)
-                bump("ptr_to_TEXT")
-            elif d == dD:
-                struct.pack_into("<I", raw, fo, (x + shD) & 0xFFFFFFFF)
-                rebases.append(new_loc)
-                bump("ptr_to_DATA")
-            elif va in bound_va:
-                struct.pack_into("<I", raw, fo, 0)
-                bump("bound_external")
-            elif oc_rng[0] <= va < oc_rng[1]:
-                # Not reached by the ObjC walk and not a pointer by the diff: dead words the cache
-                # builder left behind when it rewrote lists (nothing in the image points at them).
-                bump("objc_const_unreferenced_left_as_is")
+                bump("uniqued_string_redirected:" + secn)
             else:
-                s = cache_cstr(x)
-                if s in local_str:
-                    struct.pack_into("<I", raw, fo, (local_str[s] + shT) & 0xFFFFFFFF)
-                    rebases.append(new_loc)
-                    bump("uniqued_string_redirected:" + secn)
-                else:
-                    missing.append((hex(va), secn, s[:60].decode("latin-1")))
+                missing.append((hex(va), secn, s[:60].decode("latin-1")))
+    if table_kinds is not None and kinds != table_kinds:
+        bad = sorted(fo for fo in kinds if kinds[fo] != table_kinds.get(fo))
+        raise TableMismatch(f"{len(bad)} recorded locations are not what the table says, first at file offset "
+                            f"0x{bad[0]:x} ({table_kinds.get(bad[0])} in the table, {kinds[bad[0]]} in the extract)")
+    if missing and table_kinds is not None:
+        raise TableMismatch(f"unbound external pointers with no local string: {missing[:3]} ({len(missing)})")
     assert not missing, f"unbound external pointers with no local string: {missing[:10]} ({len(missing)})"
     # Unchanged words in DATA that nevertheless point into the image would be pointers into
     # regions that did not move between caches -- impossible here; check none point in-image.
+    # (With a table: an in-image pointer the table does not list.)
     for fo in range(D["fo"], D["fo"] + D["fsz"] - 3, 4):
         x = u32(A.raw, fo)
-        if x == u32(B.raw, fo) and (T["vm"] <= x < T["vm"] + T["vmsize"] or D["vm"] <= x < D["vm"] + D["vmsize"]):
+        if fo not in moved and (T["vm"] <= x < T["vm"] + T["vmsize"] or D["vm"] <= x < D["vm"] + D["vmsize"]):
+            if table_kinds is not None:
+                raise TableMismatch(f"in-image pointer the table does not list at file offset 0x{fo:x}")
             raise AssertionError(f"in-image pointer that did not move at file offset 0x{fo:x}")
 
     # ObjC: not optimised any more.
@@ -660,8 +797,196 @@ def main():
     # Drop LC_SEGMENT_SPLIT_INFO / code signature if present (would be stale)
     for cmd, pos, size in A.cmds:
         assert cmd not in (LC_SEGMENT_SPLIT_INFO, LC_CODE_SIGNATURE), f"unexpected load command 0x{cmd:x}"
+    return bytes(raw), rep, kinds
+
+
+def load_table(path):
+    with open(path) as f:
+        t = json.load(f)
+    if t.get("format") != TABLE_FORMAT:
+        raise TableMismatch(f"{path}: table format {t.get('format')!r}, this tool reads {TABLE_FORMAT}")
+    return t
+
+
+def apply_table(a_path, cache_a, table_path):
+    """Build from a stored table: SHA-1 check, then validation, then the standalone image.
+    Raises TableMismatch when the table does not apply to this extract."""
+    try:
+        table = load_table(table_path)
+        data = open(a_path, "rb").read()
+        want = table["extract"]["sha1"]
+        got = sha1_hex(data)
+        if got != want:
+            raise TableMismatch(f"the extract's SHA-1 is {got}, not the table's {want}; extract_dsc_dylib.py git "
+                                f"blob {table['extract']['tool_git_blob'][:12]} made the table's, "
+                                f"{tool_blob_here()[:12]} is here")
+        A = Image(a_path)
+        dT, dD, moved, kinds = moved_from_table(A, table)
+    except (KeyError, TypeError, ValueError, AttributeError) as e:  # a table that is not one (JSON, keys)
+        raise TableMismatch(f"{table_path} is not a usable fixup table: {e!r}")
+    out, rep, _ = standalone(A, cache_a, dT, dD, moved, a_path, table_kinds=kinds)
+    # Last check: the bytes the two-copy method gave when the table was written. A difference means a
+    # location or kind the checks above cannot see (e.g. a bind target left out) or a standalone_dylib.py
+    # changed since; either way the two-copy method decides (regenerate the table with --write-table).
+    if sha1_hex(out) != table["result"]["standalone_sha1"]:
+        raise TableMismatch(f"the result's SHA-1 is {sha1_hex(out)}, the table recorded "
+                            f"{table['result']['standalone_sha1']} (standalone_dylib.py git blob "
+                            f"{table['generated_by']['tool_git_blob'][:12]} then, "
+                            f"{git_blob_sha1(os.path.abspath(__file__))[:12]} now)")
+    rep["method"] = "fixup table " + os.path.relpath(table_path, os.path.dirname(os.path.dirname(HERE)))
+    return out, rep, table
+
+
+def tool_blob_here():
+    return git_blob_sha1(os.path.join(os.path.dirname(HERE), "extract_dsc_dylib.py"))
+
+
+def extract_image(cache, image, out_path):
+    """The image extracted from the cache exactly as build_421.py does (scripts/extract_dsc_dylib.py)."""
+    from extract_dsc_dylib import extract_dylib
+    import contextlib
+    import io
+    with contextlib.redirect_stdout(io.StringIO()):
+        extract_dylib(DyldSharedCache(cache), cache, image, out_path)
+
+
+def table_json(t):
+    """The table as text: one key per line, the fixup offset lists wrapped, for review in a diff."""
+    def wrap(nums, ind):
+        lines, cur = [], ""
+        for n in nums:
+            s = str(n)
+            if cur and len(cur) + len(s) + 2 > 110:
+                lines.append(cur + ",")
+                cur = ""
+            cur = (cur + ", " + s) if cur else s
+        if cur:
+            lines.append(cur)
+        return "[\n" + "\n".join(ind + "  " + ln for ln in lines) + "\n" + ind + "]"
+    out = ["{"]
+    keys = list(t)
+    for i, k in enumerate(keys):
+        comma = "," if i < len(keys) - 1 else ""
+        if k == "fixups":
+            out.append(' "fixups": {')
+            ks = list(t[k])
+            for j, kind in enumerate(ks):
+                c2 = "," if j < len(ks) - 1 else ""
+                out.append(f'  {json.dumps(kind)}: {wrap(t[k][kind], "  ")}{c2}')
+            out.append(" }" + comma)
+        else:
+            body = json.dumps(t[k], indent=1).replace("\n", "\n ")
+            out.append(f" {json.dumps(k)}: {body}{comma}")
+    out.append("}")
+    return "\n".join(out) + "\n"
+
+
+def write_table(path, A, a_path, b_path, cache_a, cache_b, image, dT, dD, kinds, out, rep, sources):
+    by_kind = {k: sorted(fo for fo, v in kinds.items() if v == k) for k in TABLE_KINDS}
+    old_comment = []
+    if os.path.exists(path):
+        with open(path) as f:
+            old_comment = json.load(f).get("_comment", [])
+    t = {
+        "_comment": old_comment or [
+            "Stored fixup table (standalone_dylib.py --write-table; do not edit by hand): the result of the",
+            "two-copy diff for one shared-cache image, so the build can make it standalone from one cache.",
+            "Offsets and fixup kinds only, no bytes of Apple's image: 'fixups' lists, per kind, the file",
+            "offsets of the words in the extract that differ between the two caches' copies (kinds:",
+            "standalone_dylib.py, TABLE_KINDS). Used only when the extract's SHA-1 is extract.sha1 and every",
+            "location holds a word of its kind; otherwise the build falls back to diffing two caches.",
+        ],
+        "format": TABLE_FORMAT,
+        "image": image,
+        "extract": {"from": sources[0], "cache_sha1": sha1_file(cache_a), "sha1": sha1_hex(A.raw), "size": len(A.raw),
+                    "tool": "scripts/extract_dsc_dylib.py", "tool_git_blob": tool_blob_here(),
+                    "inspect_dsc_git_blob": git_blob_sha1(os.path.join(os.path.dirname(HERE), "inspect_dsc.py"))},
+        "reference": {"from": sources[1], "cache_sha1": sha1_file(cache_b),
+                      "sha1": sha1_hex(open(b_path, "rb").read())},
+        "generated_by": {"tool": "scripts/armv6_421/standalone_dylib.py",
+                         "tool_git_blob": git_blob_sha1(os.path.abspath(__file__))},
+        "dT": hex(dT),
+        "dD": hex(dD),
+        "result": {"standalone_sha1": sha1_hex(out), "standalone_size": len(out), "rebases": rep["rebases"],
+                   "binds": rep["binds"], "lazy_binds_made_immediate": rep["lazy_binds_made_immediate"],
+                   "counts": rep["counts"]},
+        "fixups": by_kind,
+    }
+    text = table_json(t)
+    assert json.loads(text) == t
+    with open(path, "w") as f:
+        f.write(text)
+    return t
+
+
+def sha1_file(p):
+    import hashlib
+    h = hashlib.sha1()
+    with open(p, "rb") as f:
+        for b in iter(lambda: f.read(1 << 20), b""):
+            h.update(b)
+    return h.hexdigest()
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    ap.add_argument("--a", help="the image extracted from --cache-a (the copy that is made standalone)")
+    ap.add_argument("--b", help="two-copy method: the same image extracted from another cache")
+    ap.add_argument("--cache-a", required=True)
+    ap.add_argument("--out")
+    ap.add_argument("--report")
+    ap.add_argument("--table", help="stored fixup table: build from --a and the table, no --b "
+                    f"(exit {EXIT_TABLE_MISMATCH} when it does not apply)")
+    ap.add_argument("--check-cache", action="store_true",
+                    help="with --table and no --a: extract the table's image from --cache-a and only check "
+                    f"that the table applies (exit 0) or not (exit {EXIT_TABLE_MISMATCH})")
+    ap.add_argument("--write-table", help="two-copy method: also write the stored fixup table to this file "
+                    "(needs --cache-b, --image, --sources)")
+    ap.add_argument("--cache-b")
+    ap.add_argument("--image", help="the image's path in the caches, e.g. /System/Library/.../VoiceDial")
+    ap.add_argument("--sources", nargs=2, metavar=("A_NAME", "B_NAME"), help="names of the two extractions")
+    a = ap.parse_args()
+    if a.table:
+        if a.b or a.write_table:
+            ap.error("--table builds from one copy: no --b or --write-table")
+        try:
+            if a.check_cache:
+                import tempfile
+                table = load_table(a.table)
+                with tempfile.TemporaryDirectory() as td:
+                    ext = os.path.join(td, os.path.basename(table["image"]))
+                    try:
+                        extract_image(a.cache_a, table["image"], ext)
+                    except (ValueError, OSError) as e:
+                        raise TableMismatch(f"could not extract {table['image']} from {a.cache_a}: {e}")
+                    apply_table(ext, a.cache_a, a.table)
+                print(f"fixup table {os.path.basename(a.table)} applies to the {table['image']} in {a.cache_a}")
+                return
+            if not (a.a and a.out):
+                ap.error("--table needs --a and --out (or --check-cache)")
+            out, rep, table = apply_table(a.a, a.cache_a, a.table)
+        except TableMismatch as e:
+            print(f"TABLE MISMATCH: {e}")
+            sys.exit(EXIT_TABLE_MISMATCH)
+    else:
+        if not (a.a and a.b and a.out):
+            ap.error("the two-copy method needs --a, --b and --out (or use --table)")
+        A, B = Image(a.a), Image(a.b)
+        assert len(A.raw) == len(B.raw) and [s["name"] for s in A.segs] == ["__TEXT", "__DATA", "__LINKEDIT"]
+        dT = (B.seg["__TEXT"]["vm"] - A.seg["__TEXT"]["vm"]) & 0xFFFFFFFF
+        dD = (B.seg["__DATA"]["vm"] - A.seg["__DATA"]["vm"]) & 0xFFFFFFFF
+        out, rep, kinds = standalone(A, a.cache_a, dT, dD, diff_moved(A, B), a.a)
+        rep["method"] = "two copies"
+        if a.write_table:
+            if not (a.cache_b and a.image and a.sources):
+                ap.error("--write-table needs --cache-b, --image and --sources")
+            write_table(a.write_table, A, a.a, a.b, a.cache_a, a.cache_b, a.image, dT, dD, kinds, out, rep, a.sources)
+            # Self-check: the table just written must apply to this extract and give the same bytes.
+            again, _, _ = apply_table(a.a, a.cache_a, a.write_table)
+            assert again == out, "the table does not reproduce the two-copy output"
+            rep["table_written"] = a.write_table
     with open(a.out, "wb") as f:
-        f.write(raw)
+        f.write(out)
     print(json.dumps(rep, indent=1))
     if a.report:
         with open(a.report, "w") as f:

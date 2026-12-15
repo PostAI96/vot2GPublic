@@ -21,7 +21,8 @@ nothing from git. Output (all under build/armv6_421/, which git ignores):
 
 --voice-control yes (OPT-IN, default no; targets.json voice_control) adds Voice Control: the Base, iPod
 and (iPhone 3G only) VoiceDial plug-ins in System/Library/VoiceServices/PlugIns, iPod and VoiceDial
-extracted from two ARMv7 shared caches and made standalone (standalone_dylib.py) like UIAccessibility,
+extracted from two ARMv7 shared caches and made standalone (standalone_dylib.py) like UIAccessibility
+(VoiceDial from the 3GS cache alone with its stored fixup table, voicedial_fixups.json, when it matches),
 the English (US) recognition models in VoiceServices.framework/RecognitionResources/Express, and
 capabilities["voice-control"] = True in the device plist. With "no" (the default) the install trees,
 manifests and optional/ are byte-identical to a build without the option.
@@ -52,6 +53,7 @@ CFG = json.load(open(os.path.join(HERE, "targets.json")))
 VC = CFG.get("voice_control", {})
 VS_PLUGINS = "System/Library/VoiceServices/PlugIns"
 VS_FW = "System/Library/PrivateFrameworks/VoiceServices.framework"
+EXIT_TABLE_MISMATCH = 3  # standalone_dylib.py --table: the stored fixup table does not apply (its EXIT_TABLE_MISMATCH)
 # VOT421_TARGETS="iPhone1,2" (space-separated) stages and verifies only those targets (setup.sh builds
 # for one device, and only that device's firmware is then extracted). Default: every target.
 TARGETS = [t for t in CFG["targets"] if t in (os.environ.get("VOT421_TARGETS") or " ".join(CFG["targets"])).split()]
@@ -167,6 +169,11 @@ def step0_identity(js):
     same = diff = only = 0
     for kind, rel, src in js:
         if kind == "cachedylib":
+            if fixup_table(rel):
+                lines.append(f"CACHE   {rel}: extracted from the {src[0]} shared cache at build time (decached/), "
+                             f"made standalone with the stored fixup table {os.path.basename(fixup_table(rel))} "
+                             f"when it matches, otherwise from the diff with the {src[1]} cache's copy")
+                continue
             lines.append(f"CACHE   {rel}: extracted from the {src[0]} and {src[1]} shared caches at build time "
                          f"(decached/), differs by load address, compared after relocation in reports/")
             continue
@@ -195,6 +202,63 @@ def step0_identity(js):
         sys.exit("inputs differ between the two ARMv7 devices; per-device builds would be needed")
 
 
+def fixup_table(rel):
+    """The stored fixup table of a shared-cache plug-in (targets.json voice_control plugins fixup_table)."""
+    for p, c in VC.get("plugins", {}).items():
+        if not p.startswith("_") and rel.startswith(f"{VS_PLUGINS}/{p}/") and c.get("fixup_table"):
+            return os.path.join(HERE, c["fixup_table"])
+    return None
+
+
+def extract_from_cache(d, rel, log, hint="firmware_421.sh --voice-control"):
+    """rel's image extracted from the d extraction's shared cache (scripts/extract_dsc_dylib.py), or None."""
+    c = cache_path(d)
+    if not os.path.isfile(c):
+        sys.exit(f"--voice-control: {rel} needs the {d} shared cache at {c} ({hint})")
+    od = os.path.join(OUT, "decached", d)
+    os.makedirs(od, exist_ok=True)
+    if run([PY, "-I", os.path.join(ROOT, "scripts", "extract_dsc_dylib.py"), c, od, "/" + rel], log):
+        return None
+    return os.path.join(od, os.path.basename(rel))
+
+
+def cachedylib_standalone(rel, src, log):
+    """A Voice Control plug-in that exists only inside ARMv7 shared caches, made standalone (ARMv7):
+    extracted from the first cache, then made standalone from the stored fixup table when there is one
+    and it matches that extract (SHA-1 and every recorded location), otherwise from the diff of the
+    copies in both caches. -> (path, "table" | "two caches"), path None on failure."""
+    name = os.path.basename(rel)
+    v7 = os.path.join(OUT, "standalone", name)
+    os.makedirs(os.path.dirname(v7), exist_ok=True)
+    rep = os.path.join(OUT, "reports", safe(rel) + ".standalone.json")
+    sd = os.path.join(HERE, "standalone_dylib.py")
+    ext0 = extract_from_cache(src[0], rel, log)
+    if ext0 is None:
+        return None, "two caches"
+    table = fixup_table(rel)
+    if table:
+        n0 = sum(1 for _ in open(log))
+        rc = run([PY, "-I", sd, "--table", table, "--a", ext0, "--cache-a", cache_path(src[0]), "--out", v7,
+                  "--report", rep], log)
+        if rc == 0:
+            print(f"{name}: made standalone from the stored fixup table ({os.path.basename(table)}), "
+                  f"so the {src[1]} shared cache was not needed.", flush=True)
+            return v7, "table"
+        if rc != EXIT_TABLE_MISMATCH:
+            return None, "table"
+        why = [ln.split(":", 1)[1].strip() for ln in list(open(log))[n0:] if ln.startswith("TABLE MISMATCH:")]
+        print(f"{name}: the stored fixup table does not match this copy ({why[0] if why else 'see ' + log}), "
+              f"so it is made standalone from the {src[0]} and {src[1]} shared caches instead.", flush=True)
+    ext1 = extract_from_cache(src[1], rel, log, "firmware_421.sh --voice-control gets it when the stored fixup "
+                              "table does not match the copy in its cache" if table else
+                              "firmware_421.sh --voice-control")
+    if ext1 is None:
+        return None, "two caches"
+    rc = run([PY, "-I", sd, "--a", ext0, "--b", ext1, "--cache-a", cache_path(src[0]), "--out", v7,
+              "--report", rep], log)
+    return (None if rc else v7), "two caches"
+
+
 def translate(js, only, skip_existing):
     os.makedirs(os.path.join(OUT, "reports"), exist_ok=True)
     os.makedirs(os.path.join(OUT, "logs"), exist_ok=True)
@@ -212,30 +276,10 @@ def translate(js, only, skip_existing):
         open(log, "w").close()
         args = []
         if kind == "cachedylib":
-            # Voice Control plug-in that exists only inside ARMv7 shared caches: extract it from both
-            # caches (scripts/extract_dsc_dylib.py), then make it standalone from their diff.
-            ext = []
-            for d in src:
-                c = cache_path(d)
-                if not os.path.isfile(c):
-                    sys.exit(f"--voice-control: {rel} needs the {d} shared cache at {c} (firmware_421.sh --voice-control)")
-                od = os.path.join(OUT, "decached", d)
-                os.makedirs(od, exist_ok=True)
-                if run([PY, "-I", os.path.join(ROOT, "scripts", "extract_dsc_dylib.py"), c, od, "/" + rel], log):
-                    break
-                ext.append(os.path.join(od, name))
-            if len(ext) != 2:
+            inp, _how = cachedylib_standalone(rel, src, log)
+            if inp is None:
                 fails.append(rel)
                 continue
-            v7 = os.path.join(OUT, "standalone", name)
-            os.makedirs(os.path.dirname(v7), exist_ok=True)
-            rc = run([PY, "-I", os.path.join(HERE, "standalone_dylib.py"), "--a", ext[0], "--b", ext[1], "--cache-a",
-                      cache_path(src[0]), "--out", v7,
-                      "--report", os.path.join(OUT, "reports", safe(rel) + ".standalone.json")], log)
-            if rc:
-                fails.append(rel)
-                continue
-            inp = v7
         elif kind == "dylib":
             a = os.path.join(IPOD3, "vot", "decached", name)
             b = os.path.join(GS3, "vot", "decached", name)

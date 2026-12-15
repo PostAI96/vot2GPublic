@@ -112,6 +112,10 @@
       "'caches' names the two votdiff extractions whose caches standalone_dylib.py diffs (the first is the one the",
       "image is taken from). VoiceDial is only in iPhone caches, so its second cache is the iPhone 4's (iPhone3,1",
       "4.2.1 8C148, firmware_421.sh --voice-control); its models need the telephony capabilities, iPhone only.",
+      "fixup_table (VoiceDial): that diff's result for the first cache's copy, stored (standalone_dylib.py",
+      "--write-table; file offsets and fixup kinds, no Apple bytes). When the extract's SHA-1 and every recorded",
+      "location match, the build uses it and the second cache is not needed (firmware_421.sh then does not fetch",
+      "the iPhone 4 IPSW); otherwise both fall back to the two caches.",
       "recognition_resources: what is staged from VoiceServices.framework/RecognitionResources (21 MB in all):",
       "English (US) only, the three en-US models (16 kHz microphone, 8 kHz Bluetooth headset, vocabulary) and the",
       "language fallback map. VoiceServices lists the Voice Control languages from the *.bin files there, so",
@@ -122,7 +126,8 @@
     "plugins": {
       "Base.vsplugin": {"targets": ["iPhone1,2", "iPod2,1"]},
       "iPod.vsplugin": {"targets": ["iPhone1,2", "iPod2,1"], "caches": ["ipod3_4.2.1", "3gs_4.2.1"]},
-      "VoiceDial.vsplugin": {"targets": ["iPhone1,2"], "caches": ["3gs_4.2.1", "iphone3-1_4.2.1"]}
+      "VoiceDial.vsplugin": {"targets": ["iPhone1,2"], "caches": ["3gs_4.2.1", "iphone3-1_4.2.1"],
+                             "fixup_table": "voicedial_fixups.json"}
     },
     "recognition_resources": [
       "Express/en-US.16.bin",

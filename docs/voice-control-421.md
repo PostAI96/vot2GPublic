@@ -12,9 +12,11 @@ scripts/armv6_421/bootstrap_421.sh --device iPhone1,2 --voice-control yes     # 
 ```
 
 By hand: `build_421.py --voice-control yes`, then `verify_421.py` (it reads the choice from
-`build/armv6_421/build_options.json`, which every build writes). On the iPhone 3G the build also needs
-the iPhone 4's 4.2.1 shared cache (below): `firmware_421.sh --voice-control` gets it, and the bootstrap
-passes that on. `setup.sh` (main branch) is not changed and does not offer the option yet.
+`build/armv6_421/build_options.json`, which every build writes). On the iPhone 3G, VoiceDial is made
+standalone from the 3GS's copy with a stored fixup table (below); only if that copy does not match the
+table does the build need the iPhone 4's 4.2.1 shared cache, which `firmware_421.sh --voice-control` then
+gets (the bootstrap passes the option on). `setup.sh` (main branch) is not changed and does not offer the
+option yet.
 
 **With `--voice-control no` (the default) the payload is byte-identical to `publish/421`'s.** Checked on
 2026-12-14: a build of `publish/421` (1aa29b3) and a build of this branch without the option, each
@@ -98,17 +100,79 @@ like UIAccessibility (`build_421.py` job kind `cachedylib`, `targets.json` `voic
 - iPod: the iPod touch 3G and 3GS 4.2.1 caches. Cross-check: diffing the iPod touch 3G extraction against
   the iPhone 4's instead of the 3GS's gives a byte-identical standalone file (SHA-1 b46b3546...).
 - VoiceDial is only in iPhone caches. Its second copy comes from the **iPhone 4's (iPhone3,1) 4.2.1 (8C148)**
-  shared cache; the iPhone 4's IPSW is downloaded from Apple, only its cache is kept (143 MB), and the
-  rest is deleted. Why this is sound: on that firmware `/System/Library/VoiceServices` (all three plug-in
-  folders), `voiced` and `RecognitionResources` are byte-identical to the 3GS's; `standalone_dylib.py`
-  asserts that every difference in `__TEXT` is exactly the code-to-data delta and that no in-image pointer
-  stays put, which holds only for the same build at another address; and running it the other way round
+  shared cache. The build normally does not read it: the result of that diff is stored in the repository
+  (the fixup table, below). Only when the table does not match is the iPhone 4's IPSW downloaded from
+  Apple, its cache kept (143 MB) and the rest deleted. Why the diff is sound: on that firmware
+  `/System/Library/VoiceServices` (all three plug-in folders), `voiced` and `RecognitionResources` are
+  byte-identical to the 3GS's; `standalone_dylib.py` asserts that every difference in `__TEXT` is exactly
+  the code-to-data delta and that no in-image pointer stays put, which holds only for the same build at another address; and running it the other way round
   (the iPhone 4's copy as the base) gives the same rebase and bind tables and the same Objective-C metadata
   (`otool -ov`, sorted), the bytes differing only inside `__DATA`, where each cache sorted method lists
   its own way. Its SHA-1 is AppleDB's, 366b28e9...; api.ipsw.me lists a wrong one beside the right MD5.
 
 Translation: iPod 53 function entries (45 trampolines, 8 left native), VoiceDial 98 (97 and 1); the
 translator's discovery covers 99.36% and 99.68% of their Thumb code (the rest is two 2-byte scraps).
+
+### VoiceDial's stored fixup table (no iPhone 4 download)
+
+Stephen approved this on 2026-12-14: use a stored table unless the pointer locations or the hash do not
+match. `scripts/armv6_421/voicedial_fixups.json` (18 KB, referenced as `fixup_table` in `targets.json`)
+is the two-copy diff's result for the 3GS cache's VoiceDial, generated from the two copies by
+`standalone_dylib.py --write-table`, never by hand. It holds **offsets and fixup records only, no Apple
+code or data**: for each kind of word, the file offsets in the extract where the two caches' copies
+differ (1,040 TEXT-to-DATA PC deltas, 281 pointers into `__TEXT`, 108 into `__DATA`, 269 bind targets,
+96 uniqued selector strings, 400 words of Objective-C metadata handled by the walk); the two caches'
+address shifts; the SHA-1 of the 3GS extract it applies to (20fc7005...), with the SHA-1s of both caches,
+of the reference extract, and the git blob of `extract_dsc_dylib.py` and `inspect_dsc.py` that made it;
+and the result it must give (the standalone file's SHA-1, 392ee26c..., and the rebase, bind and fixup
+counts). The bind entries themselves come from the extract's own bind information, as before.
+
+At build time (`build_421.py`, and the same check in `firmware_421.sh`), VoiceDial is extracted from the
+3GS cache, which the base build downloads anyway, and the table is used only if:
+
+1. the extract's SHA-1 is the table's;
+2. every recorded location holds a word of its kind in that extract: a pointer into `__TEXT` or `__DATA`
+   inside that segment, a PC delta that reaches `__DATA` from `__TEXT`, a bind target in the bind table,
+   a uniqued selector whose string the image has, Objective-C metadata the walk reaches; the kind
+   `standalone_dylib.py` derives for each location is the table's; and every `__DATA` word that points
+   into the image is listed (the check the two-copy method makes on unchanged words);
+3. the result has the recorded SHA-1.
+
+Then the standalone VoiceDial is made from the table and the 3GS cache alone (`build_421.py` prints
+"VoiceDial: made standalone from the stored fixup table ..."). If any check fails, the build falls back
+on its own to today's two-copy method and says why in one sentence. `firmware_421.sh --voice-control`
+for the iPhone 3G runs the same check right after extracting the 3GS firmware: it fetches the iPhone 4
+IPSW (624 MiB) only when the check fails, for example after a change to `extract_dsc_dylib.py` that
+changes the extract, and prints which way it went. Without `--voice-control`, or without the iPhone 3G
+among the devices, it does neither, as before. The iPod plug-in's path is unchanged: its two caches (the
+iPod touch 3G's and the 3GS's) are the base build's own.
+
+To regenerate the table (only after a deliberate change to the extraction or to `standalone_dylib.py`),
+with both caches present:
+
+```
+python3 scripts/armv6_421/standalone_dylib.py --a <3GS extract> --b <iPhone 4 extract> \
+    --cache-a <votdiff>/3gs_4.2.1/tmp_rootfs/dyld_shared_cache_armv7 --out /tmp/VoiceDial \
+    --write-table scripts/armv6_421/voicedial_fixups.json \
+    --cache-b <votdiff>/iphone3-1_4.2.1/tmp_rootfs/dyld_shared_cache_armv7 \
+    --image /System/Library/VoiceServices/PlugIns/VoiceDial.vsplugin/VoiceDial --sources 3gs_4.2.1 iphone3-1_4.2.1
+```
+
+It writes the table only after checking that the table reproduces the two-copy output byte for byte.
+
+Checked on 2026-12-14 (branch `vot2g-vc421-voicedial-table`, from `publish/421` at 5a996f9), with a
+votdiff folder that has no iPhone 4 cache at all: the table-built standalone VoiceDial is byte-identical
+to the two-copy one (SHA-1 392ee26c...), the translated VoiceDial too (b0b09815...), all 68 translated
+binaries are identical, and so are both targets' option-on install trees (every path, mode and SHA-1:
+2,738 files for the iPhone 3G, 2,529 for the iPod touch 2G), their manifests and their payload tars
+(packed with the bootstrap's code, without the first-boot job: iPhone 3G 2015d4e5..., iPod touch 2G
+10d6bbc6...), compared with a build of 5a996f9. Option-off builds are unchanged (trees, manifests,
+`optional/`, build output and tars: 4b1f935b..., 1542f4f4...). `verify_421.py --skip-difftest` passes for
+both targets with and without the option (`link_check` 65 and 65, 62 and 63 binaries, 0 failing). The
+difftest was not rerun: no translated binary changed. `test_fixup_table.py` covers the table path against
+the two-copy path, a tampered extract taking the fallback, tampered pointer locations and tampered tables
+with the hash check passed, `--check-cache`, `build_421.py`'s choice, and `firmware_421.sh`'s choice in
+dry runs.
 
 ## Recognition data: English (US) only
 
@@ -148,8 +212,9 @@ Without the option: RESULT PASS for both targets, `link_check` 62 and 63 binarie
 "Voice Control off" check OK; built again after an option-on build (`--skip-existing`), the trees are still
 identical to `publish/421`'s.
 
-Tests: `test_device_plist.py` 45 passed, 0 failed (30 before; the new ones cover the option, including that
-the default plist is byte-for-byte the old patch and that each check fails on the other mode's plist);
+Tests: `test_fixup_table.py` 40 passed, 0 failed (the stored table, above); `test_device_plist.py` 45 passed,
+0 failed (30 before; the new ones cover the option, including that the default plist is byte-for-byte the
+old patch and that each check fails on the other mode's plist);
 `test_firstboot.sh` 117/0, `test_live_install_ssh.sh` 59/0, `test_live_install_stash.sh` 143/0,
 `test_restore_hooks.sh` 70 PASS/0 FAIL, `test_tool_paths.sh` 21/21. `firmware_421.sh --voice-control`'s new
 step (`extract_cache_only`) was run for real with Legacy iOS Kit's dmg and hfsplus on the iPhone 4 IPSW: the

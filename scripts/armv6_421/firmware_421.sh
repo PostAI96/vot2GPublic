@@ -11,9 +11,10 @@
 #   <out>/3gs_4.2.1/...                      the same for the iPhone 3GS (ARMv7)
 #   <out>/iphone1-2_4.2.1/rootfs/            the target's whole root filesystem, and rootfs_listing.txt
 #   <out>/ipod2_4.2.1/rootfs/                (find . | sort), for the link check and the staging
-#   <out>/iphone3-1_4.2.1/tmp_rootfs/dyld_shared_cache_armv7   only with --voice-control and the iPhone 3G:
-#                                            the iPhone 4's (iPhone3,1) 4.2.1 shared cache, the second copy
-#                                            of VoiceDial.vsplugin that build_421.py --voice-control yes diffs
+#   <out>/iphone3-1_4.2.1/tmp_rootfs/dyld_shared_cache_armv7   only with --voice-control and the iPhone 3G,
+#                                            and only when the 3GS's VoiceDial.vsplugin does not match the stored
+#                                            fixup table: the iPhone 4's (iPhone3,1) 4.2.1 shared cache, the second
+#                                            copy of VoiceDial.vsplugin that build_421.py --voice-control yes diffs
 #
 # The same paths and lists as votdiff/_tools/extract.sh. The ARMv7 parts are read with Legacy iOS
 # Kit's hfsplus tool instead of mounting (as scripts/vot2g/firmware.sh does for 3.1.3); the targets'
@@ -27,8 +28,10 @@
 # --device iPhone1,2 or iPod2,1 (repeatable; default both): which targets' firmware to get. Both
 # ARMv7 sources are always needed (the framework extractor compares them). --ipsw FILE: your own copy
 # of any of the IPSWs, recognised by its SHA-1. Default --out: vot/421 in this checkout.
-# --voice-control (for bootstrap_421.sh --voice-control yes): with the iPhone 3G among the devices, also
-# gets the iPhone 4's 4.2.1 IPSW (iPhone3,1 8C148, 624 MiB) and keeps only its shared cache.
+# --voice-control (for bootstrap_421.sh --voice-control yes): with the iPhone 3G among the devices, checks
+# the 3GS cache's VoiceDial.vsplugin against the stored fixup table (voicedial_fixups.json); only if it
+# does not match, also gets the iPhone 4's 4.2.1 IPSW (iPhone3,1 8C148, 624 MiB) and keeps only its
+# shared cache, for the two-copy method.
 set -uo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=scripts/vot2g/lib.sh
@@ -189,6 +192,28 @@ extract_cache_only() { # <device> <dir name>
     ok "$1 shared cache in $B/tmp_rootfs"
 }
 
+# --voice-control, iPhone 3G: does VoiceDial.vsplugin need the iPhone 4's cache? Not when the 3GS
+# cache's copy (extracted above) is the one the stored fixup table (voicedial_fixups.json) was made
+# for: same SHA-1 and every recorded pointer location as recorded (standalone_dylib.py --check-cache,
+# the same check build_421.py makes). Returns 0 (needed) or 1 (not needed), and says which.
+voicedial_needs_iphone4() {
+    local C="$OUT/3gs_4.2.1/tmp_rootfs/dyld_shared_cache_armv7" T="$HERE/voicedial_fixups.json" why rc
+    if [[ $VOT2G_DRY_RUN == 1 && ! -s $C ]]; then
+        info "[dry-run] python3 -I -B $HERE/standalone_dylib.py --table $T --check-cache --cache-a $C"
+        info "VoiceDial: the iPhone 4 firmware below is fetched only if the iPhone 3GS copy does not match the stored fixup table."
+        return 0
+    fi
+    why="$(py "$HERE/standalone_dylib.py" --table "$T" --check-cache --cache-a "$C" 2>&1)"; rc=$?
+    if (( rc == 0 )); then
+        ok "VoiceDial: the iPhone 3GS copy matches the stored fixup table, so the iPhone 4 firmware is not needed."
+        return 1
+    fi
+    (( rc == 3 )) || die "checking VoiceDial against the stored fixup table failed: $why"
+    why="$(printf '%s\n' "$why" | sed -n 's/^TABLE MISMATCH: //p' | head -n 1)"
+    info "VoiceDial: the iPhone 3GS copy does not match the stored fixup table ($why), so the iPhone 4 firmware is fetched to diff two copies."
+    return 0
+}
+
 # ARMv6 target: the whole root filesystem and its listing.
 extract_target() { # <device> <dir name>
     local B="$OUT/$2" MARK="$OUT/$2/.vot2g-extracted"
@@ -242,6 +267,9 @@ for d in "${DEVICES[@]}"; do
     case "$d" in iPhone1,2) extract_target iPhone1,2 iphone1-2_4.2.1 ;; iPod2,1) extract_target iPod2,1 ipod2_4.2.1 ;; esac
 done
 if (( VOICE_CONTROL )); then
-    for d in "${DEVICES[@]}"; do [[ $d == iPhone1,2 ]] && extract_cache_only iPhone3,1 iphone3-1_4.2.1; done
+    for d in "${DEVICES[@]}"; do
+        [[ $d == iPhone1,2 ]] || continue
+        voicedial_needs_iphone4 && extract_cache_only iPhone3,1 iphone3-1_4.2.1
+    done
 fi
 echo "FIRMWARE 4.2.1 READY: $OUT"
