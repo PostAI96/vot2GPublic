@@ -180,7 +180,8 @@ if [[ $VOT2G_DRY_RUN == 1 ]]; then
     say "NOTE: dry run only."
     exit 0
 fi
-MODEL="$(ph 'uname -a' 2>/dev/null | awk '{ print $NF }')"
+# (uname -a ends "... iPhone1,1 arm M68AP Darwin": the board is the word ending in AP)
+MODEL="$(ph 'uname -a' 2>/dev/null | tr ' ' '\n' | grep -E '^[A-Z][0-9]+AP$' | tail -1)"
 case "$MODEL" in
     M68AP) NAME="original iPhone" ;; N82AP) NAME="iPhone 3G" ;; N45AP) NAME="first generation iPod touch" ;;
     N72AP) NAME="second generation iPod touch" ;; *) NAME="device $MODEL" ;;
