@@ -10,7 +10,8 @@
 # branches were before setup existed, BSIold a Braille Screen Input branch without --device, 421nostash a 421
 # whose live_install.sh has no --check-space or --stash (its stub answers --check-space with TEST_ROOM_RC, or
 # TEST_STASH_ROOM_RC with --stash: 0 room, 3 no room, 1 failed), 313fb and 421fb
-# 313 and 421 with the first-boot options --triple-click and --voiceover-on). Legacy iOS Kit is a stub too, with
+# 313 and 421 with the first-boot options --triple-click and --voiceover-on, 313zv 313fb plus --zoom and
+# --voice-control, 421vc 421fb plus --voice-control). Legacy iOS Kit is a stub too, with
 # an sshpass stub that records how it was called and answers with TEST_FB_OUT and exit status TEST_FB_RC
 # (it never runs ssh); with TEST_FB_JOB_RC it answers as the device's shell does after running the
 # first-boot job, with the status line "VOT2G_FB_RC=<TEST_FB_JOB_RC>". Device detection always comes from
@@ -133,6 +134,16 @@ make_origin() {
     stub_boot "$w/scripts/armv6_421/bootstrap_421.sh" --lik-dir --device --ipsw --ipsw-dir --triple-click --voiceover-on
     stub_scripts "$w" 1
     git -C "$w" add -A && git -C "$w" commit -qm 421fb
+    git -C "$w" checkout -q --orphan 313zv && git -C "$w" rm -rqf .
+    stub_boot "$w/bootstrap.sh" --lik-dir --device --touch-typing --secure-character --direct-touch-typing \
+        --ipsw-3gs --ipsw-2g --ipsw-ipad --ipsw-target --ipsw-dir --triple-click --voiceover-on --zoom --voice-control
+    stub_scripts "$w" 1
+    git -C "$w" add -A && git -C "$w" commit -qm 313zv
+    git -C "$w" checkout -q --orphan 421vc && git -C "$w" rm -rqf .
+    stub_boot "$w/bootstrap.sh" --lik-dir --touch-typing --direct-touch-typing
+    stub_boot "$w/scripts/armv6_421/bootstrap_421.sh" --lik-dir --device --ipsw --ipsw-dir --triple-click --voiceover-on --voice-control
+    stub_scripts "$w" 1
+    git -C "$w" add -A && git -C "$w" commit -qm 421vc
     git -C "$w" checkout -q --orphan 421nostash && git -C "$w" rm -rqf .
     stub_boot "$w/bootstrap.sh" --lik-dir --touch-typing --direct-touch-typing
     stub_boot "$w/scripts/armv6_421/bootstrap_421.sh" --lik-dir --device --ipsw --ipsw-dir
@@ -614,6 +625,94 @@ rc 1; has "STOPPED: --voiceover, --direct-touch-typing, --braille-screen-input a
 end
 
 for bad in "--triple-click maybe" "--voiceover-on 1"; do
+    begin "bad option: $bad"
+    # shellcheck disable=SC2086
+    setup_run none no '' --dry-run $bad
+    rc 1; has "STOPPED: ${bad%% *} takes yes or no"
+    end
+done
+
+# ---------------------------------------------------------------- Zoom and Voice Control (--zoom, --voice-control)
+ZQ="Add Zoom, to magnify the screen, which is experimental and not yet tried on a device?"
+VQ_IPHONE313="Add Voice Control, to play music or call someone by speaking while you hold the Home button, which is experimental, not yet tried on a device, and downloads two more Apple IPSWs, about 588 MiB, to build it?"
+VQ_IPOD313="Add Voice Control, to play music by speaking while you hold the Home button, which is experimental, not yet tried on a device, needs a headset with a microphone on the iPod touch 2nd generation, and downloads one more Apple IPSW, about 282 MiB, to build it?"
+VQ_IPHONE421="Add Voice Control, to play music or call someone by speaking while you hold the Home button, which is experimental and not yet tried on a device?"
+VQ_IPOD421="Add Voice Control, to play music by speaking while you hold the Home button, which is experimental, not yet tried on a device, and needs a headset with a microphone on the iPod touch 2nd generation?"
+# before <first> <second>: both are in the output, the first one earlier
+before() {
+    local a b
+    a="$(grep -nF -- "$1" <<< "$OUT" | head -1 | cut -d: -f1)"; b="$(grep -nF -- "$2" <<< "$OUT" | head -1 | cut -d: -f1)"
+    [[ -n $a && -n $b && $a -lt $b ]] || fail "\"$1\" is not asked before \"$2\""
+}
+begin "Zoom and Voice Control on 3.1.3: asked after the features, default no, the bootstrap command unchanged"
+fb_run 313zv 421vc '' --dry-run --yes --device iPhone1,1
+rc 0; has "$ZQ"; has "$VQ_IPHONE313"
+before "Add Direct Touch Typing" "$ZQ"; before "$ZQ" "$VQ_IPHONE313"; before "$VQ_IPHONE313" "Set Triple-click Home"
+has "iPhone 2G, iOS 3.1.3, branch 313zv, VoiceOver as in 3.1.3, Direct Touch Typing no, Zoom no, Voice Control no, Triple-click Home for VoiceOver no, VoiceOver on at the first boot no, firmware downloaded automatically. Continue?"
+has "$CLONE/worktrees/313zv/bootstrap.sh --lik-dir $T/lik --device iPhone1,1 --touch-typing no --secure-character no --direct-touch-typing no --triple-click no --voiceover-on no --ipsw-dir $CLONE/firmware --yes"
+hasnt "--zoom"; hasnt "--voice-control"
+end
+
+begin "Zoom and Voice Control answered yes are passed on"
+fb_run 313zv 421vc '1\n1\n\nyes\nyes\n\n\nyes\n' --dry-run
+rc 0; has "Zoom yes, Voice Control yes, Triple-click Home for VoiceOver no"
+has "$CLONE/worktrees/313zv/bootstrap.sh --lik-dir $T/lik --device iPhone1,1 --touch-typing no --secure-character no --direct-touch-typing no --zoom yes --voice-control yes --triple-click no --voiceover-on no --ipsw-dir $CLONE/firmware"
+end
+
+begin "--zoom and --voice-control from flags are not asked; only yes is passed on"
+fb_run 313zv 421vc '' --dry-run --yes --device iPhone1,2 --os 3.1.3 --zoom yes --voice-control no
+rc 0; hasnt "Add Zoom"; hasnt "Add Voice Control"; has "Zoom yes, Voice Control no"
+has "--direct-touch-typing no --zoom yes --triple-click no"; hasnt "--voice-control"
+end
+
+begin "Voice Control on 3.1.3 for the iPod touch 2nd generation: the headset microphone"
+fb_run 313zv 421vc '' --dry-run --yes --device iPod2,1 --os 3.1.3
+rc 0; has "$ZQ"; has "$VQ_IPOD313"; hasnt "--voice-control"
+end
+
+begin "Voice Control is never offered for the iPod touch 1st generation, and --voice-control yes is refused"
+OUT="$(VOT2G_BRANCH_PIEZO=313zv; export VOT2G_BRANCH_PIEZO; fb_run 313zv 421vc '' --dry-run --yes --device iPod1,1; echo "$OUT")"
+RC="$(sed -n 's/^RC=//p' <<< "$OUT" | tail -1)"
+rc 0; has "$ZQ"; hasnt "Add Voice Control"; hasnt "Voice Control no"; hasnt "--voice-control"
+OUT="$(VOT2G_BRANCH_PIEZO=313zv; export VOT2G_BRANCH_PIEZO; fb_run 313zv 421vc '' --dry-run --yes --device iPod1,1 --voice-control yes; echo "$OUT")"
+RC="$(sed -n 's/^RC=//p' <<< "$OUT" | tail -1)"
+rc 1; has "STOPPED: Voice Control needs a microphone, and the iPod touch 1st generation has none, so it cannot be added"
+end
+
+begin "Voice Control on 4.2.1, no Zoom question"
+fb_run 313zv 421vc '2\n\nyes\n\n\nyes\n' --dry-run
+rc 0; has "$VQ_IPHONE421"; hasnt "Add Zoom"; hasnt "The 4.2.1 build has no optional features yet"
+before "$VQ_IPHONE421" "Set Triple-click Home"
+has "iPhone 3G, iOS 4.2.1, branch 421vc, Voice Control yes, Triple-click Home for VoiceOver no, VoiceOver on at the first boot no, firmware downloaded automatically. Continue?"
+has "scripts/armv6_421/bootstrap_421.sh --lik-dir $T/lik --device iPhone1,2 --voice-control yes --triple-click no --voiceover-on no --ipsw-dir $CLONE/firmware"
+fb_run 313zv 421vc '' --dry-run --yes --device iPod2,1 --os 4.2.1
+rc 0; has "$VQ_IPOD421"; has "Voice Control no"
+has "bootstrap_421.sh --lik-dir $T/lik --device iPod2,1 --triple-click no --voiceover-on no --ipsw-dir $CLONE/firmware --yes"
+hasnt "--voice-control"
+end
+
+begin "--zoom on 4.2.1 is refused"
+fb_run 313zv 421vc '' --dry-run --yes --device iPhone1,2 --os 4.2.1 --zoom yes
+rc 1; has "STOPPED: --zoom applies to 3.1.3 builds only; the 4.2.1 build has no Zoom"
+end
+
+begin "branches without Zoom or Voice Control are neither asked nor passed them"
+setup_run none no '' --dry-run --yes --device iPhone1,1
+rc 0; hasnt "Add Zoom"; hasnt "Add Voice Control"; hasnt "Zoom no"; hasnt "Voice Control no"
+fb_run 313fb 421fb '' --dry-run --yes --device iPhone1,2 --os 4.2.1
+rc 0; hasnt "Add Voice Control"; hasnt "Voice Control no"; hasnt "--voice-control"
+setup_run none no '' --dry-run --yes --device iPhone1,1 --zoom no --voice-control no
+rc 0; hasnt "--zoom"; hasnt "--voice-control"
+end
+
+begin "--zoom yes or --voice-control yes on a branch without them is refused"
+setup_run none no '' --dry-run --yes --device iPhone1,1 --zoom yes
+rc 1; has "STOPPED: branch 313 has no Zoom yet (its bootstrap has no --zoom)"
+setup_run none no '' --dry-run --yes --device iPhone1,2 --os 4.2.1 --voice-control yes
+rc 1; has "STOPPED: branch 421 has no Voice Control yet (its bootstrap has no --voice-control)"
+end
+
+for bad in "--zoom maybe" "--voice-control 1"; do
     begin "bad option: $bad"
     # shellcheck disable=SC2086
     setup_run none no '' --dry-run $bad

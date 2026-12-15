@@ -39,7 +39,12 @@ iPod touch on 4.2.1 when run by hand.
    instead of `313`, after checking that it has every option already chosen. (A `313` branch whose own
    bootstrap has `--braille-screen-input` is asked directly, with no change of branch.) If the branch has
    no secure character sound (the public `313` before this change), the second choice says Touch Typing
-   only. 4.2.1: none, and setup says so, unless the branch has the first-boot settings below. Last, on
+   only. 4.2.1: none, and setup says so, unless the branch has Voice Control or the first-boot settings
+   below. Then, when the final branch's bootstrap has them, Zoom yes or no (3.1.3) and Voice Control yes or
+   no (3.1.3 and 4.2.1; never for the iPod touch 1st generation, which has no microphone, and the question
+   says the iPod touch 2nd generation needs a headset with a microphone); both default no, both are
+   experimental, and only a yes is passed to the bootstrap (`--zoom yes`, `--voice-control yes`), so with
+   both no the bootstrap command is exactly what it was before they existed. Last, on
    both versions, when the final branch's bootstrap has `--triple-click` and `--voiceover-on`: Triple-click
    Home set to turn VoiceOver on and off from the first boot, yes or no, then VoiceOver already on at the
    first boot, yes or no (both default no; asked after Braille Screen Input, so they are checked against
@@ -65,8 +70,9 @@ iPod touch on 4.2.1 when run by hand.
    --secure-character yes|no --direct-touch-typing yes|no [--ipsw-3gs --ipsw-2g --ipsw-ipad --ipsw-target
    FILE] --ipsw-dir <clone>/firmware [--yes]` (`BSI-Legacy` the same plus `--braille-screen-input yes`;
    `vot2g-piezo` the same plus `--piezo-earcons yes|no --braille-screen-input yes|no`), plus
-   `--triple-click yes|no --voiceover-on yes|no` on a branch whose bootstrap has them (3.1.3 and 4.2.1).
-   `421`: `scripts/armv6_421/bootstrap_421.sh --lik-dir <dir> --device <model> [--ipsw FILE ...]
+   `--triple-click yes|no --voiceover-on yes|no` on a branch whose bootstrap has them (3.1.3 and 4.2.1),
+   and `--zoom yes` or `--voice-control yes` only when that was the answer.
+   `421`: `scripts/armv6_421/bootstrap_421.sh --lik-dir <dir> --device <model> [--voice-control yes] [--ipsw FILE ...]
    --ipsw-dir <clone>/firmware [--yes]`. The 4.2.1 build needs macOS for now (its firmware step copies
    the device's system volume from an `hdiutil` mount). Options a branch does not have are not
    passed. Anything after `--` on setup's command line goes to the bootstrap unchanged.
@@ -284,6 +290,14 @@ Both are optional, and need only Python 3 (sharing also needs the GitHub command
   has it; Return is no. When `BSI-Legacy` is used after yes: "Braille Screen Input is built from branch
   BSI-Legacy, which is branch 313 plus Braille Screen Input, so setup builds from that branch, in
   <clone>/worktrees/BSI-Legacy."; on `vot2g-piezo` it builds directly in `<clone>/worktrees/vot2g-piezo`.)
+- "Add Zoom, to magnify the screen, which is experimental and not yet tried on a device?" (3.1.3, when
+  the branch has `--zoom`; Return is no)
+- "Add Voice Control, to play music or call someone by speaking while you hold the Home button, which is
+  experimental, not yet tried on a device, and downloads two more Apple IPSWs, about 588 MiB, to build it?"
+  (when the branch has `--voice-control`; Return is no. That is the iPhones on 3.1.3; on 4.2.1 it downloads
+  nothing more. For the iPod touch 2nd generation it says "to play music by speaking" and that it needs a
+  headset with a microphone, and on 3.1.3 one more IPSW, about 282 MiB. Never asked for the iPod touch
+  1st generation.)
 - "Set Triple-click Home to turn VoiceOver on and off, from the first boot?" (when the branch has
   `--triple-click`; Return is no)
 - "Have VoiceOver already on at the first boot, so the device talks straight away?" (when the branch has

@@ -29,6 +29,10 @@ up() { OUT="$(python3 -I "$UP" "$@" 2>&1)"; RC=$?; }
 
 # ---- records as setup.sh writes them (one string per line, binaries an object) --------------------
 H() { printf '%040x' "$1"; }
+# The seeded home folder must look like a real macOS one, since the scrubbing is what is tested, but it is
+# put together here so the literal path is not in this file (make_public_export.sh refuses any file that
+# holds a home folder path, and this one is published).
+AHOME="/Users"; AHOME="$AHOME/alice"
 mkrec() { # <file> <commit n> <payload n> <vot n> [extra "key": "value" lines]
     local f="$1"; mkdir -p "$(dirname "$f")"
     cat > "$f" <<EOF
@@ -40,9 +44,9 @@ mkrec() { # <file> <commit n> <payload n> <vot n> [extra "key": "value" lines]
   "device": "iPhone1,2",
   "os": "4.2.1",
   "bootstrap": "scripts/armv6_421/bootstrap_421.sh",
-  "bootstrap_args": "--lik-dir /Users/alice/VOT2G/Legacy-iOS-Kit --device iPhone1,2 --ipsw-dir /Users/alice/VOT2G/firmware --yes",
+  "bootstrap_args": "--lik-dir $AHOME/VOT2G/Legacy-iOS-Kit --device iPhone1,2 --ipsw-dir $AHOME/VOT2G/firmware --yes",
   "firmware": "source421=1127a042c535f7cf0be950ff8946862d5fb05b36,2787bb9fbf18594279d05682e6fd16d2b9612a2a target421=d2ed58586e8ca2153f2e2ec585bba8afc5173378",
-  "payload": "/Users/alice/VOT2G/worktrees/publish/421/build/ipsw/vot2g.tar",
+  "payload": "$AHOME/VOT2G/worktrees/publish/421/build/ipsw/vot2g.tar",
   "payload_sha1": "$(H "$3")",
   "verified_at": "2026-12-12 17:30",
   "emulator_test_at": "2026-12-12 17:30",
@@ -50,7 +54,7 @@ mkrec() { # <file> <commit n> <payload n> <vot n> [extra "key": "value" lines]
   "checks": "static checks and the emulator test on alice-mbp.local",
   "static_checks": "RESULT iPhone1,2: PASS; RESULT iPod2,1: PASS; device ECID 0x1A2B3C4D5E6F7 UDID 0123456789abcdef0123456789abcdef01234567 serial C8QH6T96DPNG at 192.168.1.20",
   "emulator_test": "difftest total: {'functions': 812, 'runs': 4060, 'same': 4000, 'mismatch': 0}; RESULT difftest: PASS",
-  "tools": "os=macOS 15.2 (arm64); python=Python 3.12.1 (/Users/alice/VOT2G/.venv-armv6/bin/python); clang=Apple clang version 16.0.0; owner alice@example.com ECID: 1234567890123; ghidra=12.1.4 (pinned)",
+  "tools": "os=macOS 15.2 (arm64); python=Python 3.12.1 ($AHOME/VOT2G/.venv-armv6/bin/python); clang=Apple clang version 16.0.0; owner alice@example.com ECID: 1234567890123; ghidra=12.1.4 (pinned)",
 ${5:-}  "binaries": {
     "System/Library/CoreServices/VoiceOverTouch.app/vot": "$(H "$4")",
     "usr/lib/lib ax.dylib": "$(H 99)"

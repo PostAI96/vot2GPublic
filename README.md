@@ -21,9 +21,11 @@ iPhone 3G and iPod touch 2nd generation whether you want iOS 3.1.3 or 4.2.1. The
 optional additions, each of which defaults to no, so pressing Return throughout builds VoiceOver as it
 was: for iPhone OS 3.1.3, the iPhone OS 3.2 enhancements (Touch Typing and the secure character sound,
 which downloads the iPad's iPhone OS 3.2 firmware to build them), Direct Touch Typing, Piezo Earcons (for
-the first generation iPod touch), and Braille Screen Input; and, for 3.1.3 and 4.2.1 alike, Triple-click
-Home set to turn VoiceOver on and off, and VoiceOver already on at the first boot, so the device talks
-without anyone finding the Accessibility settings first. It reads everything back once, downloads
+the first generation iPod touch), Braille Screen Input, and Zoom; and, for 3.1.3 and 4.2.1 alike, Voice
+Control (not for the first generation iPod touch, which has no microphone; the second generation needs a
+headset with a microphone; Zoom and Voice Control are experimental and not yet tried on a device),
+Triple-click Home set to turn VoiceOver on and off, and VoiceOver already on at the first boot, so the
+device talks without anyone finding the Accessibility settings first. It reads everything back once, downloads
 Apple's firmware, builds, and offers to
 install: on top of a jailbroken device (keeping your apps and data), after jailbreaking it with Legacy
 iOS Kit, or by a clean restore, which erases the device and is never done without you typing yes.
@@ -45,8 +47,9 @@ Settings, General, Accessibility. On iOS 4.2.1, the custom IPSW used for a clean
 lockdownd so the iPhone 3G and iPod touch 2nd generation report their accessibility support and languages
 again, which may bring the button back; that has not been tested yet.
 
-Every question also has an option, so setup can run unattended; `./setup.sh --help` lists them, and
-`--dry-run` shows every step without doing it. docs/setup.md describes the whole flow.
+Every question also has an option, so setup can run unattended, such as `--zoom yes|no` and
+`--voice-control yes|no` (both default no); `./setup.sh --help` lists them, and `--dry-run` shows every
+step without doing it. docs/setup.md describes the whole flow.
 
 Building for iOS 4.2.1 needs a Mac for now: one firmware step copies the device's system volume with
 macOS's own disk tools.

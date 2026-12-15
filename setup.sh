@@ -20,6 +20,13 @@
 #                          vot2g-piezo for the iPod touch 1st generation, or BSI-Legacy otherwise
 #   --piezo-earcons yes|no         iPod touch 1st generation on 3.1.3: play VoiceOver earcons through
 #                          the internal piezo buzzer (default no), built from vot2g-piezo
+#   --zoom yes|no          3.1.3 builds: Zoom, which magnifies the screen (default no; EXPERIMENTAL, not
+#                          yet tried on a device). Offered when the build branch's bootstrap has --zoom
+#   --voice-control yes|no 3.1.3 and 4.2.1 builds: Voice Control, which plays music, or on an iPhone calls
+#                          someone, by speaking while you hold the Home button (default no; EXPERIMENTAL,
+#                          not yet tried on a device). Offered when the build branch's bootstrap has
+#                          --voice-control, never for the iPod touch 1st generation, which has no
+#                          microphone; the iPod touch 2nd generation needs a headset with a microphone
 #   --triple-click yes|no  Triple-click Home set to toggle VoiceOver from the first boot (default no)
 #   --voiceover-on yes|no  VoiceOver already running at the first boot (default no). Both are offered
 #                          when the build branch's bootstrap has them, on 3.1.3 and 4.2.1. The device
@@ -75,7 +82,7 @@ SETUP_HOME="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=setup/lib.sh
 source "$SETUP_HOME/setup/lib.sh"
 
-DEVICE=""; OS=""; VOICEOVER=""; DTT=""; BSI=""; PIEZO=""; TRIPLE=""; VOON=""; INSTALL=""; NO_DETECT=0; PORT="${VOT2G_PHONE_PORT:-2222}"; STASH=0; REBUILD=0; UPLOAD=0
+DEVICE=""; OS=""; VOICEOVER=""; DTT=""; BSI=""; PIEZO=""; ZOOM=""; VC=""; TRIPLE=""; VOON=""; INSTALL=""; NO_DETECT=0; PORT="${VOT2G_PHONE_PORT:-2222}"; STASH=0; REBUILD=0; UPLOAD=0
 WORKTREES=""; SETUP_LIK_DIR=""; FW_PATHS=(); PASS=()
 while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -85,6 +92,8 @@ while [[ $# -gt 0 ]]; do
         --direct-touch-typing) DTT="${2:-}"; shift 2 ;;
         --braille-screen-input) BSI="${2:-}"; shift 2 ;;
         --piezo-earcons) PIEZO="${2:-}"; shift 2 ;;
+        --zoom) ZOOM="${2:-}"; shift 2 ;;
+        --voice-control) VC="${2:-}"; shift 2 ;;
         --triple-click) TRIPLE="${2:-}"; shift 2 ;;
         --voiceover-on) VOON="${2:-}"; shift 2 ;;
         --firmwarePath|--firmware-path) FW_PATHS+=("${2:-}"); shift 2 ;;
@@ -109,6 +118,8 @@ case "$VOICEOVER" in ""|3.1.3|3.2) ;; *) die "--voiceover takes 3.1.3 or 3.2" ;;
 case "$DTT" in ""|yes|no) ;; *) die "--direct-touch-typing takes yes or no" ;; esac
 case "$BSI" in ""|yes|no) ;; *) die "--braille-screen-input takes yes or no" ;; esac
 case "$PIEZO" in ""|yes|no) ;; *) die "--piezo-earcons takes yes or no" ;; esac
+case "$ZOOM" in ""|yes|no) ;; *) die "--zoom takes yes or no" ;; esac
+case "$VC" in ""|yes|no) ;; *) die "--voice-control takes yes or no" ;; esac
 case "$TRIPLE" in ""|yes|no) ;; *) die "--triple-click takes yes or no" ;; esac
 case "$VOON" in ""|yes|no) ;; *) die "--voiceover-on takes yes or no" ;; esac
 case "$INSTALL" in ""|on-top|stash|jailbreak|restore|ipsw|none) ;; *) die "--install takes on-top, stash, jailbreak, restore, ipsw or none" ;; esac
@@ -252,7 +263,7 @@ use_branch() { # <branch>: build from it, in worktrees/<branch>, with the option
     CAP_KNOWN=1; [[ -n $BOOT_TEXT ]] || CAP_KNOWN=0
     if (( CAP_KNOWN )); then
         CAP_DEVICE=0; CAP_TT=0; CAP_SC=0; CAP_DTT=0; CAP_BSI=0; CAP_PIEZO=0; CAP_TARGET_IPSW=0; CAP_IPSW_DIR=0
-        CAP_TRIPLE=0; CAP_VOON=0
+        CAP_TRIPLE=0; CAP_VOON=0; CAP_ZOOM=0; CAP_VC=0
         has_flag "$BOOT_TEXT" --device && CAP_DEVICE=1
         has_flag "$BOOT_TEXT" --touch-typing && CAP_TT=1
         has_flag "$BOOT_TEXT" --secure-character && CAP_SC=1
@@ -263,10 +274,12 @@ use_branch() { # <branch>: build from it, in worktrees/<branch>, with the option
         has_flag "$BOOT_TEXT" --ipsw-dir && CAP_IPSW_DIR=1
         has_flag "$BOOT_TEXT" --triple-click && CAP_TRIPLE=1
         has_flag "$BOOT_TEXT" --voiceover-on && CAP_VOON=1
+        has_flag "$BOOT_TEXT" --zoom && CAP_ZOOM=1
+        has_flag "$BOOT_TEXT" --voice-control && CAP_VC=1
     elif [[ $OS == 3.1.3 ]]; then
         # Nothing to read (dry run on a clone without the branch): assume what 3.1.3 builds offer.
         CAP_DEVICE=1; CAP_TT=1; CAP_SC=1; CAP_DTT=1; CAP_BSI=0; CAP_PIEZO=0; CAP_TARGET_IPSW=1; CAP_IPSW_DIR=1
-        CAP_TRIPLE=0; CAP_VOON=0
+        CAP_TRIPLE=0; CAP_VOON=0; CAP_ZOOM=0; CAP_VC=0
         if [[ $BRANCH == "$(piezo_branch)" ]]; then
             CAP_BSI=1; CAP_PIEZO=1
             say "Setup cannot read branch $BRANCH here, so it assumes Touch Typing, the secure character sound, Direct Touch Typing, Piezo Earcons and Braille Screen Input."
@@ -275,7 +288,7 @@ use_branch() { # <branch>: build from it, in worktrees/<branch>, with the option
         fi
     else
         CAP_DEVICE=1; CAP_TT=0; CAP_SC=0; CAP_DTT=0; CAP_BSI=0; CAP_PIEZO=0; CAP_TARGET_IPSW=0; CAP_IPSW_DIR=1
-        CAP_TRIPLE=0; CAP_VOON=0
+        CAP_TRIPLE=0; CAP_VOON=0; CAP_ZOOM=0; CAP_VC=0
     fi
     return 0
 }
@@ -343,12 +356,38 @@ if [[ $OS == 3.1.3 ]]; then
             [[ $BUILD_DEV == iPhone1,1 ]] || (( CAP_DEVICE )) || die "branch $BRANCH builds for the iPhone 2G only so far, so it cannot build for the $(dev_name "$DEVICE") yet; branch $MAIN_BRANCH can, without Braille Screen Input"
         fi
     elif [[ $BSI == yes ]]; then die "branch $BRANCH has no Braille Screen Input, and this clone has no branch $BSI_BRANCH with it"; fi
-elif (( CAP_TRIPLE || CAP_VOON )); then
+elif (( CAP_TRIPLE || CAP_VOON || CAP_VC )); then
     [[ -z $VOICEOVER && -z $DTT && -z $BSI && -z $PIEZO ]] || die "--voiceover, --direct-touch-typing, --braille-screen-input and --piezo-earcons apply to 3.1.3 builds only"
 else
     [[ -z $VOICEOVER && -z $DTT && -z $BSI && -z $PIEZO ]] || die "the 4.2.1 build has no optional features yet; --voiceover, --direct-touch-typing, --braille-screen-input and --piezo-earcons apply to 3.1.3 builds"
     say "The 4.2.1 build has no optional features yet, so there are no feature questions."
 fi
+# Zoom (3.1.3) and Voice Control (3.1.3 and 4.2.1), when the final branch's bootstrap has them (asked
+# after Braille Screen Input, which may have moved the build to another branch). Only a yes is passed on
+# to the bootstrap, so a build without them runs exactly the command it ran before they existed.
+ZOOM_OFFERED=0; VC_OFFERED=0
+if [[ $OS == 3.1.3 ]] && (( CAP_ZOOM )); then
+    ZOOM_OFFERED=1
+    if [[ -z $ZOOM ]]; then
+        if ask_yn "Add Zoom, to magnify the screen, which is experimental and not yet tried on a device?" no; then ZOOM=yes; else ZOOM=no; fi
+    fi
+elif [[ $OS != 3.1.3 && -n $ZOOM ]]; then die "--zoom applies to 3.1.3 builds only; the 4.2.1 build has no Zoom"
+elif [[ $ZOOM == yes ]]; then die "branch $BRANCH has no Zoom yet (its bootstrap has no --zoom)"; fi
+if [[ $DEVICE == iPod1,1 ]]; then
+    [[ $VC != yes ]] || die "Voice Control needs a microphone, and the iPod touch 1st generation has none, so it cannot be added"
+elif (( CAP_VC )); then
+    VC_OFFERED=1
+    if [[ -z $VC ]]; then
+        # On 3.1.3 its firmware step downloads the iPod touch 3G's 3.1.3 IPSW, and for an iPhone also the 3GS's 3.1.2 one.
+        case "$OS $DEVICE" in
+            "3.1.3 iPod2,1") vcq="to play music by speaking while you hold the Home button, which is experimental, not yet tried on a device, needs a headset with a microphone on the iPod touch 2nd generation, and downloads one more Apple IPSW, about 282 MiB, to build it" ;;
+            "3.1.3 "*) vcq="to play music or call someone by speaking while you hold the Home button, which is experimental, not yet tried on a device, and downloads two more Apple IPSWs, about 588 MiB, to build it" ;;
+            *" iPod2,1") vcq="to play music by speaking while you hold the Home button, which is experimental, not yet tried on a device, and needs a headset with a microphone on the iPod touch 2nd generation" ;;
+            *) vcq="to play music or call someone by speaking while you hold the Home button, which is experimental and not yet tried on a device" ;;
+        esac
+        if ask_yn "Add Voice Control, $vcq?" no; then VC=yes; else VC=no; fi
+    fi
+elif [[ $VC == yes ]]; then die "branch $BRANCH has no Voice Control yet (its bootstrap has no --voice-control)"; fi
 # The first-boot settings, on 3.1.3 and 4.2.1 alike, when the branch's bootstrap has them (asked last,
 # so that the branch is final: Braille Screen Input may have moved the build to another branch).
 if (( CAP_TRIPLE )); then
@@ -365,6 +404,8 @@ elif [[ $VOON == yes ]]; then die "branch $BRANCH cannot turn VoiceOver on at th
 [[ -z $DTT ]] && DTT=no
 [[ -z $PIEZO ]] && PIEZO=no
 [[ -z $BSI ]] && BSI=no
+[[ -z $ZOOM ]] && ZOOM=no
+[[ -z $VC ]] && VC=no
 [[ -z $TRIPLE ]] && TRIPLE=no
 [[ -z $VOON ]] && VOON=no
 # What the device's first-boot job does, for the check after a restore (empty: nothing to check).
@@ -423,6 +464,8 @@ if [[ $OS == 3.1.3 ]]; then
     (( PIEZO_OFFERED )) && SUMMARY+=", Piezo Earcons $PIEZO"
     (( BSI_OFFERED )) && SUMMARY+=", Braille Screen Input $BSI"
 fi
+(( ZOOM_OFFERED )) && SUMMARY+=", Zoom $ZOOM"
+(( VC_OFFERED )) && SUMMARY+=", Voice Control $VC"
 (( CAP_TRIPLE )) && SUMMARY+=", Triple-click Home for VoiceOver $TRIPLE"
 (( CAP_VOON )) && SUMMARY+=", VoiceOver on at the first boot $VOON"
 SUMMARY+=", $FW_SENTENCE"
@@ -472,7 +515,9 @@ if [[ $OS == 3.1.3 ]]; then
     (( CAP_DTT )) && BOOT_ARGS+=(--direct-touch-typing "$DTT")
     (( CAP_PIEZO )) && [[ $DEVICE == iPod1,1 ]] && BOOT_ARGS+=(--piezo-earcons "$PIEZO")
     (( CAP_BSI )) && BOOT_ARGS+=(--braille-screen-input "$BSI")
+    (( ZOOM_OFFERED )) && [[ $ZOOM == yes ]] && BOOT_ARGS+=(--zoom yes)
 fi
+(( VC_OFFERED )) && [[ $VC == yes ]] && BOOT_ARGS+=(--voice-control yes)
 (( CAP_TRIPLE )) && BOOT_ARGS+=(--triple-click "$TRIPLE")
 (( CAP_VOON )) && BOOT_ARGS+=(--voiceover-on "$VOON")
 BOOT_ARGS+=(${BOOT_FW[@]+"${BOOT_FW[@]}"})
