@@ -288,6 +288,8 @@ fi
 # ---------------------------------------------------------------- 8. hand-off
 step "8/8 Hand-off to Legacy iOS Kit"
 run cp -f "$TAR" "$LIK_DIR/build/ipsw/vot2g.tar"
+# The languages of an earlier two-stage 3.1.3 restore (setup.sh puts them there) do not belong to this payload.
+run rm -f "${LIK_DIR:?}/build/ipsw/vot2g-languages.tar"
 run_sh "echo '$DEVICE 4.2.1' > '$LIK_DIR/build/ipsw/vot2g.target'"
 fw_target "$DEVICE" 4.2.1
 T_IPSW="$IPSW_DIR/$FW_T_FILE"

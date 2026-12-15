@@ -17,6 +17,11 @@
 #   * checks before building that the first grow of the root filesystem fits (see below);
 #   * names the custom IPSW ...-VOT2G-<first 8 hex of the tar's SHA-1>, so a rebuilt tar never
 #     reuses an older custom IPSW by mistake (on 4.2.1 also -LD1, for the lockdownd patch below);
+#   * when vot2g-languages.tar waits next to vot2g.tar (setup.sh's two-stage restore: the IPSW gets
+#     the English payload, and setup adds the other languages over SSH once the device has started),
+#     grows the system partition by that tar's MiB as well, through -S, so the partition ends up the
+#     size a one-stage restore with the whole payload would give it and the languages have their
+#     room. -S is added after the first grow, so this does not count against the limit below.
 #   * on 4.2.1 (iPhone1,2 and iPod2,1) patches /usr/libexec/lockdownd in the custom IPSW, through
 #     the ipsw tool's FilesystemPatches as Legacy iOS Kit's hacktivation does, so that it keeps
 #     SupportsAccessibility and AccessibilityLanguages (VoiceOver's Language Rotor list is built
@@ -45,7 +50,9 @@
 # RootFilesystemSize (420 for iPhone1,1 on 3.x, set in restore.sh's ipsw_prepare_bundle) + every
 # package tar rounded up to whole MiB + the -S value, all in MiB (1024*1024); that number goes to
 # the restore ramdisk's SystemPartitionSize. With the multilingual VOT2G tar (49 MiB) that is about
-# 1,001 MiB with this fork's tars and 1,012 MiB with the latest upstream's.
+# 1,001 MiB with this fork's tars and 1,012 MiB with the latest upstream's. scripts/vot2g/first_grow.sh
+# works out the first grow the same way before a restore starts, so setup.sh can stop before the
+# device is put into recovery or DFU mode.
 #
 # Two guards, with or without --vot2g, at the end of ipsw_preference_set (the "prefs" hook): before
 # the device is prepared, before any IPSW is built or reused, and before any restore. On 2026-12-12
@@ -61,13 +68,14 @@
 #     no one at the keyboard it stops.
 #
 # Settings (environment or before sourcing): ipsw_vot2g=1 (same as --vot2g), vot2g_tar=<path>
-# (default <Legacy iOS Kit>/build/ipsw/vot2g.tar), vot2g_lockdownd_dir=<folder with the lockdownd
+# (default <Legacy iOS Kit>/build/ipsw/vot2g.tar; the languages of a two-stage restore,
+# vot2g-languages.tar, are looked for next to it), vot2g_lockdownd_dir=<folder with the lockdownd
 # patches> (default: lockdownd/ next to this file), vot2g_lockdownd_verify=0 skips the check of the
 # built IPSW's lockdownd (it needs about 1.2 GB of free space for a moment). For tests:
 # VOT2G_TEST_TTY=1 treats the input as a keyboard; the vot2g_lockdownd_sha1_* and
 # vot2g_lik_hact_patch_sha1 values below can be set from the environment.
 
-export VOT2G_HOOKS_VERSION=6
+export VOT2G_HOOKS_VERSION=7
 ipsw_vot2g="${ipsw_vot2g:-0}"
 vot2g_hooks_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd)"
 vot2g_lockdownd_dir="${vot2g_lockdownd_dir:-$vot2g_hooks_dir/lockdownd}"
@@ -85,10 +93,21 @@ vot2g_lockdownd_expect=""   # set by vot2g_lockdownd_prepare, checked by vot2g_h
 # allocation bitmap covers exactly 512 MiB (16384 bytes at 4 KiB blocks), so that first step fails
 # above 512 MiB with "rawfile.c: allocate" (reproduced with Legacy iOS Kit's hfsplus grow: 512
 # grows, 513 does not). That limit does not depend on -S.
-# It was measured for the iPhone1,1 3.1.3 image only; for the other firmwares the check is skipped
-# (set vot2g_first_grow_limit to enforce one) and the ipsw tool's own error is what shows a payload
-# that is too big.
+# Measured (vot2g_measured_limit below): the iPhone1,1 3.1.3 image, as above, and the iPhone1,2
+# 3.1.3 image: on 2026-12-14 an iPhone 3G restore to 3.1.3 with Legacy iOS Kit v26.12.27 and the
+# multilingual payload with every option stopped the same way (stock root filesystem 420 MiB +
+# tars 98 MiB = 518 MiB, "Growing root to minimum: 518", then "rawfile.c:233: allocate"), and that
+# image's volume header shows the same full volume and 512 MiB bitmap. For the other firmwares the
+# check is skipped (set vot2g_first_grow_limit to enforce one) and the ipsw tool's own error is what
+# shows a payload that is too big. (The iPod touch 1G and 2G 3.1.3 images' volume headers show a
+# full volume and a 512 MiB bitmap too, but no grow or restore has been tried with them.)
 vot2g_first_grow_limit="${vot2g_first_grow_limit:-}"
+# The first-grow limit measured for "<device> <version>" in MiB, or nothing when it was not measured.
+vot2g_measured_limit() {
+    case "$1 $2" in
+        "iPhone1,1 3.1.3"|"iPhone1,2 3.1.3") echo 512 ;;
+    esac
+}
 # restore.sh works inside <Legacy iOS Kit>/tmp<pid>, so a relative vot2g_tar given by the user is
 # resolved now, against the directory restore.sh was started from. The default is relative to the
 # tmp folder on purpose: ../build/ipsw/vot2g.tar is <Legacy iOS Kit>/build/ipsw/vot2g.tar.
@@ -99,6 +118,15 @@ fi
 vot2g_tar_path() {
     echo "${vot2g_tar:-../build/ipsw/vot2g.tar}"
 }
+
+# The languages a two-stage restore adds after the restore (setup.sh puts them there), or nothing.
+vot2g_languages_tar() {
+    local f
+    f="$(dirname "$(vot2g_tar_path)")/vot2g-languages.tar"
+    [[ -s $f ]] && echo "$f"
+    return 0
+}
+vot2g_mib() { echo $(( ($(wc -c < "$1" | tr -d ' ') + 1048575) / 1048576 )); }   # <file>: its size in whole MiB, rounded up
 
 # "<device> <version>" the payload is for: vot2g.target next to the tar, else the original iPhone 2G.
 vot2g_payload_target() {
@@ -180,6 +208,9 @@ vot2g_hook_preferences() {
     [[ $ipsw_vot2g == 1 ]] || return 0
     if vot2g_applies; then
         log "VOT2G: the payload $(vot2g_tar_path) will be added to the jailbreak tars."
+        local lang
+        lang="$(vot2g_languages_tar)"
+        [[ -n $lang ]] && log "VOT2G: two-stage restore: the payload is the English one; the other languages ($lang, $(vot2g_mib "$lang") MiB) are added over SSH after the restore, and the system partition grows by their size as well."
     else
         warn "--vot2g only applies to a jailbroken restore (jailbreak option on) of the device and version the payload was built for, $(vot2g_payload_target). It is ignored for this restore."
     fi
@@ -203,19 +234,29 @@ vot2g_hook_custom_name() {
 # Called from ipsw_preference_set, right after Legacy iOS Kit's "expanded by ... MB" line.
 vot2g_hook_stash_note() {
     vot2g_applies || return 0
-    local tar n
+    local tar n lang
     tar="$(vot2g_tar_path)"
     [[ -s "$tar" ]] || return 0
-    n=$(( ($(wc -c < "$tar" | tr -d ' ') + 1048575) / 1048576 ))
+    n="$(vot2g_mib "$tar")"
     print "* VOT2G: the system partition also grows by the VOT2G payload's $n MiB, as for every jailbreak tar."
+    lang="$(vot2g_languages_tar)"
+    [[ -n $lang ]] && print "* VOT2G: and by the $(vot2g_mib "$lang") MiB of the other languages, which setup adds after the restore."
+    return 0
 }
 
 # Called from ipsw_prepare_jailbreak in place of 'ExtraArgs+=" -S $system_partition_add"'.
 # JBFiles and ExtraArgs are that function's locals (bash functions share their caller's scope).
 vot2g_hook_prepare() {
-    ExtraArgs+=" -S $system_partition_add"
+    local tar lang add="$system_partition_add"
+    if vot2g_applies; then
+        lang="$(vot2g_languages_tar)"
+        if [[ -n $lang ]]; then
+            add=$(( system_partition_add + $(vot2g_mib "$lang") ))
+            log "VOT2G: -S $add: Legacy iOS Kit's $system_partition_add MB plus the $(vot2g_mib "$lang") MiB of the languages added after the restore ($lang)"
+        fi
+    fi
+    ExtraArgs+=" -S $add"
     vot2g_applies || return 0
-    local tar
     tar="$(vot2g_tar_path)"
     if [[ ! -s "$tar" ]]; then
         error "VOT2G payload tar not found at $tar" \
@@ -254,12 +295,12 @@ vot2g_check_first_grow() {
         sum=$(( sum + (n + 1048575) / 1048576 ))
     done
     local limit="$vot2g_first_grow_limit"
-    [[ -z $limit && "$device_type $device_target_vers" == "iPhone1,1 3.1.3" ]] && limit=512
+    [[ -n $limit ]] || limit="$(vot2g_measured_limit "$device_type" "$device_target_vers")"
     log "VOT2G: stock root filesystem $base MiB + tars $sum MiB = $(( base + sum )) MiB first grow (limit ${limit:-not measured for this firmware}); system partition $(( base + sum + add )) MiB"
     [[ -n $limit ]] || return 0
     if (( base + sum > limit )); then
-        error "VOT2G: the ipsw tool would have to grow the stock root filesystem to $(( base + sum )) MiB in one step; above $limit MiB that fails on the iPhone 2G 3.1.3 image" \
-              "* The stock image is full and its allocation bitmap covers $limit MiB. Build a smaller payload (fewer voices with bootstrap.sh --tts, or --english-only)."
+        error "VOT2G: the ipsw tool would have to grow the stock root filesystem to $(( base + sum )) MiB in one step, $(( base + sum - limit )) MiB over the $limit MiB that the $device_type $device_target_vers image allows" \
+              "* The stock image is full and its allocation bitmap covers $limit MiB. setup.sh restores with the English payload and adds the other languages afterwards over SSH; by hand, build a smaller payload (fewer voices with bootstrap.sh --tts, or --english-only)."
     fi
 }
 
