@@ -26,8 +26,7 @@ pay() { "$PY" -B "$HERE/payload.py" "$@"; }
 
 # ---------------------------------------------------------------- payload.py split, a made-up payload
 # Paths as the real payload has them: executables, launchd jobs, plists, English and other languages in
-# .lproj folders (VoiceOver's strings, Voice Control's Jibbler.strings), voices in TTSResources (common and
-# en-US are English), and Voice Control's recognition data.
+# .lproj folders (VoiceOver's strings), and voices in TTSResources (common and en-US are English).
 "$PY" -B - "$HERE/payload.py" "$W/full.tar" "$W/englishonly.tar" > /dev/null <<'PY' || { echo "FAIL: could not make the test payload"; exit 1; }
 import importlib.util, sys
 spec = importlib.util.spec_from_file_location("payload", sys.argv[1]); p = importlib.util.module_from_spec(spec); spec.loader.exec_module(p)
@@ -45,11 +44,6 @@ files = {
     VS + "/TTSResources/fr-FR/voice.dat": (0o644, b"fr voice"),
     VS + "/TTSResources/fr-FR/sub/more.dat": (0o644, b"fr more"),
     VS + "/TTSResources/top.plist": (0o644, b"top"),
-    VS + "/" + p.VC_REC + "en-US.bin": (0o644, b"en rec"),
-    VS + "/" + p.VC_REC + "fr-FR.bin": (0o644, b"fr rec"),
-    VS + "/" + p.VC_REC + "info.plist": (0o644, b"rec info"),
-    p.VC_JIBBLER + "/English.lproj/Jibbler.strings": (0o644, b"en jib"),
-    p.VC_JIBBLER + "/German.lproj/Jibbler.strings": (0o644, b"de jib"),
     p.FB_PLIST: (0o644, b"<plist/>"),
     p.FB_EXE: (0o755, b"fb"),
     p.M68AP: (0o644, b"m68ap"),
@@ -62,13 +56,11 @@ out="$(pay split --tar "$W/full.tar" --english-out "$W/en.tar" --languages-out "
 echo "$out" | sed 's/^/    /'
 [[ $rc == 0 && -s $W/en.tar && -s $W/lang.tar ]] && pass "split: two parts written" || fail "split: rc $rc"
 listf() { tar -tf "$1" | grep -v '/$' | LC_ALL=C sort; }
-exp_lang="System/Library/CoreServices/SpringBoard.app/German.lproj/Jibbler.strings
-System/Library/CoreServices/VoiceOverTouch.app/French.lproj/VOTLocalizedStrings.strings
+exp_lang="System/Library/CoreServices/VoiceOverTouch.app/French.lproj/VOTLocalizedStrings.strings
 System/Library/CoreServices/VoiceOverTouch.app/en_GB.lproj/VOTLocalizedStrings.strings
-System/Library/PrivateFrameworks/VoiceServices.framework/RecognitionResources/Express/fr-FR.bin
 System/Library/PrivateFrameworks/VoiceServices.framework/TTSResources/fr-FR/sub/more.dat
 System/Library/PrivateFrameworks/VoiceServices.framework/TTSResources/fr-FR/voice.dat"
-[[ "$(listf "$W/lang.tar")" == "$exp_lang" ]] && pass "split: the languages part holds the other languages' strings, voices and recognition data, and nothing else" \
+[[ "$(listf "$W/lang.tar")" == "$exp_lang" ]] && pass "split: the languages part holds the other languages' strings and voices, and nothing else" \
     || { fail "split: the languages part is"; listf "$W/lang.tar" | sed 's/^/      /'; }
 grep -q 'English.lproj\|/en-US\|/common/\|/vot$\|firstboot\|M68AP' <<< "$(listf "$W/lang.tar")" && fail "split: English or a binary in the languages part" \
     || pass "split: nothing English, no binary, job or plist in the languages part"

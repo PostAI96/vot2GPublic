@@ -7,9 +7,8 @@
 #   python3 (3.8+) + venv     firmware unpacking, payload.py, patch_restore.py, decompile_all.py,
 #                             gen_ghidra_annotations.py, extract_dsc_dylib.py, translate_voiced.py
 #   capstone, lief (pip)      translate_voiced.py (in .venv-vot2g)
-#   unicorn (pip)             the emulation checks: the Zoom adr check and difftest, the Voice Control
-#                             adr, speech and difftest checks (in .venv-vot2g, installed by default so
-#                             every check runs; --no-emu leaves it out)
+#   unicorn (pip)             the emulation checks: the Zoom adr check and difftest (in .venv-vot2g,
+#                             installed by default so every check runs; --no-emu leaves it out)
 #   JDK 21 + Ghidra 12.1.4    decompile.sh (analyzeHeadless)
 #   LLVM (clang, llvm-objdump) build_local.sh, arm_insn_check.py, translate_voiced.py
 #   cctools-port (Linux only)   ld64 that links armv6, otool, lipo, nm: built from pinned source by

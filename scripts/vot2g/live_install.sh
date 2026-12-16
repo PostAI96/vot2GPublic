@@ -8,7 +8,7 @@
 #
 #   scripts/vot2g/live_install.sh [--tar build/ipsw/vot2g.tar] [--device MODEL] [--os 3.1.3|4.2.1]
 #                                 [--host root@localhost] [--port 2222] [--respring] [--stash] [--dry-run]
-#                                 [--check-space]
+#                                 [--check-space] [--force-system-partition]
 #
 # --device: iPhone1,1 (iPhone 2G, the default; M68AP), iPhone1,2 (iPhone 3G; N82AP), iPod1,1 (iPod
 # touch 1st generation; N45AP) or iPod2,1 (iPod touch 2nd generation; N72AP). --os: 3.1.3 (7E18, the
@@ -34,7 +34,12 @@
 #      sleep, killall, and for --stash sh, readlink, ln, mkdir, chown, chmod, rmdir; a Legacy iOS Kit
 #      jailbreak has them all, and nothing uses wc), naming any that is missing;
 #   2. checks the system partition has room for the payload plus 20 MiB (the 2G's stock-size
-#      partition from a non-VOT2G restore may not: then restore with --vot2g instead);
+#      partition from a non-VOT2G restore may not: then restore with --vot2g instead). With
+#      --force-system-partition, room for the payload alone: the 20 MiB cushion is skipped, for an
+#      install on top of an earlier VOT2G one, whose files the payload mostly replaces in place. It
+#      still stops when the payload is larger than the free space, and warns how much would be left
+#      if every file were new. --check-space uses the same need; --stash keeps its own 256 KB margin
+#      and ignores it;
 #   3. backs up every file the payload would replace (on 3.1.3 in practice only SpringBoard.app's
 #      M68AP.plist or N45AP.plist, and VOT2G files from an earlier install) into /var/root/vot2g-backup-<time>.tar on the phone,
 #      and copies that backup to backups/phone/ here;
@@ -82,7 +87,7 @@
 set -uo pipefail
 # shellcheck source=scripts/vot2g/lib.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
-DEVICE=iPhone1,1; OS=3.1.3; TAR="$VOT2G_REPO/build/ipsw/vot2g.tar"; HOST="${VOT2G_PHONE_HOST:-root@localhost}"; PORT="${VOT2G_PHONE_PORT:-2222}"; RESPRING=0; STASH=0; CHECK_SPACE=0
+DEVICE=iPhone1,1; OS=3.1.3; TAR="$VOT2G_REPO/build/ipsw/vot2g.tar"; HOST="${VOT2G_PHONE_HOST:-root@localhost}"; PORT="${VOT2G_PHONE_PORT:-2222}"; RESPRING=0; STASH=0; CHECK_SPACE=0; FORCE_SYS=0
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --tar) TAR="$2"; shift 2 ;;
@@ -93,6 +98,7 @@ while [[ $# -gt 0 ]]; do
         --respring) RESPRING=1; shift ;;
         --stash) STASH=1; shift ;;
         --check-space) CHECK_SPACE=1; shift ;;
+        --force-system-partition) FORCE_SYS=1; shift ;;
         --dry-run) VOT2G_DRY_RUN=1; shift ;;
         -h|--help) sed -n '2,/^set -uo pipefail/p' "$0" | grep -v -e '^set -uo' -e 'SPDX-License-Identifier' -e '^# VOT2G-[A-Z]*-[BE][EN][GD]' | sed -e 's/^# //' -e 's/^#$//'; exit 0 ;;
         *) die "unknown option $1" ;;
@@ -190,7 +196,9 @@ ssh_login_failed() { # <ssh exit status>: stops, saying why logging in failed (s
     die "could not log in to the device over SSH at $HOST port $PORT: $why. The device has not been checked yet (this is not about which model it is). Is it connected by USB and unlocked, with OpenSSH installed (Cydia), and is the root password right? Nothing was changed."
 }
 STAMP="$(date +%Y%m%d-%H%M%S)"
-NEED_KB=$(( $(size_of "$TAR" 2>/dev/null || echo 0) / 1024 + 20480 ))
+TAR_KB=$(( $(size_of "$TAR" 2>/dev/null || echo 0) / 1024 ))
+NEED_KB=$(( TAR_KB + 20480 ))                     # the payload plus a 20 MiB cushion
+(( FORCE_SYS && ! STASH )) && NEED_KB=$TAR_KB     # --force-system-partition: the payload alone (--stash sets its own)
 if (( STASH )); then   # EXPERIMENTAL; see --stash above
     python3_ok || die "--stash needs Python 3.8 or newer (python3) on this computer"
     STASH_DIR=/var/stash/vot2g; UNDO=/var/root/vot2g-undo.sh; SPLIT="$VOT2G_REPO/build/ipsw/stash_$STAMP"
@@ -239,6 +247,7 @@ fi
 
 if (( STASH )); then
     step "2. EXPERIMENTAL --stash: what the phone has, and space on / and on /var"
+    (( FORCE_SYS )) && info "--force-system-partition has no effect with --stash: its margin on / is already 256 KB, not 20 MiB"
     if [[ -s $TAR ]]; then
         mkdir -p "$SPLIT" && stash_plan list "$TAR" > "$SPLIT/paths.txt" && stash_plan status-script > "$SPLIT/status.sh" \
             || die "could not list the payload for --stash; nothing was changed"
@@ -283,19 +292,22 @@ if (( STASH )); then
         [[ -n ${S_ROOT_KB:-} ]] && info "[dry-run] would need $NEED_KB KB free on / and $NEED_VAR_KB KB free on /var"
     fi
 else
-    step "2. Space on the system partition (need $NEED_KB KB)"
+    step "2. Space on the system partition (need $NEED_KB KB$( (( FORCE_SYS )) && echo ': the payload alone, --force-system-partition'))"
+    FORCED=""; (( FORCE_SYS )) && FORCED=" even with --force-system-partition (the payload alone, without the 20 MiB cushion: it must fit in case none of its files is on the phone yet)"
     if [[ $VOT2G_DRY_RUN != 1 ]]; then
         FREE_KB="$(ph 'df -k /' | sed -n 2p | tr -s ' ' | cut -d' ' -f4)"
-        [[ ${FREE_KB:-0} -gt $NEED_KB ]] || no_room "only ${FREE_KB:-?} KB free on /, need $NEED_KB KB. Restore with Legacy iOS Kit's --vot2g (it grows the partition by the payload, like its other tars), or build a smaller payload (bootstrap.sh --english-only)."
+        [[ ${FREE_KB:-0} -gt $NEED_KB ]] || no_room "only ${FREE_KB:-?} KB free on /, need $NEED_KB KB$FORCED. Restore with Legacy iOS Kit's --vot2g (it grows the partition by the payload, like its other tars), or build a smaller payload (bootstrap.sh --english-only)."
+        (( FORCE_SYS )) && warn "--force-system-partition: the 20 MiB cushion on / is skipped. $FREE_KB KB free, the payload is $TAR_KB KB: if every file in it were new, $(( FREE_KB - TAR_KB )) KB would be left on / (each file it replaces, such as an earlier VOT2G install's, gives its room back)."
         ok "$FREE_KB KB free"
     else
         ph 'df -k /'
+        (( FORCE_SYS )) && warn "--force-system-partition: the 20 MiB cushion on / is skipped (need only the payload, $NEED_KB KB); a real run says how much would be left if every file were new."
     fi
 fi
 
 if (( CHECK_SPACE )); then
     echo
-    echo "SPACE CHECK DONE: there is room for $( (( STASH )) && echo 'an install with --stash' || echo 'an install on top'). Nothing was installed."
+    echo "SPACE CHECK DONE: there is room for $( (( STASH )) && echo 'an install with --stash' || echo 'an install on top')$( (( FORCE_SYS && ! STASH )) && echo ' with --force-system-partition (no 20 MiB cushion)'). Nothing was installed."
     exit 0
 fi
 

@@ -8,6 +8,9 @@
 #
 # Checks: without --stash, the output and every command sent are the same as the committed
 # live_install.sh's (git HEAD), in a dry run and in a stubbed real run, and its / margin stays 20 MiB;
+# --force-system-partition drops only that 20 MiB (with room between the payload and the payload plus
+# 20 MiB, refused without it and installed with it, --check-space alike), still refuses less room than
+# the payload itself, and changes nothing with --stash;
 # the commands the phone runs are asked for up front (a missing one stops the install before anything
 # changes), none of them is wc, and the phone-side scripts check for theirs;
 # stash_plan.py picks the right folders (absent with a present parent, coarsest, not below 16 KB, not
@@ -205,6 +208,47 @@ FAKE="$T/phone_cmds"; STUB_LOG="$T/log_cmds3"; : > "$STUB_LOG"
 bash "$T/new/scripts/vot2g/live_install.sh" --tar "$PAYLOAD" --device iPod2,1 --os 4.2.1 > "$T/cmds3.out" 2>&1
 check "no wc in any command sent to the phone" bash -c "! grep -qw wc '$STUB_LOG'"
 check "the backup still says how many files it backed up (counted in the shell)" grep -q '^backed up 2 files$' "$T/cmds3.out"
+
+# ---- 1c. --force-system-partition: room for the payload alone, without the 20 MiB cushion ----------------
+# Free space between the payload and the payload plus 20 MiB (as on Stephen's iPhone 2G with VOT2G already
+# on it: 29,400 KB free, 31,180 KB needed): refused without the flag, installs with it; with less room than
+# the payload itself it is still refused.
+PKB=$(( $(wc -c < "$PAYLOAD") / 1024 )); MID=$(( PKB + 10000 ))
+force_run() { # <phone folder> <free on /> <args...>: a stubbed run on that phone; output in <folder>.out, FORCE_RC
+    FAKE="$1"; FREE_ROOT="$2"; FREE_VAR=900000; shift 2; STUB_LOG="$FAKE.log"; : > "$STUB_LOG"; [[ -d $FAKE ]] || mk_phone "$FAKE"
+    bash "$T/new/scripts/vot2g/live_install.sh" --tar "$PAYLOAD" --device iPod2,1 --os 4.2.1 "$@" > "$FAKE.out" 2>&1; FORCE_RC=$?
+}
+force_run "$T/phone_f_a" "$MID"
+check "(a) no flag, $MID KB free (the payload's $PKB KB + 10000): refused, need the payload plus 20480 KB" \
+    grep -q "only $MID KB free on /, need $(( PKB + 20480 )) KB\. Restore with" "$T/phone_f_a.out"
+check "(a) no flag: nothing installed" test ! -e "$T/phone_f_a/System/Library/CoreServices/VoiceOverTouch.app/vot"
+force_run "$T/phone_f_a" "$MID" --check-space
+check "(a) no flag, --check-space: exit 3, NO ROOM with the 20 MiB" \
+    bash -c "test '$FORCE_RC' = 3 && grep -q '^NO ROOM: only $MID KB free on /, need $(( PKB + 20480 )) KB\. Restore with' '$T/phone_f_a.out'"
+force_run "$T/phone_f_b" "$MID" --force-system-partition --respring
+check "(b) the flag, the same free space: step 2 needs the payload alone" \
+    grep -qF "2. Space on the system partition (need $PKB KB: the payload alone, --force-system-partition)" "$T/phone_f_b.out"
+check "(b) the flag: passes the space step" grep -q "OK: $MID KB free\$" "$T/phone_f_b.out"
+check "(b) the flag: warns that the 20 MiB is skipped, and what would be left if every file were new" \
+    grep -qF "WARNING: --force-system-partition: the 20 MiB cushion on / is skipped. $MID KB free, the payload is $PKB KB: if every file in it were new, 10000 KB would be left on /" "$T/phone_f_b.out"
+check "(b) the flag: the install finishes" \
+    bash -c "test '$FORCE_RC' = 0 && grep -q 'LIVE INSTALL DONE' '$T/phone_f_b.out' && test -f '$T/phone_f_b/System/Library/CoreServices/VoiceOverTouch.app/vot'"
+force_run "$T/phone_f_bc" "$MID" --force-system-partition --check-space
+check "(b) the flag, --check-space: exit 0, room for an install on top with it" \
+    bash -c "test '$FORCE_RC' = 0 && grep -q '^SPACE CHECK DONE: there is room for an install on top with --force-system-partition (no 20 MiB cushion)\. Nothing was installed\.\$' '$T/phone_f_bc.out'"
+check "(b) the flag, --check-space: nothing installed or backed up" \
+    bash -c "test ! -e '$T/phone_f_bc/System/Library/CoreServices/VoiceOverTouch.app/vot' && ! ls '$T'/phone_f_bc/var/root/vot2g-backup-*.tar"
+force_run "$T/phone_f_c" "$PKB" --force-system-partition
+check "(c) the flag, only the payload's size free ($PKB KB): still refused" \
+    grep -q "only $PKB KB free on /, need $PKB KB even with --force-system-partition (the payload alone" "$T/phone_f_c.out"
+check "(c) the flag: nothing installed, no backup" \
+    bash -c "test ! -e '$T/phone_f_c/System/Library/CoreServices/VoiceOverTouch.app/vot' && ! ls '$T'/phone_f_c/var/root/vot2g-backup-*.tar"
+force_run "$T/phone_f_c" $(( PKB - 100 )) --force-system-partition --check-space
+check "(c) the flag, --check-space with less than the payload: exit 3" \
+    bash -c "test '$FORCE_RC' = 3 && grep -q '^NO ROOM: only $(( PKB - 100 )) KB free on /, need $PKB KB even with --force-system-partition' '$T/phone_f_c.out'"
+bash "$T/new/scripts/vot2g/live_install.sh" --dry-run --force-system-partition --tar "$PAYLOAD" --device iPod2,1 --os 4.2.1 > "$T/f_dry.out" 2>&1
+check "dry run with the flag: needs the payload alone, and warns" \
+    bash -c "grep -q 'need $PKB KB: the payload alone' '$T/f_dry.out' && grep -q 'WARNING: --force-system-partition: the 20 MiB cushion on / is skipped (need only the payload' '$T/f_dry.out'"
 
 # ---- 2. stash_plan.py ---------------------------------------------------------------------------------
 FAKE="$T/phone_plan"; mk_phone "$FAKE" foreign
@@ -474,6 +518,9 @@ check "--check-space --stash on a phone like Stephen's: exit 0, room with --stas
 check "--check-space --stash: nothing stashed, no undo script, no backup" \
     bash -c "test ! -e '$T/phone_chk/var/stash' -a ! -e '$T/phone_chk/var/root/vot2g-undo.sh' && ! ls '$T'/phone_chk/var/root/vot2g-backup-*.tar"
 check "--check-space --stash: its plan goes to a temporary folder, not build/ipsw" test "$(ls -d "$T"/new/build/ipsw/stash_* 2>/dev/null | wc -l | tr -d ' ')" = "$before_splits"
+chk "$T/phone_chk" 1788 --tar "$SPAYLOAD" --stash --force-system-partition
+check "--check-space --stash --force-system-partition: the flag changes nothing there (an info line; / still needs 692 KB)" \
+    bash -c "test '$CHK_RC' = 0 && grep -q 'force-system-partition has no effect with --stash' '$T/phone_chk.out' && grep -q '1788 KB free on /, need 692 KB' '$T/phone_chk.out'"
 chk "$T/phone_chk" 692 --tar "$SPAYLOAD" --stash
 check "--check-space --stash without room: exit 3 with the numbers" \
     bash -c "test '$CHK_RC' = 3 && grep -q '^NO ROOM: only 692 KB free on /, need 692 KB even with --stash (436 KB stays on /, plus 256 KB)' '$T/phone_chk.out'"

@@ -53,11 +53,11 @@
 #   --skip-decompile       skip step 5 (it needs Ghidra and takes a while)
 #   --testing-off          build without any of the checks, for a faster build: no decompilation of the 49 3GS
 #                          binaries (step 5, and the build's own copy for its checks), no 3GS headers, no parity
-#                          or static checks after each build script, and no Zoom or Voice Control checks or
-#                          emulation tests. What the build itself needs still runs (the voiced decompilation that
-#                          seeds its translation, every compile, link and translation), so the payload is the
-#                          same as a full build's. The checks are what stop a broken build from going onto a
-#                          device; setup.sh never records such a build as verified
+#                          or static checks after each build script, and no Zoom checks or emulation tests.
+#                          What the build itself needs still runs (the voiced decompilation that seeds its
+#                          translation, every compile, link and translation), so the payload is the same as a
+#                          full build's. The checks are what stop a broken build from going onto a device;
+#                          setup.sh never records such a build as verified
 #   --decompile-jobs N     parallel Ghidra workers (default 4)
 #   --english-only         payload with English only (about 9 MiB instead of 48 MiB)
 #   --lproj LIST / --tts LIST   choose languages: .lproj names (English,French,...) and voices (en-US,fr-FR,...)
@@ -80,13 +80,6 @@
 #                          rewrite), and Settings > General > Accessibility with its Zoom row shown. Not yet
 #                          tried on a phone: a bad ZoomTouch could crash SpringBoard once Zoom is turned on.
 #                          With no, the payload is exactly what it is without the option.
-#   --voice-control yes|no EXPERIMENTAL, default no: add Voice Control (docs/voicecontrol-313.md): hold Home and
-#                          speak ("play songs", "call Mom" on the iPhones). The 3GS's full VoiceServices and its
-#                          recognition plug-ins, translated from the 3GS's own (ARMv7 to ARMv6, no source rewrite),
-#                          replace VOT2G's speech-only VoiceServices; the firmware step also downloads Apple's
-#                          iPod touch 3G 3.1.3 IPSW (and, for the iPhones, the iPhone 3GS 3.1.2 one) for their
-#                          second copies of those libraries. Not for the iPod touch 1G (no microphone). Not yet
-#                          tried on a phone. With no, the payload is exactly what it is without the option.
 #   --measure              also measure the partition's free space with the real merge (scripts/vot2g/measure_partition.sh)
 #   --skip-deps            do not install anything (you manage the tools yourself)
 #   --yes                  take the default answer to every question (non-interactive)
@@ -105,7 +98,7 @@ source "$HERE/scripts/vot2g/lib.sh"
 DEVICE=iPhone1,1; IPSW_TARGET=""; LIK_DIR="$HERE/Legacy-iOS-Kit"; UPDATE_LIK=1; IPSW_3GS=""; IPSW_2G=""; IPSW_IPAD=""; IPSW_DIR="$HERE/vot/ipsw"; FORCE_FW=0
 DECOMPILE=1; JOBS=4; PAYLOAD_ARGS=(); TOUCH_TYPING=""; DIRECT_TOUCH_TYPING=""; SECURE_CHARACTER=no; BRAILLE_SCREEN_INPUT=""; MEASURE=0; SKIP_DEPS=0
 PIEZO_EARCONS=no
-TRIPLE_CLICK=no; VOICEOVER_ON=no; ZOOM=no; VOICE_CONTROL=no; TESTING_OFF=0
+TRIPLE_CLICK=no; VOICEOVER_ON=no; ZOOM=no; TESTING_OFF=0
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --device) DEVICE="$2"; shift 2 ;;
@@ -131,7 +124,6 @@ while [[ $# -gt 0 ]]; do
         --triple-click) TRIPLE_CLICK="$2"; shift 2 ;;
         --voiceover-on) VOICEOVER_ON="$2"; shift 2 ;;
         --zoom) ZOOM="$2"; shift 2 ;;
-        --voice-control) VOICE_CONTROL="$2"; shift 2 ;;
         --measure) MEASURE=1; shift ;;
         --skip-deps) SKIP_DEPS=1; shift ;;
         --yes|-y) VOT2G_ASSUME_YES=1; shift ;;
@@ -148,8 +140,6 @@ case "$BRAILLE_SCREEN_INPUT" in ""|yes|no) ;; *) die "--braille-screen-input tak
 case "$TRIPLE_CLICK" in yes|no) ;; *) die "--triple-click takes yes or no" ;; esac
 case "$VOICEOVER_ON" in yes|no) ;; *) die "--voiceover-on takes yes or no" ;; esac
 case "$ZOOM" in yes|no) ;; *) die "--zoom takes yes or no" ;; esac
-case "$VOICE_CONTROL" in yes|no) ;; *) die "--voice-control takes yes or no" ;; esac
-[[ $VOICE_CONTROL == no || $DEVICE != iPod1,1 ]] || die "--voice-control yes is not for the iPod touch 1G (iPod1,1): it has no microphone"
 [[ $JOBS =~ ^[1-9][0-9]*$ ]] || die "--decompile-jobs takes a number"
 # Which build the device takes on 3.1.3 (docs/ipod1g-313.md): the second generation reuses the first's.
 case "$DEVICE" in
@@ -176,7 +166,6 @@ echo "  Legacy iOS Kit: $LIK_DIR"
 echo "  Device:         $DEVICE$([[ $BUILD_DEVICE != "$DEVICE" ]] && echo " (takes the $BUILD_DEVICE build)")"
 [[ $PIEZO_EARCONS == yes ]] && echo "  Add-on:         piezo earcons (every VoiceOver sound also on the buzzer)"
 [[ $ZOOM == yes ]] && echo "  Zoom:           yes (EXPERIMENTAL, not yet tried on a phone; docs/zoom-313.md)"
-[[ $VOICE_CONTROL == yes ]] && echo "  Voice Control:  yes (EXPERIMENTAL, not yet tried on a phone; docs/voicecontrol-313.md)"
 (( TESTING_OFF )) && warn "--testing-off: the build runs without any of its checks, and the checks are what stop a broken build from going onto a device"
 
 # A step's log goes to build/bootstrap/<name>.log; on failure the end of it is shown.
@@ -271,8 +260,6 @@ PAYLOAD_ARGS+=(--piezo-earcons "$PIEZO_EARCONS")
 [[ $VOICEOVER_ON == yes ]] && PAYLOAD_ARGS+=(--voiceover-on yes)
 # Zoom likewise: only --zoom yes is passed on (build/zoom, scripts/vot2g/build_zoom.sh).
 [[ $ZOOM == yes ]] && PAYLOAD_ARGS+=(--zoom yes)
-# Voice Control likewise, with the device itself (VoiceDial and the plist that gets "voice-control" depend on it).
-[[ $VOICE_CONTROL == yes ]] && PAYLOAD_ARGS+=(--voice-control yes --model "$DEVICE")
 [[ -n $IPSW_IPAD && $IPSW_IPAD != /* ]] && IPSW_IPAD="$PWD/$IPSW_IPAD"
 
 # ---------------------------------------------------------------- 3. firmware
@@ -287,11 +274,6 @@ fi
 if [[ $DEVICE != iPhone1,1 ]]; then
     fw_args+=(--target "$DEVICE")
     [[ -n $IPSW_TARGET ]] && fw_args+=(--ipsw-target "$IPSW_TARGET")
-fi
-# Voice Control: the iPod touch 3G 3.1.3 cache, and for the iPhones the 3GS 3.1.2 one (VoiceDial).
-if [[ $VOICE_CONTROL == yes ]]; then
-    fw_args+=(--voice-control)
-    [[ $DEVICE == iPhone1,* ]] && fw_args+=(--voicedial)
 fi
 (( FORCE_FW )) && fw_args+=(--force)
 [[ $VOT2G_DRY_RUN == 1 ]] && fw_args+=(--dry-run)
@@ -308,8 +290,7 @@ if [[ $SECURE_CHARACTER == yes ]]; then export VOT2G_SECURE_CHARACTER=1; else un
 if [[ $PIEZO_EARCONS == yes ]]; then export VOT2G_PIEZO_EARCONS=1; else unset VOT2G_PIEZO_EARCONS; fi
 if [[ $BRAILLE_SCREEN_INPUT == yes ]]; then export VOT2G_BRAILLE_SCREEN_INPUT=1; else unset VOT2G_BRAILLE_SCREEN_INPUT; fi
 if [[ $ZOOM == yes ]]; then export VOT2G_ZOOM=1; else unset VOT2G_ZOOM; fi   # build_all.sh then runs build_zoom.sh
-if [[ $VOICE_CONTROL == yes ]]; then export VOT2G_VOICE_CONTROL=1; else unset VOT2G_VOICE_CONTROL; fi   # and build_voicecontrol.sh
-# --testing-off: build_all.sh, the build scripts, build_zoom.sh and build_voicecontrol.sh skip their checks.
+# --testing-off: build_all.sh, the build scripts and build_zoom.sh skip their checks.
 if (( TESTING_OFF )); then export VOT2G_TESTING_OFF=1; else unset VOT2G_TESTING_OFF; fi
 MODE=source
 # The committed prebuilt vot has no piezo earcons; they need a build from source.

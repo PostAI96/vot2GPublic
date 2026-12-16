@@ -20,9 +20,7 @@
 #    own 3GS firmware), scripts/build_m3.sh and scripts/build_m6.sh (Milestones 3-6), each with
 #    its static checks; any hard failure stops here; then scripts/vot2g/build_firstboot.sh (the
 #    first-boot job, which payload.py packs only with --triple-click yes or --voiceover-on yes); with
-#    VOT2G_ZOOM=1 (bootstrap.sh --zoom yes) also scripts/vot2g/build_zoom.sh (build/zoom, for --zoom yes); with
-#    VOT2G_VOICE_CONTROL=1 (bootstrap.sh --voice-control yes) also scripts/vot2g/build_voicecontrol.sh
-#    (build/voicecontrol, for --voice-control yes).
+#    VOT2G_ZOOM=1 (bootstrap.sh --zoom yes) also scripts/vot2g/build_zoom.sh (build/zoom, for --zoom yes).
 # 4. checks that every executable payload.py would pack was written by this run (not left over
 #    from git or an earlier build), and records their SHA-256 in build/vot2g-build-stamp.txt,
 #    which payload.py tar requires.
@@ -32,9 +30,9 @@
 # VOT2G_TESTING_OFF=1 (bootstrap.sh --testing-off) builds exactly the same binaries without any check:
 # no 3GS headers and no decompilation of the 49 3GS binaries (only the checks read them), no static or
 # parity checks after scripts/build_*.sh (VOT2G_TESTING_OFF and VOT2G_NO_CHECK are passed on), and no
-# Zoom or Voice Control checks. Everything the build itself needs still runs: the 2G link stubs, the
-# voiced decompilation that seeds its translation, every compile, link and translation, and the build
-# stamp. The checks are what stop a broken build from going onto a device.
+# Zoom checks. Everything the build itself needs still runs: the 2G link stubs, the voiced
+# decompilation that seeds its translation, every compile, link and translation, and the build stamp.
+# The checks are what stop a broken build from going onto a device.
 set -uo pipefail
 # shellcheck source=scripts/vot2g/lib.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
@@ -210,16 +208,6 @@ if [[ ${VOT2G_ZOOM:-0} == 1 ]]; then
     elif ! bash "$VOT2G_REPO/scripts/vot2g/build_zoom.sh" > "$LOGS/build_zoom.log" 2>&1; then
         echo "---- last lines of build/bootstrap/build_zoom.log:"; tail -25 "$LOGS/build_zoom.log"
         die "scripts/vot2g/build_zoom.sh failed"
-    fi
-fi
-
-if [[ ${VOT2G_VOICE_CONTROL:-0} == 1 ]]; then
-    step "scripts/vot2g/build_voicecontrol.sh (VOT2G_VOICE_CONTROL=1; log: build/bootstrap/build_voicecontrol.log)"
-    if [[ $VOT2G_DRY_RUN == 1 ]]; then
-        run bash "$VOT2G_REPO/scripts/vot2g/build_voicecontrol.sh" --dry-run
-    elif ! bash "$VOT2G_REPO/scripts/vot2g/build_voicecontrol.sh" > "$LOGS/build_voicecontrol.log" 2>&1; then
-        echo "---- last lines of build/bootstrap/build_voicecontrol.log:"; tail -25 "$LOGS/build_voicecontrol.log"
-        die "scripts/vot2g/build_voicecontrol.sh failed"
     fi
 fi
 
