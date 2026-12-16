@@ -8,7 +8,7 @@
 #
 #   scripts/vot2g/live_install.sh [--tar build/ipsw/vot2g.tar] [--device MODEL] [--os 3.1.3|4.2.1]
 #                                 [--host root@localhost] [--port 2222] [--respring] [--stash] [--dry-run]
-#                                 [--check-space]
+#                                 [--check-space] [--force-system-partition]
 #
 # --device: iPhone1,1 (iPhone 2G, the default; M68AP), iPhone1,2 (iPhone 3G; N82AP), iPod1,1 (iPod
 # touch 1st generation; N45AP) or iPod2,1 (iPod touch 2nd generation; N72AP). --os: 3.1.3 (7E18, the
@@ -34,14 +34,29 @@
 #      sleep, killall, and for --stash sh, readlink, ln, mkdir, chown, chmod, rmdir; a Legacy iOS Kit
 #      jailbreak has them all, and nothing uses wc), naming any that is missing;
 #   2. checks the system partition has room for the payload plus 20 MiB (the 2G's stock-size
-#      partition from a non-VOT2G restore may not: then restore with --vot2g instead);
+#      partition from a non-VOT2G restore may not: then restore with --vot2g instead). With
+#      --force-system-partition, room for the payload alone: the 20 MiB cushion is skipped, for an
+#      install on top of an earlier VOT2G one, whose files the payload mostly replaces in place. It
+#      still stops when the payload is larger than the free space, and warns how much would be left
+#      if every file were new. --check-space uses the same need; --stash keeps its own 256 KB margin
+#      and ignores it;
 #   3. backs up every file the payload would replace (on 3.1.3 in practice only SpringBoard.app's
 #      M68AP.plist or N45AP.plist, and VOT2G files from an earlier install) into /var/root/vot2g-backup-<time>.tar on the phone,
 #      and copies that backup to backups/phone/ here;
 #   4. uploads the tar to /var/tmp and unpacks it over / as root (owners and modes from the tar);
 #   5. loads com.apple.voiced and com.apple.VoiceOverTouch into launchd, as a reboot would (vot's
 #      job has RunAtLoad false and waits for its trigger file, so VoiceOver stays off until it is
-#      switched on in Settings);
+#      switched on in Settings). Then, ONLY when the payload has Voice Control (its tar holds
+#      System/Library/VoiceServices/PlugIns/Base.vsplugin/Base) AND VOT2G was already on the phone
+#      (asked before step 3 changes anything: voiced or its launchd plist was there, and neither is in
+#      any of these devices' own firmware), it restarts the speech daemon and VoiceOver, because the
+#      ones already running keep the code they started with (the speech-only VoiceServices: Voice
+#      Control then says "No Match Found" until a reboot): com.apple.voiced is unloaded and loaded
+#      again (it starts on demand, so the new copy starts the next time something speaks), then, when
+#      VoiceOver is running, com.apple.VoiceOverTouch is stopped (launchd starts it again at once,
+#      connected to the new voiced). It then checks that their process numbers changed and says so;
+#      when they did not, a reboot does it. In every other case nothing is restarted and one line says
+#      why. SpringBoard, which loads Voice Control too, is restarted by --respring (step 7) as before;
 #   6. with a payload built with --triple-click yes or --voiceover-on yes, runs its first-boot job now
 #      (launchctl load; it would run at the next boot anyway): the done marker of an earlier install is
 #      removed first, so this install's choices are applied, still only where nothing is set yet. The
@@ -82,7 +97,7 @@
 set -uo pipefail
 # shellcheck source=scripts/vot2g/lib.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
-DEVICE=iPhone1,1; OS=3.1.3; TAR="$VOT2G_REPO/build/ipsw/vot2g.tar"; HOST="${VOT2G_PHONE_HOST:-root@localhost}"; PORT="${VOT2G_PHONE_PORT:-2222}"; RESPRING=0; STASH=0; CHECK_SPACE=0
+DEVICE=iPhone1,1; OS=3.1.3; TAR="$VOT2G_REPO/build/ipsw/vot2g.tar"; HOST="${VOT2G_PHONE_HOST:-root@localhost}"; PORT="${VOT2G_PHONE_PORT:-2222}"; RESPRING=0; STASH=0; CHECK_SPACE=0; FORCE_SYS=0
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --tar) TAR="$2"; shift 2 ;;
@@ -93,6 +108,7 @@ while [[ $# -gt 0 ]]; do
         --respring) RESPRING=1; shift ;;
         --stash) STASH=1; shift ;;
         --check-space) CHECK_SPACE=1; shift ;;
+        --force-system-partition) FORCE_SYS=1; shift ;;
         --dry-run) VOT2G_DRY_RUN=1; shift ;;
         -h|--help) sed -n '2,/^set -uo pipefail/p' "$0" | grep -v -e '^set -uo' -e 'SPDX-License-Identifier' -e '^# VOT2G-[A-Z]*-[BE][EN][GD]' | sed -e 's/^# //' -e 's/^#$//'; exit 0 ;;
         *) die "unknown option $1" ;;
@@ -190,7 +206,9 @@ ssh_login_failed() { # <ssh exit status>: stops, saying why logging in failed (s
     die "could not log in to the device over SSH at $HOST port $PORT: $why. The device has not been checked yet (this is not about which model it is). Is it connected by USB and unlocked, with OpenSSH installed (Cydia), and is the root password right? Nothing was changed."
 }
 STAMP="$(date +%Y%m%d-%H%M%S)"
-NEED_KB=$(( $(size_of "$TAR" 2>/dev/null || echo 0) / 1024 + 20480 ))
+TAR_KB=$(( $(size_of "$TAR" 2>/dev/null || echo 0) / 1024 ))
+NEED_KB=$(( TAR_KB + 20480 ))                     # the payload plus a 20 MiB cushion
+(( FORCE_SYS && ! STASH )) && NEED_KB=$TAR_KB     # --force-system-partition: the payload alone (--stash sets its own)
 if (( STASH )); then   # EXPERIMENTAL; see --stash above
     python3_ok || die "--stash needs Python 3.8 or newer (python3) on this computer"
     STASH_DIR=/var/stash/vot2g; UNDO=/var/root/vot2g-undo.sh; SPLIT="$VOT2G_REPO/build/ipsw/stash_$STAMP"
@@ -206,6 +224,12 @@ no_room() { # too little space: stops (with --check-space, exit 3)
 FB=/System/Library/LaunchDaemons/com.vot2g.firstboot.plist   # (grep reads the whole listing: grep -q under pipefail can fail on SIGPIPE)
 HAS_FB=0
 if { [[ -s $TAR ]] && tar -tf "$TAR" | grep -x "${FB#/}" > /dev/null; } || { [[ $VOT2G_DRY_RUN == 1 && ! -s $TAR ]]; }; then HAS_FB=1; fi
+# Voice Control in the payload: its Base plug-in (payload.py --voice-control yes adds it for every model)
+VC_MARK=System/Library/VoiceServices/PlugIns/Base.vsplugin/Base
+HAS_VC=0
+if { [[ -s $TAR ]] && tar -tf "$TAR" | grep -x "$VC_MARK" > /dev/null; } || { [[ $VOT2G_DRY_RUN == 1 && ! -s $TAR ]]; }; then HAS_VC=1; fi
+VOICED_BIN=/System/Library/PrivateFrameworks/VoiceServices.framework/Support/voiced
+VOICED_PLIST=/System/Library/LaunchDaemons/com.apple.voiced.plist
 # Every command this install runs on the phone that its shell does not have built in. A jailbreak
 # with Legacy iOS Kit (Cydia's base system and OpenSSH) has them all; a phone jailbroken another way
 # may lack some (none of these scripts uses wc, which such phones often lack). Asked before anything
@@ -239,6 +263,7 @@ fi
 
 if (( STASH )); then
     step "2. EXPERIMENTAL --stash: what the phone has, and space on / and on /var"
+    (( FORCE_SYS )) && info "--force-system-partition has no effect with --stash: its margin on / is already 256 KB, not 20 MiB"
     if [[ -s $TAR ]]; then
         mkdir -p "$SPLIT" && stash_plan list "$TAR" > "$SPLIT/paths.txt" && stash_plan status-script > "$SPLIT/status.sh" \
             || die "could not list the payload for --stash; nothing was changed"
@@ -283,23 +308,46 @@ if (( STASH )); then
         [[ -n ${S_ROOT_KB:-} ]] && info "[dry-run] would need $NEED_KB KB free on / and $NEED_VAR_KB KB free on /var"
     fi
 else
-    step "2. Space on the system partition (need $NEED_KB KB)"
+    step "2. Space on the system partition (need $NEED_KB KB$( (( FORCE_SYS )) && echo ': the payload alone, --force-system-partition'))"
+    FORCED=""; (( FORCE_SYS )) && FORCED=" even with --force-system-partition (the payload alone, without the 20 MiB cushion: it must fit in case none of its files is on the phone yet)"
     if [[ $VOT2G_DRY_RUN != 1 ]]; then
         FREE_KB="$(ph 'df -k /' | sed -n 2p | tr -s ' ' | cut -d' ' -f4)"
-        [[ ${FREE_KB:-0} -gt $NEED_KB ]] || no_room "only ${FREE_KB:-?} KB free on /, need $NEED_KB KB. Restore with Legacy iOS Kit's --vot2g (it grows the partition by the payload, like its other tars), or build a smaller payload (bootstrap.sh --english-only)."
+        [[ ${FREE_KB:-0} -gt $NEED_KB ]] || no_room "only ${FREE_KB:-?} KB free on /, need $NEED_KB KB$FORCED. Restore with Legacy iOS Kit's --vot2g (it grows the partition by the payload, like its other tars), or build a smaller payload (bootstrap.sh --english-only)."
+        (( FORCE_SYS )) && warn "--force-system-partition: the 20 MiB cushion on / is skipped. $FREE_KB KB free, the payload is $TAR_KB KB: if every file in it were new, $(( FREE_KB - TAR_KB )) KB would be left on / (each file it replaces, such as an earlier VOT2G install's, gives its room back)."
         ok "$FREE_KB KB free"
     else
         ph 'df -k /'
+        (( FORCE_SYS )) && warn "--force-system-partition: the 20 MiB cushion on / is skipped (need only the payload, $NEED_KB KB); a real run says how much would be left if every file were new."
     fi
 fi
 
 if (( CHECK_SPACE )); then
     echo
-    echo "SPACE CHECK DONE: there is room for $( (( STASH )) && echo 'an install with --stash' || echo 'an install on top'). Nothing was installed."
+    echo "SPACE CHECK DONE: there is room for $( (( STASH )) && echo 'an install with --stash' || echo 'an install on top')$( (( FORCE_SYS && ! STASH )) && echo ' with --force-system-partition (no 20 MiB cushion)'). Nothing was installed."
     exit 0
 fi
 
 step "3. Backing up what the payload would replace"
+# Voice Control over an earlier VOT2G install (step 5 then restarts voiced and vot): asked now, before
+# anything changes. voiced and its launchd plist are in none of these devices' own firmware (3.1.3 or
+# 4.2.1), so either one there means VOT2G is installed (a stashed voiced is a link: -f follows it).
+RESTART=0; NO_RESTART=""
+if (( ! HAS_VC )); then
+    NO_RESTART="This payload has no Voice Control, so the speech daemon and VoiceOver were not restarted."
+elif [[ $VOT2G_DRY_RUN == 1 ]]; then
+    ph "if [ -f $VOICED_BIN ] || [ -f $VOICED_PLIST ]; then echo vot2g-installed; else echo no-vot2g; fi"
+    info "[dry-run] This payload has Voice Control. The command above asks whether VOT2G is already on the phone: only if it is are the speech daemon and VoiceOver restarted after unpacking (shown in step 5 as if it were)."
+    RESTART=1
+else
+    prior="$(ph "if [ -f $VOICED_BIN ] || [ -f $VOICED_PLIST ]; then echo vot2g-installed; else echo no-vot2g; fi")"
+    case "$prior" in
+        vot2g-installed) RESTART=1
+            info "This payload has Voice Control and VOT2G is already on the phone, so after unpacking the speech daemon and VoiceOver are restarted to run the new copy." ;;
+        no-vot2g) NO_RESTART="VOT2G was not on the phone before this install, so no old speech daemon was running and nothing was restarted." ;;
+        *) NO_RESTART="Could not tell whether VOT2G was already on the phone, so nothing was restarted. If Voice Control says No Match Found, restart the phone."
+            warn "the phone did not answer whether VOT2G was already installed; the speech daemon will not be restarted" ;;
+    esac
+fi
 LIST="$VOT2G_REPO/build/ipsw/live_files_$STAMP.txt"
 run mkdir -p "$VOT2G_REPO/build/ipsw" "$VOT2G_REPO/backups/phone"
 [[ $VOT2G_DRY_RUN == 1 ]] || tar -tf "$TAR" | grep -v '/$' > "$LIST"
@@ -337,6 +385,65 @@ fi
 step "5. Loading the speech daemon's and VoiceOver's launchd jobs"
 ph 'for j in com.apple.voiced com.apple.VoiceOverTouch; do launchctl list | grep -q "$j\$" || launchctl load /System/Library/LaunchDaemons/$j.plist; done; launchctl list | grep -E "voiced|VoiceOverTouch"' \
     || warn "launchctl did not list both jobs; a reboot loads them"
+
+job_pid() { # <label> <launchctl list output>: the job's process number, "-" when it is not running, "none" when not loaded
+    awk -v j="$1" '$NF == j { print $1; f = 1; exit } END { if (!f) print "none" }' <<< "$2"
+}
+is_num() { [[ $1 =~ ^[0-9]+$ ]]; }
+restart_speech() { # step 5's second half: Voice Control installed over an earlier VOT2G install
+    local before after vd_old vo_old vd_new vo_new i wait="${VOT2G_RESTART_WAIT:-2}"
+    info "VoiceOver will go quiet for a few seconds while its speech daemon restarts."
+    if [[ $VOT2G_DRY_RUN == 1 ]]; then
+        ph 'launchctl list'
+        ph "launchctl unload $VOICED_PLIST; launchctl load $VOICED_PLIST"
+        info "[dry-run] then, only when VoiceOver is running:"
+        ph 'launchctl stop com.apple.VoiceOverTouch'
+        info "[dry-run] then launchctl list again, to check that their process numbers changed"
+        return 0
+    fi
+    before="$(ph 'launchctl list')" || before=""
+    vd_old="$(job_pid com.apple.voiced "$before")"; vo_old="$(job_pid com.apple.VoiceOverTouch "$before")"
+    # voiced: OnDemand with a MachService and no KeepAlive, so a stopped voiced is not started again
+    # until something asks for it; unload (SIGTERM, then SIGKILL) and load, as a reboot would load it
+    ph "launchctl unload $VOICED_PLIST; launchctl load $VOICED_PLIST" \
+        || warn "launchctl did not answer while restarting the speech daemon"
+    # vot: KeepAlive while VoiceOver is on (its PathState file), so launchd starts it again at once
+    if is_num "$vo_old"; then
+        ph 'launchctl stop com.apple.VoiceOverTouch' || warn "launchctl did not answer while restarting VoiceOver"
+    fi
+    for i in 1 2 3 4 5; do   # up to five looks, VOT2G_RESTART_WAIT seconds apart, for VoiceOver to come back
+        sleep "$wait"
+        after="$(ph 'launchctl list')" || after=""
+        vd_new="$(job_pid com.apple.voiced "$after")"; vo_new="$(job_pid com.apple.VoiceOverTouch "$after")"
+        { ! is_num "$vo_old" || is_num "$vo_new"; } && break
+    done
+    if [[ $vd_new == none ]]; then
+        warn "the speech daemon's launchd job is not loaded any more. Restart the phone, and it loads again with the new copy."
+    elif is_num "$vd_old" && [[ $vd_new == "$vd_old" ]]; then
+        warn "the speech daemon is still the old copy, process $vd_old. Restart the phone, and the new copy runs."
+    elif is_num "$vd_old" && is_num "$vd_new"; then
+        ok "The speech daemon restarted: the old copy, process $vd_old, is gone, and the new copy runs as process $vd_new."
+    elif is_num "$vd_old"; then
+        ok "The old speech daemon, process $vd_old, is gone. The new copy starts the next time something speaks."
+    else
+        ok "The speech daemon was not running, so the new copy starts the next time something speaks."
+    fi
+    if ! is_num "$vo_old"; then
+        info "VoiceOver was not running, so it was not restarted. When it is turned on, it uses the new speech daemon."
+    elif [[ $vo_new == "$vo_old" ]]; then
+        warn "VoiceOver is still the old process, $vo_old. Restart the phone, and it connects to the new speech daemon."
+    elif is_num "$vo_new"; then
+        ok "VoiceOver restarted: the old process, $vo_old, is now process $vo_new, connected to the new speech daemon."
+    else
+        warn "VoiceOver has not started again yet. If it stays quiet, restart the phone."
+    fi
+    (( RESPRING )) || info "SpringBoard also loads Voice Control: until it restarts (respring, or restart the phone), Voice Control may still say No Match Found."
+}
+if (( RESTART )); then
+    restart_speech
+else
+    info "$NO_RESTART"
+fi
 
 if (( HAS_FB )); then
     step "6. Running the first-boot job (Triple-click Home or VoiceOver on, where not set yet)"
