@@ -8,6 +8,61 @@
 
 static NSSet *sBlacklistedBundles = nil;
 
+/* VOT2G: the OpenGLES bundle fix (not in the 3GS framework; the Voice Control SpringBoard crash on the
+ * iPhone 3G, December 2026; docs/voicecontrol-313.md, "The OpenGLES bundle fix").
+ *
+ * On the MBX-graphics devices (iPhone 2G and 3G, iPod touch 1st and 2nd generation) Apple's OpenGLES runs
+ * _eagl_init_once once per process, when the first GL context is made, and it does
+ *     b = CFBundleGetBundleWithIdentifier("com.apple.opengles");
+ *     CFBundleCopyResourceURL(b, "MBXGLEngine", "bundle", NULL);
+ *     CFRelease(b);
+ * on a bundle that Get did not retain: one over-release (iPhone 3G 3.1.3 shared cache, 0x32354314; the same
+ * in the iPod touch caches and in 4.2.1). On a stock phone nothing else holds that CFBundle, so nothing
+ * breaks. But the loader's walk below calls -bundlePath on every framework, and NSBundle then makes
+ * OpenGLES.framework's CFBundle with CFBundleCreate and holds its only reference. When SpringBoard later
+ * draws its first GL frame (Voice Control's waveform on the 3G), Apple's release frees the CFBundle under
+ * NSBundle, and the next walk crashes on it.
+ *
+ * The fix takes one reference to that CFBundle, once per process, before the first walk, and never gives
+ * it back, so Apple's one-time release takes ours instead of NSBundle's. CFBundleCreate is the call
+ * NSBundle itself makes (-[NSBundle _cfBundle]); CoreFoundation keeps one CFBundle per bundle folder
+ * (CFBundleCreate looks the folder up in its URL table and returns the existing one, retained), and
+ * CFBundleGetBundleWithIdentifier returns that same object from its identifier table, in either order.
+ * So the reference CFBundleCreate hands us is a reference on the very object NSBundle holds and Apple
+ * releases. It is taken on every device: the four VOT2G devices are all MBX, and elsewhere it would only
+ * keep one framework bundle (which is never unloaded) alive. The graphics stack is not touched.
+ * -DUIA_OGL_FIX=0 builds without it (scripts/build_m3.sh --uia-only <file> --no-ogl-fix: the UIAccessibility
+ * from before the fix, which scripts/vot2g/test_ogl_fix.py checks has none of it). */
+#ifndef UIA_OGL_FIX
+#define UIA_OGL_FIX 1
+#endif
+
+#if UIA_OGL_FIX
+extern bool OSAtomicCompareAndSwap32Barrier(int32_t oldValue, int32_t newValue, volatile int32_t *theValue);
+extern CFURLRef CFURLCreateFromFileSystemRepresentation(CFAllocatorRef allocator, const unsigned char *buffer,
+                                                        CFIndex bufLen, Boolean isDirectory);
+
+static volatile int32_t sOpenGLESBundleTaken = 0;
+UIA_HIDDEN CFBundleRef UIAOpenGLESBundle = NULL; /* our reference, never released (kept here for a debugger) */
+
+__attribute__((noinline)) static void UIATakeOpenGLESBundleReference(void) {
+    if (!OSAtomicCompareAndSwap32Barrier(0, 1, &sOpenGLESBundleTaken)) {
+        return; /* once per process: the server can be started again after a stop */
+    }
+    static const char path[] = "/System/Library/Frameworks/OpenGLES.framework";
+    CFURLRef url = CFURLCreateFromFileSystemRepresentation(NULL, (const unsigned char *)path, (CFIndex)(sizeof(path) - 1), true);
+    CFBundleRef bundle = NULL;
+    if (url != NULL) {
+        bundle = CFBundleCreate(NULL, url); /* +1: the existing CFBundle, retained, or a new one */
+        CFRelease(url);
+    }
+    UIAOpenGLESBundle = bundle;
+}
+#define UIA_OGL_FIX_RUN() UIATakeOpenGLESBundleReference()
+#else
+#define UIA_OGL_FIX_RUN() ((void)0)
+#endif
+
 @implementation UIAccessibilityLoader
 
 + (void)_accessibilityStopServer {
@@ -21,6 +76,7 @@ static NSSet *sBlacklistedBundles = nil;
 + (void)_accessibilityStartServer {
     NSBundle *mainBundle = [NSBundle mainBundle];
     NSLog(@"********** Loading AX for: %@ ************", [mainBundle bundleIdentifier]);
+    UIA_OGL_FIX_RUN(); /* VOT2G: before the first walk below, and before the hook (installed at the end) can walk */
 
     BOOL didLoad = NO;
     NSBundle *axBundle = [self _loadAXBundleForBundle:mainBundle didLoad:&didLoad];

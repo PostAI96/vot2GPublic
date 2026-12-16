@@ -61,6 +61,9 @@ check_one() { # <label> <binary> <header> <expected libs> <reference or "">
 
 check_one UIAccessibility "$UIA" "$ROOT/analysis/headers_3gs/UIAccessibility.h" "$UIA_LIBS" \
   "dsc:/System/Library/PrivateFrameworks/UIAccessibility.framework/UIAccessibility"
+# VOT2G's OpenGLES bundle fix (not in the 3GS framework; docs/voicecontrol-313.md): there, once, and before the walk.
+echo "=== UIAccessibility: the OpenGLES bundle fix"
+python3 "$ROOT/scripts/vot2g/test_ogl_fix.py" --static-only --binary "$UIA" -v || FAILS=$((FAILS+1))
 check_one AccessibilitySettingsLoader "$LOADER" "$ROOT/analysis/headers_3gs/AccessibilitySettingsLoader.h" "$LOADER_LIBS" \
   "$ROOT/vot/3gs_3.1.3/System/Library/AccessibilityBundles/AccessibilitySettingsLoader.bundle/AccessibilitySettingsLoader"
 check_one AccessibilitySettings "$SETTINGS" "$ROOT/analysis/headers_3gs/AccessibilitySettings.h" "$SETTINGS_LIBS" \
